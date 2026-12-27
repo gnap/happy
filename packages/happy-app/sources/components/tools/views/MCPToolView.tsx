@@ -13,6 +13,16 @@ function snakeToPascalWithSpaces(str: string): string {
  * Formats MCP tool name to display title
  * Example: "mcp__linear__create_issue" -> "MCP: Linear Create Issue"
  */
+/** Desktop's compact MCP row names the server and tool with a middle dot. */
+export function formatMCPSubject(toolName: string): string {
+    const withoutPrefix = toolName.replace(/^mcp__/, '');
+    const parts = withoutPrefix.split('__');
+    if (parts.length >= 2) {
+        return `${parts[0]} · ${parts.slice(1).join('__')}`;
+    }
+    return formatMCPTitle(toolName);
+}
+
 export function formatMCPTitle(toolName: string): string {
     // Remove "mcp__" prefix
     const withoutPrefix = toolName.replace(/^mcp__/, '');

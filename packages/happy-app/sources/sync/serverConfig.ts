@@ -12,6 +12,26 @@ export function getServerUrl(): string {
            DEFAULT_SERVER_URL;
 }
 
+/**
+ * A server may hand back a loopback download URL (localhost) while the App
+ * reaches that server at another loopback address (127.0.0.1 vs ::1). Rewrite
+ * it onto the configured server origin; non-loopback URLs pass through.
+ */
+export function rewriteLoopbackHost(url: string): string {
+    try {
+        const target = new URL(url);
+        if (target.hostname !== 'localhost' && target.hostname !== '127.0.0.1' && target.hostname !== '::1') {
+            return url;
+        }
+        const reachable = new URL(getServerUrl());
+        target.protocol = reachable.protocol;
+        target.host = reachable.host;
+        return target.toString();
+    } catch {
+        return url;
+    }
+}
+
 export function setServerUrl(url: string | null): void {
     if (url && url.trim()) {
         serverConfigStorage.set(SERVER_KEY, url.trim());

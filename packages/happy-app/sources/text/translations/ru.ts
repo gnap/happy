@@ -479,6 +479,7 @@ export const ru: TranslationStructure = {
         thinking: 'Думает',
         working: 'Работает',
         callingTools: 'Вызов инструментов',
+        awaitingAnswer: 'Ожидание вашего ответа',
         hideTraces: 'Скрыть шаги',
         viewTraces: 'Показать шаги',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'инструмент' : (count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14)) ? 'инструмента' : 'инструментов'}`,
@@ -521,6 +522,13 @@ export const ru: TranslationStructure = {
 
         subagentStatusPaused: 'Приостановлено',
         subagentReadOnly: "Только чтение",
+        openArtifact: "Открыть артефакт",
+        openPage: "Открыть страницу",
+        openFile: "Открыть файл",
+        openLink: "Открыть ссылку",
+        omittedFiles: ({ count }: { count: number }) => `… ещё ${count} файлов`,
+        omittedLines: ({ count }: { count: number }) => `… ещё ${count} строк`,
+        legacyBlock: ({ type }: { type: string }) => `Устаревший блок ${type}`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Резервная модель: ${from} → ${to}`,
         subagentModelFallbackShort: 'Резервная модель',
         subagentEmptyTitle: "Журнала пока нет",
@@ -713,7 +721,11 @@ export const ru: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: 'НОВЫЙ',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `через ${time}`,
@@ -750,6 +762,7 @@ export const ru: TranslationStructure = {
             matchesCount: 'Совпадений',
             emptyFile: '(пустой файл)',
             truncated: 'Обрезано',
+            moreLines: ({ count }: { count: number }) => `… ещё ${count}`,
         },
         taskView: {
             initializing: 'Инициализация агента...',
@@ -801,6 +814,9 @@ export const ru: TranslationStructure = {
             edit: 'Правка',
             editing: 'Редактирование',
             edited: 'Изменено',
+            wrote: 'Записано',
+            writing: 'Запись',
+            file: 'файл',
             explore: 'Обзор',
             exploring: 'Изучение',
             explored: 'Изучено',
@@ -820,6 +836,14 @@ export const ru: TranslationStructure = {
             searched: 'Поиск выполнен',
             fetching: 'Загрузка',
             fetched: 'Загружено',
+            creating: 'Создание',
+            created: 'Создано',
+            updating: 'Обновление',
+            updated: 'Обновлено',
+            opening: 'Открытие',
+            opened: 'Открыто',
+            showing: 'Показ',
+            showed: 'Показано',
             stopped: 'Остановлено',
             stoppedSpawning: 'Запуск остановлен',
         },
@@ -898,6 +922,7 @@ export const ru: TranslationStructure = {
         listLayout: 'Список',
         treeLayout: 'Дерево',
         recentFiles: 'Недавние',
+        openFile: ({ name }: { name: string }) => `Открыть ${name}`,
     },
 
     settingsVoice: {

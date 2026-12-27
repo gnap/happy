@@ -1,0 +1,59 @@
+appId: ${APP_ID}
+---
+# Happy Harness Agent API transcript v1: settled run with grouped tools and turn summary,
+# live run with live turn line, and expanding a tool section.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-happy-harness-transcript"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-happy-harness-transcript"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-turn-traces"
+- assertVisible:
+    id: "turn-summary"
+- assertVisible:
+    id: "live-turn-summary"
+- takeScreenshot: "happy-harness-transcript-collapsed"
+- tapOn:
+    id: "agent-turn-traces"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-section-toggle"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "happy-harness-transcript-traces"
+- tapOn:
+    id: "happy-harness-tool-section-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "tool-call-call-1"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-call-2"
+- takeScreenshot: "happy-harness-transcript-tools"
+- tapOn: "Back|返回"

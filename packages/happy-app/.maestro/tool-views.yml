@@ -45,6 +45,12 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - tapOn:
     id: "dev-tool-activity-verbs"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-wait"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - extendedWaitUntil:
     visible:
       id: "tool-call-activity-wait"
@@ -127,12 +133,81 @@ appId: ${APP_ID}
 - takeScreenshot: "tool-views-activity-image-preview"
 - scrollUntilVisible:
     element:
+      id: "tool-call-activity-codex-patch-added"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-codex-patch-added"
+- assertVisible:
+    id: "tool-call-activity-codex-patch-deleted"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-mcp-subject"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-mcp-subject"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-send-message-subject"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-send-message-subject"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-text-short-subject"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-text-short-subject"
+- assertVisible: "Share short"
+- scrollUntilVisible:
+    element:
       id: "tool-call-activity-unknown-verb"
     direction: DOWN
     timeout: 60000
     centerElement: true
 - assertVisible:
     id: "tool-call-activity-unknown-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-write"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-write-verb"
+- assertVisible: "Wrote"
+- assertVisible: "new.ts"
+- assertVisible:
+    id: "tool-call-activity-write-added"
+- assertVisible:
+    id: "tool-call-activity-write-open-file"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-edit-missing"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-edit-missing-verb"
+- assertVisible: "Editing"
+- assertVisible: "a file"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-create-artifact"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-create-artifact-verb"
+- assertVisible: "Voice waveform"
+- takeScreenshot: "activity-artifact-verbs"
 - takeScreenshot: "tool-views-activity-verbs-lower"
 - scrollUntilVisible:
     element:
@@ -157,3 +232,31 @@ appId: ${APP_ID}
 - assertVisible:
     id: "exit-plan-view"
 - takeScreenshot: "exit-plan-permissions"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-filter-files"
+    direction: UP
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-tool-filter-files"
+- scrollUntilVisible:
+    element:
+      id: "file-attachment-demo-image"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "file-attachment-demo-image"
+- assertVisible:
+    id: "file-attachment-demo-image-name"
+- scrollUntilVisible:
+    element:
+      id: "file-attachment-demo-doc-name"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "file-attachment-demo-doc-name"
+- takeScreenshot: "tool-views-file-attachments"

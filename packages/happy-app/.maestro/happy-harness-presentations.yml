@@ -1,0 +1,123 @@
+appId: ${APP_ID}
+---
+# Happy Harness typed presentation cards on the native iOS lane: the grouped
+# tool section expands into all 11 AgentWire presentation views.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-happy-harness-presentations"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-happy-harness-presentations"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-turn-traces-tokens"
+- tapOn:
+    id: "agent-turn-traces"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-section-toggle"
+    timeout: 30000
+- tapOn:
+    id: "happy-harness-tool-section-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-presentation-user_input"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "happy-harness-presentation-gen_ui"
+- assertVisible:
+    id: "happy-harness-presentation-artifact"
+- assertVisible:
+    id: "happy-harness-presentation-page"
+- assertVisible:
+    id: "happy-harness-presentation-user_input"
+- takeScreenshot: "happy-harness-presentations-bottom"
+- scrollUntilVisible:
+    element:
+      id: "happy-harness-media-video"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- assertVisible:
+    id: "happy-harness-presentation-media"
+- assertVisible:
+    id: "happy-harness-media-audio"
+- assertVisible:
+    id: "happy-harness-media-video"
+- takeScreenshot: "happy-harness-presentations-media"
+- tapOn:
+    id: "happy-harness-dev-detail-gen_ui"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-gen-ui"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible: "Hello"
+- assertVisible:
+    id: "happy-harness-gen-ui-button-button"
+- takeScreenshot: "happy-harness-presentation-gen-ui-detail"
+- tapOn: "Back|返回"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
+- tapOn:
+    id: "happy-harness-dev-detail-media_tree"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-media-tree"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible: "Media tree layout"
+- takeScreenshot: "happy-harness-presentation-media-tree-detail"
+- tapOn: "Back|返回"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "happy-harness-presentation-file_diff"
+    direction: UP
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "happy-harness-presentation-file_diff"
+- assertVisible:
+    id: "happy-harness-presentation-search"
+- takeScreenshot: "happy-harness-presentations-middle"
+- scrollUntilVisible:
+    element:
+      id: "happy-harness-presentation-exploration"
+    direction: UP
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "happy-harness-presentation-exploration"
+- assertVisible:
+    id: "happy-harness-presentation-exec_command"
+- takeScreenshot: "happy-harness-presentations-top"
+- tapOn: "Back|返回"

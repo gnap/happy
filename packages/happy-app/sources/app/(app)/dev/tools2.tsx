@@ -463,6 +463,59 @@ export function formatTime(date: Date): string {
                 data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAgklEQVR42q3VDQqAIAyG4feU0cm7jkWSiD9z7ksK08mDaE7SW87jEh/SV1ToeX+xyJVuUb5Ei7qhWDTtsEXfFbMY9gYsZoFdCyO2ZWGH/RbLEU4Lz7Q9Fs61XFr4N9i22PrrDIvdozCzCJzPoUUsafQW4UzWWCjptbYQc36x0C+iDN3cudBEn2JJPwAAAABJRU5ErkJggg==' },
             children: []
         },
+        activityCodexPatch: {
+            name: 'CodexPatch',
+            callId: 'activity-codex-patch',
+            state: 'completed' as const,
+            input: {
+                changes: {
+                    '/demo/a.ts': { modify: { old_content: 'old\nkeep', new_content: 'new\nkeep' } },
+                    '/demo/b.ts': { add: { content: '# B\n' } },
+                },
+            },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: { status: 'completed' },
+            children: []
+        },
+        activityMcp: {
+            name: 'mcp__linear__create_issue',
+            callId: 'activity-mcp',
+            state: 'completed' as const,
+            input: { team: 'core' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activitySendMessage: {
+            name: 'send_agent_message',
+            callId: 'activity-send-message',
+            state: 'completed' as const,
+            input: { explanation: 'Share findings', title: 'Ignored' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityTextShort: {
+            name: 'send_agent_message',
+            callId: 'activity-text-short',
+            state: 'completed' as const,
+            input: { textShort: 'Share short', explanation: 'Share findings' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
         activityUnknown: {
             name: 'send_agent_message',
             callId: 'activity-unknown',
@@ -473,6 +526,42 @@ export function formatTime(date: Date): string {
             completedAt: Date.now() - 8000,
             description: null,
             result: 'ok',
+            children: []
+        },
+        activityWrite: {
+            name: 'Write',
+            callId: 'activity-write',
+            sessionId: 'dev-tools2',
+            state: 'completed' as const,
+            input: { file_path: '/demo/new.ts', content: 'one\ntwo\n' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'File written successfully',
+            children: []
+        },
+        activityEditMissing: {
+            name: 'Edit',
+            callId: 'activity-edit-missing',
+            state: 'running' as const,
+            input: {},
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: null,
+            description: null,
+            children: []
+        },
+        activityCreateArtifact: {
+            name: 'create_artifact',
+            callId: 'activity-create-artifact',
+            state: 'completed' as const,
+            input: { title: 'Voice waveform' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: { artifactId: 'artifact-wave' },
             children: []
         },
         // Permission states examples
@@ -543,6 +632,41 @@ export function formatTime(date: Date): string {
                 reason: 'Approve the plan'
             }
         },
+        fileImage: {
+            name: 'file',
+            callId: 'demo-image',
+            state: 'completed' as const,
+            input: {
+                ref: 'demo-image-ref',
+                name: 'photo.png',
+                size: 4567,
+                mimeType: 'image/png',
+                image: { width: 160, height: 120 }
+            },
+            createdAt: Date.now() - 20000,
+            startedAt: Date.now() - 20000,
+            completedAt: Date.now() - 20000,
+            description: 'Attached image: photo.png (160x120)',
+            result: null,
+            children: []
+        },
+        fileDocument: {
+            name: 'file',
+            callId: 'demo-doc',
+            state: 'completed' as const,
+            input: {
+                ref: 'demo-doc-ref',
+                name: 'report.pdf',
+                size: 1234,
+                mimeType: 'application/pdf'
+            },
+            createdAt: Date.now() - 21000,
+            startedAt: Date.now() - 21000,
+            completedAt: Date.now() - 21000,
+            description: 'Attached file: report.pdf',
+            result: null,
+            children: []
+        },
         toolCanceled: {
             name: 'Bash',
             state: 'error' as const,
@@ -567,6 +691,7 @@ export function formatTime(date: Date): string {
         const groupedSelection = (selectedExample === 'codex' && key.startsWith('codex'))
             || (selectedExample === 'activity' && key.startsWith('activity'))
             || (selectedExample === 'permissions' && key.startsWith('tool'))
+            || (selectedExample === 'files' && key.startsWith('file'))
             || (selectedExample === 'other' && (key === 'search' || key === 'write'));
         if (selectedExample !== 'all' && selectedExample !== key && !groupedSelection) {
             return null;
@@ -578,7 +703,7 @@ export function formatTime(date: Date): string {
                 <ToolView 
                     tool={example} 
                     metadata={null}
-                    sessionId={example?.permission ? 'dev-tools2' : undefined}
+                    sessionId={example?.sessionId ?? (example?.permission ? 'dev-tools2' : undefined)}
                     onPress={() => console.log(`Pressed tool: ${key}`)}
                 />
             </View>
@@ -648,6 +773,12 @@ export function formatTime(date: Date): string {
                             selected={selectedExample === 'status'}
                             onPress={() => setSelectedExample('status')}
                         />
+                        <Item
+                            title="File Attachments"
+                            testID="dev-tool-filter-files"
+                            selected={selectedExample === 'files'}
+                            onPress={() => setSelectedExample('files')}
+                        />
                     </ItemGroup>
 
                     <View style={styles.examplesSection}>
@@ -703,7 +834,14 @@ export function formatTime(date: Date): string {
                                 {renderExample('activityCreateTask', examples.activityCreateTask)}
                                 {renderExample('activityListTasks', examples.activityListTasks)}
                                 {renderExample('activityImage', examples.activityImage)}
+                                {renderExample('activityCodexPatch', examples.activityCodexPatch)}
+                                {renderExample('activityMcp', examples.activityMcp)}
+                                {renderExample('activitySendMessage', examples.activitySendMessage)}
+                                {renderExample('activityTextShort', examples.activityTextShort)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
+                                {renderExample('activityWrite', examples.activityWrite)}
+                                {renderExample('activityEditMissing', examples.activityEditMissing)}
+                                {renderExample('activityCreateArtifact', examples.activityCreateArtifact)}
                             </>
                         ) : null}
 
@@ -715,6 +853,13 @@ export function formatTime(date: Date): string {
                                 {renderExample('toolDenied', examples.toolDenied)}
                                 {renderExample('toolCanceled', examples.toolCanceled)}
                                 {renderExample('toolPlanPending', examples.toolPlanPending)}
+                            </>
+                        ) : null}
+
+                        {selectedExample === 'all' || selectedExample === 'files' ? (
+                            <>
+                                {renderExample('fileImage', examples.fileImage)}
+                                {renderExample('fileDocument', examples.fileDocument)}
                             </>
                         ) : null}
 

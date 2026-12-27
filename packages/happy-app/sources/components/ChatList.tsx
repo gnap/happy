@@ -27,7 +27,7 @@ import { DisclosureAnchorContext, type DisclosureAnchor } from './disclosureAnch
 import { usageTotalTokens } from '@/utils/tokenCount';
 import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
 import { keepsClosedToolResult } from '@/utils/turnFoldPolicy';
-import { toolSectionVerbKey } from './tools/toolActivity';
+import { toolActivityLivePhase, toolSectionVerbKey } from './tools/toolActivity';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { useRouter } from 'expo-router';
@@ -1104,9 +1104,12 @@ const ChatListInternal = React.memo((props: {
                 || (prompt.kind === 'agent-event' && prompt.event.type === 'turn-start'))
             && !settledTurnIds.has(anchorKeyOf(prompt, promptIndex))) {
             const replies = clustered.slice(0, promptIndex);
-            const runningTool = replies.some(
-                (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
-            );
+            const runningTools = replies.flatMap((message) =>
+                message.kind === 'tool-call' && message.tool?.state === 'running'
+                    ? [{ name: message.tool.name, state: message.tool.state }]
+                    : []);
+            const runningTool = runningTools.length > 0;
+            const livePhase = toolActivityLivePhase(runningTools);
             // The newest output decides what the model is doing: streamed text means it is
             // producing text; a completed tool call (or a thinking block) means the next step is
             // still being thought out. Earlier text in the same turn does not pin "Working" over
@@ -1115,11 +1118,15 @@ const ChatListInternal = React.memo((props: {
                 message.kind === 'tool-call' || message.kind === 'agent-text');
             liveTurn = {
                 startedAt: prompt.createdAt,
-                label: runningTool
-                    ? t('session.callingTools')
-                    : newestOutput?.kind === 'agent-text' && !newestOutput.isThinking
-                        ? t('session.working')
-                        : t('session.thinking'),
+                label: livePhase === 'question'
+                    ? t('session.awaitingAnswer')
+                    : livePhase === 'wait'
+                        ? t('tools.activity.waiting')
+                        : runningTool
+                            ? t('session.callingTools')
+                            : newestOutput?.kind === 'agent-text' && !newestOutput.isThinking
+                                ? t('session.working')
+                                : t('session.thinking'),
             };
         }
 

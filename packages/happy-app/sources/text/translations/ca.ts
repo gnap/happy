@@ -341,6 +341,7 @@ export const ca: TranslationStructure = {
         thinking: 'Pensant',
         working: 'Treballant',
         callingTools: 'Cridant eines',
+        awaitingAnswer: 'Esperant la teva resposta',
         hideTraces: 'Amaga els passos',
         viewTraces: 'Mostra els passos',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'eina' : 'eines'}`,
@@ -383,6 +384,13 @@ export const ca: TranslationStructure = {
 
         subagentStatusPaused: 'En pausa',
         subagentReadOnly: "Conversa només de lectura",
+        openArtifact: "Obre l'artefacte",
+        openPage: "Obre la pàgina",
+        openFile: "Obre el fitxer",
+        openLink: "Obre l'enllaç",
+        omittedFiles: ({ count }: { count: number }) => `… ${count} fitxers més`,
+        omittedLines: ({ count }: { count: number }) => `… ${count} línies més`,
+        legacyBlock: ({ type }: { type: string }) => `Bloc ${type} antic`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Reserva: ${from} → ${to}`,
         subagentModelFallbackShort: 'Reserva',
         subagentEmptyTitle: "Encara no hi ha transcripció",
@@ -703,7 +711,11 @@ export const ca: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: 'NOU',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `en ${time}`,
@@ -740,6 +752,7 @@ export const ca: TranslationStructure = {
             matchesCount: 'Coincidències',
             emptyFile: '(fitxer buit)',
             truncated: 'Truncat',
+            moreLines: ({ count }: { count: number }) => `… ${count} més`,
         },
         taskView: {
             initializing: 'Inicialitzant l\'agent...',
@@ -791,6 +804,9 @@ export const ca: TranslationStructure = {
             edit: 'Editar',
             editing: 'Editant',
             edited: 'Editat',
+            wrote: 'Escrit',
+            writing: 'Escribint',
+            file: 'un fitxer',
             explore: 'Explorar',
             exploring: 'Explorant',
             explored: 'Explorat',
@@ -810,6 +826,14 @@ export const ca: TranslationStructure = {
             searched: 'Cercat',
             fetching: 'Obtenint',
             fetched: 'Obtingut',
+            creating: 'Creant',
+            created: 'Creat',
+            updating: 'Actualitzant',
+            updated: 'Actualitzat',
+            opening: 'Obrint',
+            opened: 'Obert',
+            showing: 'Mostrant',
+            showed: 'Mostrat',
             stopped: 'Aturat',
             stoppedSpawning: 'Inici aturat',
         },
@@ -888,6 +912,7 @@ export const ca: TranslationStructure = {
         listLayout: 'Llista',
         treeLayout: 'Arbre',
         recentFiles: 'Recents',
+        openFile: ({ name }: { name: string }) => `Obre ${name}`,
     },
 
     settingsVoice: {

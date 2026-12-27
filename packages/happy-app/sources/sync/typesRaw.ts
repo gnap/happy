@@ -1266,6 +1266,7 @@ function normalizeSessionEnvelopeContent(
                     ref: envelope.ev.ref,
                     name: envelope.ev.name,
                     size: envelope.ev.size,
+                    ...(envelope.ev.mimeType ? { mimeType: envelope.ev.mimeType } : {}),
                     ...maybeImageMetadata
                 },
                 description: envelope.ev.image

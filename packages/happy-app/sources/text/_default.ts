@@ -340,6 +340,7 @@ export const en = {
         thinking: 'Thinking',
         working: 'Working',
         callingTools: 'Calling tools',
+        awaitingAnswer: 'Waiting for your answer',
         hideTraces: 'Hide traces',
         viewTraces: 'View traces',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'tool' : 'tools'}`,
@@ -382,6 +383,13 @@ export const en = {
 
         subagentStatusPaused: 'Paused',
         subagentReadOnly: "Read-only conversation",
+        openArtifact: "Open artifact",
+        openPage: "Open page",
+        openFile: "Open file",
+        openLink: "Open link",
+        omittedFiles: ({ count }: { count: number }) => `… ${count} more files`,
+        omittedLines: ({ count }: { count: number }) => `… ${count} more lines`,
+        legacyBlock: ({ type }: { type: string }) => `Legacy ${type} block`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Fallback: ${from} → ${to}`,
         subagentModelFallbackShort: 'Fallback',
         subagentEmptyTitle: "No transcript yet",
@@ -701,6 +709,9 @@ export const en = {
     },
 
     tools: {
+        newFile: {
+            badge: 'NEW',
+        },
         countdown: {
             in: ({ time }: { time: string }) => `in ${time}`,
             due: 'due now',
@@ -734,6 +745,7 @@ export const en = {
             matchesCount: 'Matches',
             emptyFile: '(empty file)',
             truncated: 'Truncated',
+            moreLines: ({ count }: { count: number }) => `… ${count} more`,
         },
         taskView: {
             initializing: 'Initializing agent...',
@@ -785,6 +797,9 @@ export const en = {
             edit: 'Edit',
             editing: 'Editing',
             edited: 'Edited',
+            wrote: 'Wrote',
+            writing: 'Writing',
+            file: 'a file',
             explore: 'Explore',
             exploring: 'Exploring',
             explored: 'Explored',
@@ -804,6 +819,14 @@ export const en = {
             searched: 'Searched',
             fetching: 'Fetching',
             fetched: 'Fetched',
+            creating: 'Creating',
+            created: 'Created',
+            updating: 'Updating',
+            updated: 'Updated',
+            opening: 'Opening',
+            opened: 'Opened',
+            showing: 'Showing',
+            showed: 'Showed',
             stopped: 'Stopped',
             stoppedSpawning: 'Stopped spawning',
         },
@@ -882,6 +905,7 @@ export const en = {
         listLayout: 'List',
         treeLayout: 'Tree',
         recentFiles: 'Recent',
+        openFile: ({ name }: { name: string }) => `Open ${name}`,
     },
 
     settingsVoice: {

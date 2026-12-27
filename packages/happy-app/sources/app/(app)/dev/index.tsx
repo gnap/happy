@@ -389,6 +389,20 @@ export default function DevScreen() {
                     testID="dev-turn-fold-running"
                 />
                 <Item
+                    title="TurnFold Waiting"
+                    subtitle="A running wait keeps the clock in the live line"
+                    icon={<Ionicons name="time-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=waiting')}
+                    testID="dev-turn-fold-waiting"
+                />
+                <Item
+                    title="TurnFold Mixed Summary"
+                    subtitle="Searched / Fetched / Typed / Waited section kinds"
+                    icon={<Ionicons name="git-network-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=mixed-summary')}
+                    testID="dev-turn-fold-mixed-summary"
+                />
+                <Item
                     title="TurnFold Context Failure"
                     subtitle="Context overflow with the New chat action"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
@@ -485,6 +499,41 @@ export default function DevScreen() {
                     testID="dev-tools2"
                 />
                 <Item
+                    title="Happy Harness Transcript"
+                    subtitle="Agent API runs, grouped tools, turn summary and live turn"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript')}
+                    testID="dev-happy-harness-transcript"
+                />
+                <Item
+                    title="Happy Harness Presentations"
+                    subtitle="All typed AgentWire presentation cards"
+                    icon={<Ionicons name="sparkles-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript?presentations=1')}
+                    testID="dev-happy-harness-presentations"
+                />
+                <Item
+                    title="Happy Harness Question"
+                    subtitle="Pending Agent API question card"
+                    icon={<Ionicons name="help-circle-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript?question=1')}
+                    testID="dev-happy-harness-question"
+                />
+                <Item
+                    title="Happy Harness Permission"
+                    subtitle="Pending Agent API tool approval card"
+                    icon={<Ionicons name="shield-checkmark-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript?permission=1')}
+                    testID="dev-happy-harness-permission"
+                />
+                <Item
+                    title="Happy Harness Subagent"
+                    subtitle="Child transcript with pending steer and follow-up composer"
+                    icon={<Ionicons name="git-branch-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-subagent')}
+                    testID="dev-happy-harness-subagent"
+                />
+                <Item
                     title="Streaming Fixture"
                     subtitle="Streamed chunks merge into one bubble; reset replaces tentative text"
                     icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}
@@ -506,6 +555,20 @@ export default function DevScreen() {
                     testID="dev-tool-detail-read-root"
                 />
                 <Item
+                    title="Tool Detail: MCP"
+                    subtitle="Server, arguments and capped result rows"
+                    icon={<Ionicons name="extension-puzzle-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=mcp')}
+                    testID="dev-tool-detail-mcp"
+                />
+                <Item
+                    title="Tool Detail: Skill"
+                    subtitle="Skill name and arguments"
+                    icon={<Ionicons name="flash-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=skill')}
+                    testID="dev-tool-detail-skill"
+                />
+                <Item
                     title="Tool Detail: read_file"
                     subtitle="Legacy Happy Harness structured read"
                     icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
@@ -518,6 +581,13 @@ export default function DevScreen() {
                     icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/tool-detail?kind=edit-file')}
                     testID="dev-tool-detail-edit-file"
+                />
+                <Item
+                    title="Tool Detail: Write new file"
+                    subtitle="Write listing with NEW +N badge"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=write')}
+                    testID="dev-tool-detail-write"
                 />
                 <Item
                     title="Compaction Detail"
@@ -588,6 +658,13 @@ export default function DevScreen() {
                     icon={<Ionicons name="checkbox-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/tool-detail?kind=task')}
                     testID="dev-tool-detail-task"
+                />
+                <Item
+                    title="Tool Detail: Task error"
+                    subtitle="Failed task shows its error outcome"
+                    icon={<Ionicons name="alert-circle-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=task-error')}
+                    testID="dev-tool-detail-task-error"
                 />
                 <Item
                     title="Tool Detail: ScheduleWakeup"

@@ -343,6 +343,7 @@ export const zhHans: TranslationStructure = {
         thinking: '思考中',
         working: '正在工作',
         callingTools: '正在调用工具',
+        awaitingAnswer: '等待你的回答',
         hideTraces: '隐藏过程',
         viewTraces: '查看过程',
         tracesToolCount: ({ count }: { count: number }) => `${count} 个工具`,
@@ -385,6 +386,13 @@ export const zhHans: TranslationStructure = {
 
         subagentStatusPaused: '已暂停',
         subagentReadOnly: "只读对话",
+        openArtifact: "打开 Artifact",
+        openPage: "打开页面",
+        openFile: "打开文件",
+        openLink: "打开链接",
+        omittedFiles: ({ count }: { count: number }) => `还有 ${count} 个文件`,
+        omittedLines: ({ count }: { count: number }) => `还有 ${count} 行`,
+        legacyBlock: ({ type }: { type: string }) => `旧版 ${type} 块`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `降级：${from} → ${to}`,
         subagentModelFallbackShort: '降级',
         subagentEmptyTitle: "暂无对话记录",
@@ -705,7 +713,11 @@ export const zhHans: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: '新',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `${time}后`,
@@ -742,6 +754,7 @@ export const zhHans: TranslationStructure = {
             matchesCount: '匹配数',
             emptyFile: '（空文件）',
             truncated: '已截断',
+            moreLines: ({ count }: { count: number }) => `… 还有 ${count} 行`,
         },
         taskView: {
             initializing: '正在初始化 agent...',
@@ -793,6 +806,9 @@ export const zhHans: TranslationStructure = {
             edit: '编辑',
             editing: '正在编辑',
             edited: '已编辑',
+            wrote: '已写入',
+            writing: '正在写入',
+            file: '一个文件',
             explore: '探索',
             exploring: '正在探索',
             explored: '已探索',
@@ -812,6 +828,14 @@ export const zhHans: TranslationStructure = {
             searched: '已搜索',
             fetching: '正在获取',
             fetched: '已获取',
+            creating: '正在创建',
+            created: '已创建',
+            updating: '正在更新',
+            updated: '已更新',
+            opening: '正在打开',
+            opened: '已打开',
+            showing: '正在显示',
+            showed: '已显示',
             stopped: '已停止',
             stoppedSpawning: '启动已停止',
         },
@@ -890,6 +914,7 @@ export const zhHans: TranslationStructure = {
         listLayout: '列表',
         treeLayout: '树',
         recentFiles: '最近打开',
+        openFile: ({ name }: { name: string }) => `打开 ${name}`,
     },
 
     settingsVoice: {

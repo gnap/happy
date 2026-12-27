@@ -1503,6 +1503,172 @@ test('a running chat title carries the sheen sweep instead of blue thinking copy
     await screenshot(page, 'shimmer-text');
 });
 
+test('Happy Harness transcript renders Agent API runs, turn fold, grouped tools and the live turn', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Read the demo file and summarize it.')).toBeVisible();
+    await expect(page.getByText('Done. The demo file exports')).toBeVisible();
+    const traceToggle = page.getByTestId('agent-turn-traces');
+    await expect(traceToggle).toBeVisible();
+    await expect(traceToggle).toContainText('View traces');
+    await expect(traceToggle).toContainText('2 tools');
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toHaveCount(0);
+    await expect(page.getByTestId('turn-summary')).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toContainText('Calling tools');
+    await screenshot(page, 'happy-harness-transcript-collapsed');
+
+    await traceToggle.click();
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toContainText('Read');
+    await expect(traceToggle).toContainText('Hide traces');
+    await screenshot(page, 'happy-harness-transcript-traces');
+
+    await page.getByTestId('happy-harness-tool-section-toggle').click();
+    await expect(page.getByTestId('tool-call-call-1')).toBeVisible();
+    await expect(page.getByTestId('tool-call-call-2')).toBeVisible();
+    await screenshot(page, 'happy-harness-transcript-tools');
+});
+
+test('Happy Harness transcript renders all typed AgentWire presentations', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?presentations=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('All typed presentations rendered.')).toBeVisible();
+    await page.getByTestId('agent-turn-traces').click();
+    await page.getByTestId('happy-harness-tool-section-toggle').click();
+    const types = [
+        'exploration',
+        'exec_command',
+        'background_terminal_interaction',
+        'file_diff',
+        'search',
+        'agent_spawn',
+        'media',
+        'gen_ui',
+        'artifact',
+        'page',
+        'user_input',
+    ];
+    for (const type of types) {
+        await expect(page.getByTestId(`happy-harness-presentation-${type}`)).toBeVisible();
+    }
+    await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('src/a.ts');
+    await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('+1');
+    await expect(page.getByTestId('happy-harness-presentation-search')).toContainText('typebox value check');
+    await expect(page.getByTestId('happy-harness-presentation-user_input')).toContainText('Steve');
+    await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toContainText('Hello');
+    await expect(page.getByTestId('agent-turn-traces-tokens')).toHaveText('1.4k tokens');
+    await expect(page.getByTestId('happy-harness-media-image')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-media-audio')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible();
+    await page.getByTestId('happy-harness-media-play-audio').click();
+    await expect(page.locator('audio')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-diff-file-0')).toContainText('src/a.ts');
+    await expect(page.getByTestId('happy-harness-opaque-ui')).toContainText('Legacy ui block');
+    await expect(page.getByTestId('happy-harness-opaque-action')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-opaque-quick_replies')).toBeVisible();
+    await screenshot(page, 'happy-harness-presentations');
+});
+
+test('Happy Harness rich presentation details render diff, audio and Gen UI', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?detail=gen_ui');
+    await expect(page.getByTestId('happy-harness-presentation-detail-gen_ui')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('Hello');
+    await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('Continue');
+    await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('const ok = true;');
+    await expect(page.getByTestId('happy-harness-gen-ui-plot-bar')).toContainText('Runs by day');
+    await screenshot(page, 'happy-harness-presentation-gen-ui-detail');
+    await page.goto('/dev/happy-harness-transcript?detail=file_diff');
+    await expect(page.getByTestId('happy-harness-presentation-detail-file_diff')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('diff-text')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-diff-file-0')).toContainText('src/a.ts');
+    await screenshot(page, 'happy-harness-presentation-diff-detail');
+    await page.goto('/dev/happy-harness-transcript?detail=media');
+    await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('happy-harness-media-play-audio').click();
+    await expect(page.locator('audio')).toBeVisible();
+    await page.goto('/dev/happy-harness-transcript?detail=media_tree');
+    await expect(page.getByTestId('happy-harness-media-tree')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-media-tree')).toContainText('Media tree layout');
+    await expect(page.getByTestId('happy-harness-media-image')).toBeVisible();
+    await screenshot(page, 'happy-harness-presentation-media-tree-detail');
+});
+
+test('Happy Harness pending attachment shows its sending state', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?pending=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const pending = page.getByTestId('happy-harness-pending-message');
+    await expect(pending).toContainText('Sending a file now.');
+    await expect(pending).toContainText('notes.pdf');
+    await expect(page.getByTestId('user-attachment-sending')).toBeVisible();
+    await screenshot(page, 'happy-harness-pending-attachment');
+});
+
+test('Happy Harness transcript renders a failure card with its action', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?failure=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const failureCard = page.locator('[data-testid^="agent-failure-"]').first();
+    await expect(failureCard).toBeVisible();
+    await expect(failureCard).toContainText('Error: The model request failed.');
+    await expect(page.locator('[data-testid^="agent-failure-action-"]').first()).toBeVisible();
+    await screenshot(page, 'happy-harness-failure');
+});
+
+test('Happy Harness transcript renders a pending Agent API question card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?question=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const card = page.getByTestId('happy-harness-question-q1');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Choose one reviewer for the cache change.');
+    await expect(card).toContainText('Who should review this change?');
+    await expect(page.getByTestId('happy-harness-question-option-reviewer-0')).toBeVisible();
+    await page.getByTestId('happy-harness-question-option-reviewer-0').click();
+    await expect(page.getByTestId('happy-harness-question-option-reviewer-0')).toContainText('Steve');
+    await expect(page.getByTestId('happy-harness-question-submit')).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toContainText('Waiting for your answer');
+    await screenshot(page, 'happy-harness-question');
+});
+
+test('Happy Harness transcript renders a pending tool permission question card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?permission=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const card = page.getByTestId('happy-harness-question-permission-call');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('permission required');
+    await expect(card).toContainText('npm test');
+    await expect(card).toContainText("Yes, don't ask again for this tool");
+    await page.getByTestId('happy-harness-question-option-permission-1').click();
+    await expect(page.getByTestId('happy-harness-question-submit')).toBeVisible();
+    await screenshot(page, 'happy-harness-permission');
+});
+
+test('Happy Harness child transcript shows pending steering and accepts a follow-up', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-subagent');
+    await expect(page.getByTestId('happy-harness-subagent-fixture')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-pending-message')).toContainText('Also check the eviction path before you answer.');
+    await expect(page.getByTestId('subagent-composer')).toBeVisible();
+    await expect(page.getByTestId('subagent-composer-stop')).toBeVisible();
+    await page.getByTestId('subagent-composer-input').fill('Summarize the eviction path when you are done.');
+    await page.getByTestId('subagent-composer-send').click();
+    await expect(page.getByTestId('happy-harness-pending-message').filter({ hasText: 'Summarize the eviction path when you are done.' })).toBeVisible();
+    await expect(page.getByTestId('subagent-composer-input')).toHaveValue('');
+    await screenshot(page, 'happy-harness-subagent');
+    await page.getByTestId('subagent-composer-stop').click();
+    await expect(page.getByTestId('subagent-composer-stop')).toBeHidden();
+    await page.getByTestId('subagent-composer-input').fill('One more follow-up after the stop.');
+    await page.getByTestId('subagent-composer-send').click();
+    await expect(page.getByTestId('subagent-composer-stop')).toBeVisible();
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');
@@ -2185,6 +2351,26 @@ test('a tool row opens its diff detail', async ({ context, page }) => {
     await screenshot(page, 'diff-tool-detail');
 });
 
+test('Write details draw a new file as a listing with a NEW +N badge', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tool-detail?kind=write');
+
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    const badge = page.getByTestId('tool-new-file-badge');
+    await expect(badge).toContainText('NEW');
+    await expect(page.getByTestId('tool-new-file-badge-count')).toHaveText('+3');
+
+    const firstRow = page.getByTestId('diffview-row-0-0');
+    await expect(firstRow).toContainText('let cache = Cache()');
+    await expect(firstRow).not.toContainText('+');
+    await expect(page.getByTestId('diffview-old-0-0')).toHaveText('');
+    await expect(page.getByTestId('diffview-new-0-0')).toHaveText('1');
+    await expect(page.getByTestId('diffview-old-0-2')).toHaveText('');
+    await expect(page.getByTestId('diffview-new-0-2')).toHaveText('3');
+    await screenshot(page, 'tool-detail-web-write-new-file');
+});
+
 test('the Codex tool fixture keeps command, patch, and image rows readable', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
@@ -2215,6 +2401,31 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
     await screenshot(page, 'codex-tool-views');
 });
 
+test('file attachment events render as bare attachments instead of tool cards', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-filter-files').click();
+
+    const image = page.getByTestId('file-attachment-demo-image');
+    const imageEl = page.getByTestId('file-attachment-demo-image-image');
+    const doc = page.getByTestId('file-attachment-demo-doc');
+    await expect(image).toBeVisible();
+    await expect(page.getByTestId('file-attachment-demo-image-name')).toHaveText('photo.png');
+    await expect(page.getByTestId('file-attachment-demo-doc-name')).toHaveText('report.pdf');
+    await expect(doc).toContainText('1 KB');
+    await expect(page.getByText('demo-image-ref')).toHaveCount(0);
+
+    const box = await imageEl.boundingBox();
+    expect(box).not.toBeNull();
+    expect(Math.round(box!.width)).toBe(160);
+    expect(Math.round(box!.height)).toBe(120);
+    await doc.scrollIntoViewIfNeeded();
+    await screenshot(page, 'file-attachments');
+});
+
 test('compact tool activity verbs follow stopped, input, wait and web states', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
@@ -2231,13 +2442,17 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     const spawned = page.getByTestId('tool-call-activity-spawn');
     const createTask = page.getByTestId('tool-call-activity-create-task');
     const listTasks = page.getByTestId('tool-call-activity-list-tasks');
+    const codexPatch = page.getByTestId('tool-call-activity-codex-patch');
+    const mcp = page.getByTestId('tool-call-activity-mcp');
+    const sendMessage = page.getByTestId('tool-call-activity-send-message');
     const unknown = page.getByTestId('tool-call-activity-unknown');
     await expect(wait).toContainText('Waiting');
     await expect(wait).toContainText('for 30 seconds');
     await expect(page.getByTestId('tool-call-activity-wait-still-glyph')).toBeVisible();
     await expect(page.getByTestId('tool-call-activity-wait-spinner')).toHaveCount(0);
     await expect(typed).toContainText('Typed');
-    await expect(typed).toContainText('session 7');
+    await expect(typed).toContainText('y');
+    await expect(typed).not.toContainText('session 7');
     await expect(searched).toContainText('Searched');
     await expect(searched).toContainText('swift tool verbs');
     await expect(fetched).toContainText('Fetched');
@@ -2252,14 +2467,54 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(createTask).not.toContainText('Spawning');
     await expect(listTasks).toContainText('List tasks');
     await expect(listTasks).not.toContainText('list_tasks');
+    await expect(mcp).toContainText('linear · create_issue');
+    await expect(sendMessage).toContainText('Send agent message');
+    await expect(sendMessage).toContainText('Share findings');
+    const textShort = page.getByTestId('tool-call-activity-text-short');
+    await expect(textShort).toContainText('Share short');
+    await expect(textShort).not.toContainText('Share findings');
+    await textShort.scrollIntoViewIfNeeded();
+    await screenshot(page, 'activity-tool-summary');
+    await expect(page.getByTestId('tool-call-activity-codex-patch-added')).toHaveText('+2');
+    await expect(page.getByTestId('tool-call-activity-codex-patch-deleted')).toHaveText('−1');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
+    const writeRow = page.getByTestId('tool-call-activity-write');
+    await expect(writeRow).toContainText('Wrote');
+    await expect(writeRow).toContainText('new.ts');
+    await expect(page.getByTestId('tool-call-activity-write-added')).toHaveText('+2');
+    await expect(page.getByTestId('tool-call-activity-write-open-file')).toBeVisible();
+    await expect(page.getByTestId('tool-call-activity-wait-open-file')).toHaveCount(0);
+    const editMissing = page.getByTestId('tool-call-activity-edit-missing');
+    await expect(editMissing).toContainText('Editing');
+    await expect(editMissing).toContainText('a file');
+    await editMissing.scrollIntoViewIfNeeded();
+    await screenshot(page, 'activity-write-verbs');
+    const createArtifact = page.getByTestId('tool-call-activity-create-artifact');
+    await expect(createArtifact).toContainText('Created');
+    await expect(createArtifact).toContainText('Voice waveform');
+    await createArtifact.scrollIntoViewIfNeeded();
+    await screenshot(page, 'activity-artifact-verbs');
     const preview = page.getByTestId('tool-call-activity-image-image-preview');
     await expect(preview).toBeVisible();
     await preview.scrollIntoViewIfNeeded();
     await expect(page.getByTestId('tool-call-activity-image-image-preview-image')).toBeVisible();
     await screenshot(page, 'activity-image-preview');
     await screenshot(page, 'activity-verbs');
+});
+
+test('a file-tool activity row opens the session file viewer', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-activity-verbs').click();
+    const openFile = page.getByTestId('tool-call-activity-write-open-file');
+    await openFile.scrollIntoViewIfNeeded();
+    await expect(openFile).toBeVisible();
+    await openFile.click();
+    await expect(page).toHaveURL(/\/session\/dev-tools2\/file\?path=/);
 });
 
 test('Read, Glob and Grep details show structured arguments and results', async ({ context, page }) => {
@@ -2326,12 +2581,29 @@ test('tool detail headers prefer provider titles and terminal commands', async (
 
     await page.goto('/dev/tool-detail?kind=mcp');
     await expect(page.getByTestId('tool-header-title')).toHaveText('MCP: Linear Create Issue');
+    await expect(page.getByTestId('mcp-full')).toBeVisible();
+    await expect(page.getByTestId('mcp-full-title')).toHaveText('MCP: Linear Create Issue');
+    await expect(page.getByTestId('mcp-full-input')).toContainText('core');
+    await expect(page.getByTestId('mcp-result-line-4')).toContainText('result 4');
+    await expect(page.getByTestId('mcp-result-line-5')).toHaveCount(0);
+    await expect(page.getByTestId('mcp-result-more')).toContainText('2');
     await page.goto('/dev/tool-detail?kind=unknown');
     await expect(page.getByTestId('tool-header-title')).toHaveText('Read agent history');
     await page.goto('/dev/tool-detail?kind=unknown-titled');
     await expect(page.getByTestId('tool-header-title')).toHaveText('Deploy preview');
     await expect(page.getByTestId('tool-full-description')).toContainText('Deploy preview');
     await screenshot(page, 'tool-detail-web-unknown-header');
+});
+
+test('Skill details show the skill name and arguments', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=skill');
+    await expect(page.getByTestId('skill-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('skill-name')).toHaveText('pdf');
+    await expect(page.getByTestId('skill-args')).toHaveText('--pages 1-3');
+    await screenshot(page, 'tool-detail-web-skill');
 });
 
 test('Task tracking and ScheduleWakeup details show their state', async ({ context, page }) => {
@@ -2348,6 +2620,15 @@ test('Task tracking and ScheduleWakeup details show their state', async ({ conte
     await screenshot(page, 'tool-detail-web-wakeup');
 });
 
+test('a failed Task detail shows its error outcome', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=task-error');
+    await expect(page.getByTestId('tool-full-outcome-error')).toContainText('Subagent failed to start');
+    await screenshot(page, 'tool-detail-web-task-error');
+});
+
 test('Gemini execute details show the command, output, stderr and cwd', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
@@ -2360,7 +2641,7 @@ test('Gemini execute details show the command, output, stderr and cwd', async ({
     await expect(view).toContainText('removed');
     await expect(view).toContainText('warning: x');
     await expect(view).toContainText('/w');
-    await expect(view).toContainText('Remove it');
+    await expect(view).toContainText('x (y');
     await screenshot(page, 'tool-detail-web-execute');
 });
 
@@ -2374,7 +2655,36 @@ test('CodexPatch details show each file as a diff', async ({ context, page }) =>
     await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
     await expect(page.getByTestId('apply-patch-file-1')).toContainText('b.ts');
     await expect(page.getByTestId('apply-patch-diff-1')).toContainText('# B');
+    await expect(page.getByTestId('tool-full-outcome-output')).toContainText('completed');
     await screenshot(page, 'tool-detail-web-codex-patch');
+});
+
+test('a running wait shows Waiting in the live turn', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=waiting');
+
+    const summary = page.getByTestId('live-turn-summary');
+    await expect(summary).toBeVisible({ timeout: 60_000 });
+    await expect(summary).toContainText('Waiting');
+    await expect(summary).not.toContainText('Calling tools');
+    await expect(page.getByTestId('tool-call-waiting-wait')).toContainText('Waiting');
+    await expect(page.getByTestId('tool-call-waiting-wait-subject')).toHaveText('for 30 seconds');
+    await screenshot(page, 'turnfold-baseline-web-waiting');
+});
+
+test('a mixed tool run summarizes localized section kinds', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=mixed-summary');
+
+    const summary = page.getByTestId('tool-section-summary');
+    await expect(summary).toBeVisible({ timeout: 60_000 });
+    await expect(summary).toContainText('Searched');
+    await expect(summary).toContainText('Fetched');
+    await expect(summary).toContainText('Typed');
+    await expect(summary).toContainText('Waited');
+    await screenshot(page, 'turnfold-baseline-web-mixed-summary');
 });
 
 test('a failure whose prompt is outside the window still offers Retry', async ({ context, page }) => {
@@ -2409,6 +2719,29 @@ test('ExitPlanMode permissions offer allow everything', async ({ context, page }
     await expect(page.getByTestId('exit-plan-view')).toContainText('Update the schema');
     await plan.scrollIntoViewIfNeeded();
     await screenshot(page, 'exit-plan-permissions');
+});
+
+test('CodexPatch list-form changes render per-file diffs', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=codex-patch-list');
+    await expect(page.getByTestId('apply-patch-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('apply-patch-file-0')).toContainText('a.ts');
+    await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
+    await expect(page.getByTestId('apply-patch-file-1')).toContainText('b.ts');
+    await expect(page.getByTestId('tool-full-outcome-output')).toContainText('Done');
+    await screenshot(page, 'tool-detail-web-codex-patch-list');
+});
+
+test('a failed diff detail shows its error below the diff', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=edit-error');
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-full-outcome-error')).toContainText('String not found in file');
+    await screenshot(page, 'tool-detail-web-edit-error');
 });
 
 test('CodexBash details show the command with stdout and stderr', async ({ context, page }) => {
@@ -2471,6 +2804,9 @@ test('legacy Happy Harness snake-case tools open structured detail views', async
     await expect(page.getByTestId('apply-patch-file-0')).toContainText('src/a.ts');
     await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
     await expect(page.getByTestId('apply-patch-file-1')).toContainText('src/b.ts');
+    const addedRow = page.getByTestId('apply-patch-diff-1').getByTestId('diffview-row-0-0');
+    await expect(addedRow).toContainText('one');
+    await expect(addedRow).not.toContainText('+');
     await screenshot(page, 'tool-detail-web-apply-patch');
 
     await page.goto('/dev/tool-detail?kind=view-image');

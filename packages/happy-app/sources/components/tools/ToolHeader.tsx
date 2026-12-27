@@ -57,7 +57,11 @@ export function ToolHeader({ tool, metadata = null }: ToolHeaderProps) {
                 : humanizeToolActivityName(tool.name);
     }
 
-    const icon = knownTool?.icon ? knownTool.icon(18, theme.colors.header.tint) : <Ionicons name="construct-outline" size={18} color={theme.colors.header.tint} />;
+    const icon = knownTool?.icon
+        ? knownTool.icon(18, theme.colors.header.tint)
+        : tool.name.startsWith('mcp__')
+            ? <Ionicons name="extension-puzzle-outline" size={18} color={theme.colors.header.tint} />
+            : <Ionicons name="construct-outline" size={18} color={theme.colors.header.tint} />;
 
     if (!shellControl && !terminalCommand && knownTool && typeof knownTool.extractSubtitle === 'function') {
         const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata });

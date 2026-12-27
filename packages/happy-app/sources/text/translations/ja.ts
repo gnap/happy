@@ -477,6 +477,7 @@ export const ja: TranslationStructure = {
         thinking: '思考中',
         working: '作業中',
         callingTools: 'ツールを呼び出し中',
+        awaitingAnswer: '回答を待っています',
         hideTraces: 'トレースを隠す',
         viewTraces: 'トレースを表示',
         tracesToolCount: ({ count }: { count: number }) => `${count} 個のツール`,
@@ -519,6 +520,13 @@ export const ja: TranslationStructure = {
 
         subagentStatusPaused: '一時停止',
         subagentReadOnly: "読み取り専用の会話",
+        openArtifact: "アーティファクトを開く",
+        openPage: "ページを開く",
+        openFile: "ファイルを開く",
+        openLink: "リンクを開く",
+        omittedFiles: ({ count }: { count: number }) => `他 ${count} ファイル`,
+        omittedLines: ({ count }: { count: number }) => `他 ${count} 行`,
+        legacyBlock: ({ type }: { type: string }) => `旧 ${type} ブロック`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `フォールバック: ${from} → ${to}`,
         subagentModelFallbackShort: 'フォールバック',
         subagentEmptyTitle: "トランスクリプトはまだありません",
@@ -839,7 +847,11 @@ export const ja: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: '新規',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `${time}後`,
@@ -876,6 +888,7 @@ export const ja: TranslationStructure = {
             matchesCount: '一致数',
             emptyFile: '(空のファイル)',
             truncated: '切り詰め',
+            moreLines: ({ count }: { count: number }) => `… 他 ${count} 行`,
         },
         taskView: {
             initializing: 'エージェントを初期化中...',
@@ -937,6 +950,9 @@ export const ja: TranslationStructure = {
             edit: '編集',
             editing: '編集中',
             edited: '編集済み',
+            wrote: '書き込み済み',
+            writing: '書き込み中',
+            file: 'ファイル',
             explore: '探索',
             exploring: '探索中',
             explored: '探索済み',
@@ -956,6 +972,14 @@ export const ja: TranslationStructure = {
             searched: '検索済み',
             fetching: '取得中',
             fetched: '取得済み',
+            creating: '作成中',
+            created: '作成済み',
+            updating: '更新中',
+            updated: '更新済み',
+            opening: 'オープン中',
+            opened: 'オープン済み',
+            showing: '表示中',
+            showed: '表示済み',
             stopped: '停止済み',
             stoppedSpawning: '起動を停止',
         },
@@ -1024,6 +1048,7 @@ export const ja: TranslationStructure = {
         listLayout: 'リスト',
         treeLayout: 'ツリー',
         recentFiles: '最近',
+        openFile: ({ name }: { name: string }) => `${name}を開く`,
     },
 
     settingsVoice: {

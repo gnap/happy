@@ -5,6 +5,8 @@ import { getSession, storage } from '@/sync/storage';
 
 interface UseDraftOptions {
     autoSaveInterval?: number; // in milliseconds, default 2000
+    /** Restore the locally cached draft on open. Disabled when the Agent API owns the draft. */
+    restore?: boolean;
 }
 
 export function useDraft(
@@ -13,7 +15,7 @@ export function useDraft(
     onChange: (value: string) => void,
     options: UseDraftOptions = {}
 ) {
-    const { autoSaveInterval = 2000 } = options;
+    const { autoSaveInterval = 2000, restore = true } = options;
     const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastSavedValue = useRef<string>('');
     const isFocused = true; // SDK 57: always treat as focused
@@ -28,7 +30,7 @@ export function useDraft(
 
     // Load draft on mount and when focused
     useEffect(() => {
-        if (!sessionId || !isFocused) return;
+        if (!sessionId || !isFocused || !restore) return;
 
         const session = getSession(sessionId);
         if (session?.draft && !value) {
@@ -38,7 +40,7 @@ export function useDraft(
             // Ensure lastSavedValue is empty if there's no draft
             lastSavedValue.current = '';
         }
-    }, [sessionId, isFocused, onChange]);
+    }, [sessionId, isFocused, onChange, restore]);
 
     // Auto-save with smart debouncing
     useEffect(() => {

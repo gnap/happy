@@ -186,6 +186,44 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: "agent-turn-traces"
 - takeScreenshot: "turnfold-baseline-ios-running"
+# A running wait holds the turn on the clock in the live line.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-waiting"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-turn-fold-waiting"
+- extendedWaitUntil:
+    visible:
+      id: "live-turn-summary"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-waiting-wait"
+- assertVisible:
+    id: "tool-call-waiting-wait-still-glyph"
+- takeScreenshot: "turnfold-baseline-ios-waiting"
+# A mixed run names its searched/fetched/typed/waited kinds in the summary.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-mixed-summary"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-turn-fold-mixed-summary"
+- extendedWaitUntil:
+    visible:
+      id: "tool-section-summary"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "turnfold-baseline-ios-mixed-summary"
 # Context overflow: the failure card's action is New chat and resolves in
 # place when tapped; the fixture records the callback without navigating.
 - tapOn: "Back|返回"

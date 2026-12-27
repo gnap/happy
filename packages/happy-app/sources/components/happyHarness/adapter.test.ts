@@ -1,0 +1,430 @@
+import { describe, expect, it } from 'vitest';
+import type { AgentWireMessage, AgentWireRun } from '@slopus/happy-wire';
+import type { AgentApiSessionState } from '@/sync/agentApi/store';
+import { buildHappyHarnessRows, findHappyHarnessMessage, liveHappyHarnessRun } from './adapter';
+
+function message(overrides: Partial<AgentWireMessage> & Pick<AgentWireMessage, 'id' | 'role' | 'content'>): AgentWireMessage {
+    return {
+        createdAt: 100,
+        metadata: {},
+        ...overrides,
+    } as AgentWireMessage;
+}
+
+function state(runs: AgentWireRun[]): AgentApiSessionState {
+    return {
+        sessionId: 'agent-1',
+        availability: 'available',
+        bootstrap: null,
+        runs,
+        pending: [],
+        questions: {},
+        loading: false,
+        error: null,
+        lastCursor: null,
+        lastSyncedAt: 1,
+        messageEventSeq: {},
+    };
+}
+
+describe('Happy Harness transcript adapter', () => {
+    it('converts user/agent blocks, groups consecutive tools and closes settled runs', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 500,
+            usage: { input_tokens: 900, output_tokens: 120, cache_read_input_tokens: 400 },
+            messages: [
+                message({
+                    id: 'u1',
+                    role: 'user',
+                    content: [
+                        { type: 'text', text: 'look at this' },
+                        { type: 'image', mimeType: 'image/png', data: 'YWJj', width: 10, height: 10 },
+                    ],
+                    status: 'accepted',
+                    delivery: 'queue',
+                    mode: null,
+                    runId: 'turn:t1',
+                }),
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'reasoning', text: 'thinking' },
+                        { type: 'text', text: 'first answer' },
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: { path: 'a.ts' }, result: 'ok' },
+                        { type: 'tool_call', id: 'c2', name: 'bash', status: 'running', arguments: { command: 'ls' } },
+                        { type: 'text', text: 'final answer' },
+                    ],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const rows = buildHappyHarnessRows(state([run]));
+        expect(rows.map((row) => row.kind)).toEqual([
+            'message',
+            'message',
+            'trace-toggle',
+            'message',
+            'message',
+            'turn-summary',
+        ]);
+        const user = rows[0]!;
+        expect(user.kind).toBe('message');
+        if (user.kind === 'message') {
+            expect(user.message).toMatchObject({
+                kind: 'user-text',
+                text: 'look at this',
+                files: [{ name: 'image-1.png', mimeType: 'image/png', data: 'YWJj' }],
+            });
+        }
+        const trace = rows[2]!;
+        expect(trace).toMatchObject({ kind: 'trace-toggle', runId: 'turn:t1', hidden: true, toolCount: 2, totalTokens: 1420 });
+        const reasoning = rows[1]!;
+        if (reasoning.kind === 'message') {
+            expect(reasoning.message).toMatchObject({ kind: 'agent-text', isThinking: true, text: 'thinking' });
+        }
+        // A settled turn hides its tools until the reader opens the trace control.
+        expect(rows.some((row) => row.kind === 'tool-section')).toBe(false);
+        const summary = rows[rows.length - 1]!;
+        expect(summary).toMatchObject({
+            kind: 'turn-summary',
+            runId: 'turn:t1',
+            durationMs: 400,
+            copyText: 'final answer',
+        });
+        expect(summary.kind === 'turn-summary' ? summary.reason : 'wrong').toBeUndefined();
+
+        const shown = buildHappyHarnessRows(state([run]), { shownRunIds: new Set(['turn:t1']) });
+        const toolSection = shown.find((row) => row.kind === 'tool-section');
+        expect(toolSection?.kind).toBe('tool-section');
+        if (toolSection && toolSection.kind === 'tool-section') {
+            expect(toolSection.messages).toHaveLength(2);
+            expect(toolSection.messages[0]!.tool).toMatchObject({
+                name: 'read_file',
+                callId: 'c1',
+                state: 'completed',
+                input: { path: 'a.ts' },
+                result: 'ok',
+            });
+            expect(toolSection.messages[1]!.tool).toMatchObject({ name: 'bash', state: 'running' });
+        }
+        expect(shown.find((row) => row.kind === 'trace-toggle')).toMatchObject({ hidden: false });
+    });
+
+    it('renders tool requests, inline images and keeps question/agent-spawn traces visible', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        {
+                            type: 'tool_call_request',
+                            name: 'request_user_input',
+                            arguments: { question: 'Proceed?' },
+                        },
+                        {
+                            type: 'image',
+                            mimeType: 'image/png',
+                            data: 'YWJj',
+                            width: 10,
+                            height: 10,
+                        },
+                        { type: 'text', text: 'done' },
+                    ],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const testState = state([run]);
+        const rows = buildHappyHarnessRows(testState);
+        // The question request is asking, not work: it stays visible while traces fold.
+        const questionSection = rows.find((row) => row.kind === 'tool-section');
+        expect(questionSection).toBeDefined();
+        if (questionSection && questionSection.kind === 'tool-section') {
+            expect(questionSection.messages[0]!.tool).toMatchObject({
+                name: 'request_user_input',
+                state: 'running',
+                input: { question: 'Proceed?' },
+            });
+            expect(questionSection.messages[1]!.presentation).toMatchObject({
+                type: 'media',
+                items: [{ kind: 'image', mimeType: 'image/png', data: 'YWJj' }],
+            });
+        }
+        // Inline images remain resolvable for detail even when folded.
+        const image = findHappyHarnessMessage(testState, 'a1:image:1');
+        expect(image?.kind).toBe('tool-call');
+    });
+
+    it('folds intermediate assistant prose on iOS and keeps the final answer visible', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'text', text: 'working on it' },
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: {}, result: 'ok' },
+                        { type: 'text', text: 'finished' },
+                    ],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const rows = buildHappyHarnessRows(state([run]), { isIOS: true });
+        expect(rows.map((row) => row.kind)).toEqual(['trace-toggle', 'message', 'turn-summary']);
+        const textRows = rows.filter((row) => row.kind === 'message');
+        expect(textRows).toHaveLength(1);
+        if (textRows[0]!.kind === 'message') {
+            expect(textRows[0]!.message).toMatchObject({ kind: 'agent-text', text: 'finished' });
+        }
+    });
+
+    it('maps service failures, compaction and configuration into agent-event rows', () => {
+        const failureRun: AgentWireRun = {
+            id: 'turn:fail',
+            status: 'failed',
+            startedAt: 10,
+            endedAt: 20,
+            messages: [
+                message({
+                    id: 's1',
+                    role: 'service',
+                    createdAt: 15,
+                    content: [{ type: 'text', text: 'Error: out of usage' }],
+                    failure: { kind: 'usage_limit', message: 'Error: out of usage', provider: { id: 'happy' } },
+                    runId: 'turn:fail',
+                }),
+            ],
+        };
+        const compactionRun: AgentWireRun = {
+            id: 'turn:comp',
+            status: 'completed',
+            startedAt: 30,
+            endedAt: 40,
+            messages: [
+                message({
+                    id: 'compaction:cmp1',
+                    role: 'service',
+                    createdAt: 35,
+                    content: [{
+                        type: 'compaction',
+                        trigger: 'manual',
+                        tokensBefore: 100,
+                        tokensAfter: 20,
+                        failureReason: null,
+                        startedAt: 31,
+                        completedAt: 35,
+                        status: 'completed',
+                    }],
+                    runId: 'turn:comp',
+                }),
+                message({
+                    id: 'a-cfg',
+                    role: 'agent',
+                    createdAt: 36,
+                    content: [{
+                        type: 'configuration',
+                        before: { providerId: 'happy', modelId: 'old', effort: 'low', serviceTier: null, permissionMode: 'auto' },
+                        after: { providerId: 'happy', modelId: 'new', effort: 'high', serviceTier: null, permissionMode: 'auto' },
+                        beforeMessageId: null,
+                    }],
+                    runId: 'turn:comp',
+                }),
+            ],
+        };
+        const rows = buildHappyHarnessRows(state([failureRun, compactionRun]));
+        const failure = rows[0]!;
+        expect(failure.kind).toBe('message');
+        if (failure.kind === 'message') {
+            expect(failure.message).toMatchObject({
+                kind: 'agent-event',
+                event: {
+                    type: 'message',
+                    message: 'Error: out of usage',
+                    failure: { kind: 'usage_limit', retryable: true, providerId: 'happy' },
+                },
+            });
+        }
+        const compaction = rows.find((row) => row.kind === 'message' && row.message.kind === 'agent-event' && row.message.event.type === 'compaction');
+        expect(compaction).toBeDefined();
+        if (compaction && compaction.kind === 'message' && compaction.message.kind === 'agent-event' && compaction.message.event.type === 'compaction') {
+            expect(compaction.message.event).toMatchObject({
+                compactionId: 'cmp1',
+                status: 'completed',
+                tokensBefore: 100,
+                tokensAfter: 20,
+            });
+        }
+        const config = rows.find((row) => row.kind === 'message' && row.message.kind === 'agent-event' && row.message.event.type === 'configuration');
+        expect(config).toBeDefined();
+        if (config && config.kind === 'message' && config.message.kind === 'agent-event' && config.message.event.type === 'configuration') {
+            expect(config.message.event.changes).toEqual([
+                { field: 'model', before: 'old', after: 'new' },
+                { field: 'effort', before: 'low', after: 'high' },
+            ]);
+        }
+    });
+
+    it('preserves typed presentations and resolves hidden tool messages for detail routes', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        {
+                            type: 'tool_call',
+                            id: 'c1',
+                            name: 'apply_patch',
+                            status: 'completed',
+                            arguments: {},
+                            result: {},
+                            presentation: {
+                                type: 'file_diff',
+                                files: [{
+                                    path: 'src/a.ts',
+                                    kind: 'update',
+                                    added: 1,
+                                    deleted: 1,
+                                    hunks: [{ oldStart: 1, newStart: 1, lines: [{ kind: 'add', text: 'next' }] }],
+                                }],
+                            },
+                        },
+                        { type: 'text', text: 'done' },
+                    ],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const testState = state([run]);
+        // The settled turn folds the tool away from display rows...
+        expect(buildHappyHarnessRows(testState, { isIOS: true }).some((row) => row.kind === 'tool-section')).toBe(false);
+        // ...but the detail route still resolves the underlying tool leaf and its presentation.
+        const leaf = findHappyHarnessMessage(testState, 'a1:tool:c1:0');
+        expect(leaf?.kind).toBe('tool-call');
+        if (leaf?.kind === 'tool-call') {
+            expect((leaf as any).presentation).toMatchObject({ type: 'file_diff', files: [{ path: 'src/a.ts' }] });
+        }
+    });
+
+    it('reports the latest live run and skips standalone summaries', () => {
+        const live: AgentWireRun = {
+            id: 'turn:t2',
+            status: 'running',
+            startedAt: 200,
+            messages: [message({ id: 'u2', role: 'user', content: [{ type: 'text', text: 'next' }] })],
+        };
+        const standalone: AgentWireRun = {
+            id: 'standalone:pending',
+            status: 'completed',
+            kind: 'standalone',
+            startedAt: 50,
+            endedAt: 50,
+            messages: [message({ id: 'u0', role: 'user', content: [{ type: 'text', text: 'orphan' }] })],
+        };
+        const testState = state([standalone, live]);
+        expect(liveHappyHarnessRun(testState)?.id).toBe('turn:t2');
+        expect(buildHappyHarnessRows(testState).some((row) => row.kind === 'turn-summary')).toBe(false);
+    });
+
+    it('keeps inline bytes on pending file attachments and sums nested run usage', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            usage: { happy: { 'deepseek-flash': { input: 600, output: 200, cacheRead: 100, cacheWrite: 50 } } },
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'text', text: 'done' },
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: {}, result: 'ok' },
+                    ],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const fixture = state([run]);
+        fixture.pending = [message({
+            id: 'pending-file',
+            role: 'user',
+            content: [
+                { type: 'text', text: 'uploading' },
+                { type: 'file', attachment: 'notes.pdf', name: 'notes.pdf', mimeType: 'application/pdf', size: 3, data: 'JWx2' } as any,
+            ],
+            status: 'pending',
+            delivery: 'queue',
+            mode: null,
+            runId: null,
+        })];
+        const rows = buildHappyHarnessRows(fixture);
+        expect(rows.find((row) => row.kind === 'trace-toggle')).toMatchObject({ totalTokens: 950 });
+        const pendingRow = rows.find((row) => row.runId === 'pending');
+        expect(pendingRow?.kind).toBe('message');
+        if (pendingRow?.kind === 'message' && pendingRow.message.kind === 'user-text') {
+            expect(pendingRow.message.files?.[0]).toMatchObject({ name: 'notes.pdf', data: 'JWx2' });
+        }
+    });
+
+    it('renders pending steering messages after settled runs until a run accepts them', () => {
+        const fixture = state([]);
+        fixture.pending = [message({
+            id: 'pending-1',
+            role: 'user',
+            status: 'pending',
+            delivery: 'steer',
+            mode: null,
+            runId: null,
+            content: [{ type: 'text', text: 'steer now' }],
+        })];
+        const rows = buildHappyHarnessRows(fixture);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ kind: 'message', runId: 'pending', message: { kind: 'user-text', text: 'steer now' } });
+        expect(findHappyHarnessMessage(fixture, 'pending-1')?.kind).toBe('user-text');
+    });
+
+    it('keeps retired ui, action and quick_replies blocks as opaque history rows', () => {
+        const run: AgentWireRun = {
+            id: 'turn:legacy',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [message({
+                id: 'legacy-message',
+                role: 'agent',
+                createdAt: 100,
+                runId: 'turn:legacy',
+                content: [
+                    { type: 'ui', document: { anything: true } },
+                    { type: 'action', action: 'approve' },
+                    { type: 'quick_replies', options: ['Yes', 'No'] },
+                ] as any,
+            })],
+        };
+        const rows = buildHappyHarnessRows(state([run]));
+        const opaque = rows.flatMap((row) =>
+            row.kind === 'tool-section' ? row.messages : row.kind === 'message' && row.message.kind === 'tool-call' ? [row.message] : [],
+        ).filter((leaf) => leaf.opaqueBlock);
+        expect(opaque.map((leaf) => leaf.opaqueBlock!.type)).toEqual(['ui', 'action', 'quick_replies']);
+        expect(findHappyHarnessMessage(state([run]), 'legacy-message:opaque:0')).toMatchObject({ kind: 'tool-call' });
+    });
+});

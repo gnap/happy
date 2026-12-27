@@ -12,6 +12,17 @@ import { t } from '@/text';
 import { useLazyToolInput } from './views/useLazyToolInput';
 import { toolErrorMessage } from './toolErrorText';
 
+const OUTCOME_TOOL_NAMES = new Set([
+    'Edit', 'search_replace', 'edit_file',
+    'Write', 'write_file', 'write',
+    'MultiEdit',
+    'apply_patch', 'CodexPatch', 'GeminiPatch',
+    'CodexDiff', 'GeminiDiff',
+    'CursorEdit', 'CursorWrite',
+]);
+/** TaskView/AgentViewFull show a completed result themselves; an error still needs its outcome. */
+const ERROR_OUTCOME_TOOL_NAMES = new Set(['Task', 'Agent', 'Workflow', 'workflow']);
+
 interface ToolFullViewProps {
     tool: ToolCall;
     metadata?: Metadata | null;
@@ -31,7 +42,17 @@ export function ToolFullView({ tool, metadata, messages = [], sessionId, message
             <View style={styles.contentWrapper}>
                 {/* Tool-specific content or generic fallback */}
                 {SpecializedFullView ? (
-                    <SpecializedFullView tool={tool} metadata={metadata || null} messages={messages} sessionId={sessionId} messageId={messageId} />
+                    <>
+                        <SpecializedFullView tool={tool} metadata={metadata || null} messages={messages} sessionId={sessionId} messageId={messageId} />
+                        {(OUTCOME_TOOL_NAMES.has(tool.name) || ERROR_OUTCOME_TOOL_NAMES.has(tool.name)) && (
+                            <ToolFullOutcome
+                                tool={tool}
+                                sessionId={sessionId}
+                                messageId={messageId}
+                                errorOnly={ERROR_OUTCOME_TOOL_NAMES.has(tool.name)}
+                            />
+                        )}
+                    </>
                 ) : (
                     <GenericToolBody tool={tool} sessionId={sessionId} messageId={messageId} />
                 )}
@@ -64,6 +85,52 @@ export function ToolFullView({ tool, metadata, messages = [], sessionId, message
     );
 }
 
+
+/**
+ * Official ToolFullPresentation outcome: after a specialized diff/patch body, show how the run
+ * ended — its error, or the output returned by the tool.
+ */
+function ToolFullOutcome(props: {
+    tool: ToolCall;
+    sessionId?: string;
+    messageId?: string;
+    errorOnly?: boolean;
+}) {
+    const { tool } = props;
+    const { loading, resolvedResult } = useLazyToolInput(tool, props.sessionId, props.messageId);
+    const result = resolvedResult !== undefined ? resolvedResult : tool.result;
+    if (loading) {
+        return <ActivityIndicator size="small" style={styles.lazyLoading} />;
+    }
+    if (tool.state === 'error') {
+        if (tool.name === 'apply_patch') return null;
+        const errorText = toolErrorMessage(result) ?? t('tools.fullView.error');
+        return (
+            <View testID="tool-full-outcome-error" style={toolFullViewStyles.section}>
+                <View style={styles.sectionHeader}>
+                    <Ionicons name="close-circle" size={20} color="#FF3B30" />
+                    <Text style={styles.sectionTitle}>{t('tools.fullView.error')}</Text>
+                </View>
+                <View style={toolFullViewStyles.errorContainer}>
+                    <Text style={toolFullViewStyles.errorText}>{errorText}</Text>
+                </View>
+            </View>
+        );
+    }
+    if (props.errorOnly) return null;
+    if (tool.state !== 'completed' || result === undefined || result === null) return null;
+    const output = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+    if (!output) return null;
+    return (
+        <View testID="tool-full-outcome-output" style={toolFullViewStyles.section}>
+            <View style={styles.sectionHeader}>
+                <Ionicons name="log-out" size={20} color="#34C759" />
+                <Text style={styles.sectionTitle}>{t('tools.fullView.output')}</Text>
+            </View>
+            <CodeView code={output} />
+        </View>
+    );
+}
 
 /**
  * The shape of a tool card whose detail view has no specialised component.

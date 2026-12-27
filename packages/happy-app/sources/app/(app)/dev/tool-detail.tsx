@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { ToolFullView } from '@/components/tools/ToolFullView';
 import { ToolHeader } from '@/components/tools/ToolHeader';
+import { ToolHeaderRight } from '@/components/tools/NewFileBadge';
 import type { ToolCall } from '@/sync/typesMessage';
 import type { Metadata } from '@/sync/storageTypes';
 
@@ -77,6 +78,20 @@ const fixtures: Record<string, ToolCall> = {
             truncated: true,
         },
     },
+    write: {
+        name: 'Write',
+        callId: 'fixture-write-1',
+        state: 'completed',
+        input: {
+            file_path: '/demo/New.swift',
+            content: 'let cache = Cache()\nreturn cache.load()\nreturn cache.invalidate()\n',
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'File written successfully',
+    },
     'write-file': {
         name: 'write_file',
         callId: 'fixture-write-file-1',
@@ -87,6 +102,17 @@ const fixtures: Record<string, ToolCall> = {
         completedAt: now - 2_000,
         description: null,
         result: { path: 'New.swift', bytes: 18, created: true },
+    },
+    'edit-error': {
+        name: 'Edit',
+        callId: 'fixture-edit-error-1',
+        state: 'error',
+        input: { file_path: '/demo/Cache.swift', old_string: 'return nil', new_string: 'return cached' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'String not found in file',
     },
     'edit-file': {
         name: 'edit_file',
@@ -187,6 +213,22 @@ const fixtures: Record<string, ToolCall> = {
         description: 'List files',
         result: { stdout: 'a.ts', stderr: '' },
     },
+    'codex-patch-list': {
+        name: 'CodexPatch',
+        callId: 'fixture-codex-patch-list-1',
+        state: 'completed',
+        input: {
+            changes: [
+                { path: '/demo/a.ts', type: 'update', unified_diff: '@@ -1,2 +1,2 @@\n-old\n+new\n keep' },
+                { path: '/demo/b.ts', kind: { type: 'add' }, content: '# B\n' },
+            ],
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'Done',
+    },
     'codex-patch': {
         name: 'CodexPatch',
         callId: 'fixture-codex-patch-1',
@@ -219,7 +261,7 @@ const fixtures: Record<string, ToolCall> = {
         callId: 'fixture-execute-1',
         state: 'completed',
         input: {
-            toolCall: { title: 'rm a [current working directory /w] (Remove it)' },
+            toolCall: { title: 'rm a [current working directory /w] (x (y)' },
         },
         createdAt: now - 3_000,
         startedAt: now - 2_900,
@@ -236,7 +278,7 @@ const fixtures: Record<string, ToolCall> = {
         startedAt: now - 2_900,
         completedAt: now - 2_000,
         description: null,
-        result: { id: 'LIN-1' },
+        result: Array.from({ length: 7 }, (_, index) => `result ${index}`).join('\n'),
     },
     unknown: {
         name: 'read_agent_history',
@@ -282,6 +324,28 @@ const fixtures: Record<string, ToolCall> = {
         completedAt: now - 2_000,
         description: null,
         result: 'ok',
+    },
+    skill: {
+        name: 'Skill',
+        callId: 'fixture-skill-1',
+        state: 'completed',
+        input: { skill: 'pdf', args: '--pages 1-3' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'Skill loaded',
+    },
+    'task-error': {
+        name: 'Task',
+        callId: 'fixture-task-error-1',
+        state: 'error',
+        input: { description: 'Explore the cache', subagent_type: 'Explore', prompt: 'Find the bug.' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'Subagent failed to start',
     },
     wakeup: {
         name: 'ScheduleWakeup',
@@ -357,7 +421,14 @@ export default React.memo(function ToolDetailFixture() {
         : null;
     return (
         <>
-            <Stack.Screen options={{ headerTitle: () => <ToolHeader tool={tool} metadata={metadata} /> }} />
+            <Stack.Screen
+                options={{
+                    headerTitle: () => <ToolHeader tool={tool} metadata={metadata} />,
+                    headerRight: tool.name === 'Write' || tool.name === 'write'
+                        ? () => <ToolHeaderRight tool={tool} />
+                        : undefined,
+                }}
+            />
             <View testID={`tool-detail-fixture-${String(kind)}`} style={{ flex: 1 }}>
                 <ToolFullView tool={tool} metadata={metadata} messages={[]} />
             </View>

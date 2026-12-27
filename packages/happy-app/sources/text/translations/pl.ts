@@ -352,6 +352,7 @@ export const pl: TranslationStructure = {
         thinking: 'Myśli',
         working: 'Pracuje',
         callingTools: 'Wywoływanie narzędzi',
+        awaitingAnswer: 'Oczekiwanie na Twoją odpowiedź',
         hideTraces: 'Ukryj kroki',
         viewTraces: 'Pokaż kroki',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'narzędzie' : (count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14)) ? 'narzędzia' : 'narzędzi'}`,
@@ -394,6 +395,13 @@ export const pl: TranslationStructure = {
 
         subagentStatusPaused: 'Wstrzymano',
         subagentReadOnly: "Rozmowa tylko do odczytu",
+        openArtifact: "Otwórz artefakt",
+        openPage: "Otwórz stronę",
+        openFile: "Otwórz plik",
+        openLink: "Otwórz link",
+        omittedFiles: ({ count }: { count: number }) => `… jeszcze ${count} plików`,
+        omittedLines: ({ count }: { count: number }) => `… jeszcze ${count} linii`,
+        legacyBlock: ({ type }: { type: string }) => `Starszy blok ${type}`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Model zapasowy: ${from} → ${to}`,
         subagentModelFallbackShort: 'Model zapasowy',
         subagentEmptyTitle: "Brak transkrypcji",
@@ -713,7 +721,11 @@ export const pl: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: 'NOWY',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `za ${time}`,
@@ -750,6 +762,7 @@ export const pl: TranslationStructure = {
             matchesCount: 'Dopasowań',
             emptyFile: '(pusty plik)',
             truncated: 'Obcięto',
+            moreLines: ({ count }: { count: number }) => `… jeszcze ${count}`,
         },
         taskView: {
             initializing: 'Inicjalizacja agenta...',
@@ -801,6 +814,9 @@ export const pl: TranslationStructure = {
             edit: 'Edycja',
             editing: 'Edytowanie',
             edited: 'Edytowano',
+            wrote: 'Zapisano',
+            writing: 'Zapisywanie',
+            file: 'plik',
             explore: 'Eksploracja',
             exploring: 'Eksplorowanie',
             explored: 'Wyeksplorowano',
@@ -820,6 +836,14 @@ export const pl: TranslationStructure = {
             searched: 'Wyszukano',
             fetching: 'Pobieranie',
             fetched: 'Pobrano',
+            creating: 'Tworzenie',
+            created: 'Utworzono',
+            updating: 'Aktualizowanie',
+            updated: 'Zaktualizowano',
+            opening: 'Otwieranie',
+            opened: 'Otwarto',
+            showing: 'Wyświetlanie',
+            showed: 'Wyświetlono',
             stopped: 'Zatrzymano',
             stoppedSpawning: 'Zatrzymano tworzenie',
         },
@@ -898,6 +922,7 @@ export const pl: TranslationStructure = {
         listLayout: 'Lista',
         treeLayout: 'Drzewo',
         recentFiles: 'Ostatnie',
+        openFile: ({ name }: { name: string }) => `Otwórz ${name}`,
     },
 
     settingsVoice: {

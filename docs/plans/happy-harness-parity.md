@@ -14,6 +14,9 @@ Web/Desktop 保留）、file_diff 统一折叠策略、Desktop trace 控制的 t
 failure 保留与 tool section 汇总行、严格 grouped / live 单行语义，以及 failure 卡片的
 retry/new-chat 动作映射。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
+2026-12-27 起，Happy Harness 的新 Agent API、执行能力与渲染对齐收敛为
+Happy Harness-only 计划，见 `docs/plans/happy-harness-agent-parity-plan.md`；其他 harness 与
+App 框架性视觉布局不在本轮对拍范围内。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
 ## 背景
@@ -289,6 +292,9 @@ session envelope。
 - Relay：`GET /r/<tag>/agentwire/v1/sessions/:sessionId/events`
   - 仅 `/agentwire` 命名空间进入新路径；legacy `/r/<tag>/lan/...` 继续走原 `http` 帧。
   - 对 `/agentwire/...` 的 WebSocket Upgrade 返回 426，不代理到 LAN socket。
+- Agent API（Phase 1 追加）：`GET /r/<tag>/v0/events/stream` 使用同一套 `shttp-*` 帧协议，
+  通过独立能力 `agent-api-sse` 协商；对 `/v0/events/stream` 的 WebSocket Upgrade 返回 426
+  `agent-api-sse-only`。daemon 仍对 `/v0/agents/:id/*` 使用原有缓冲 `http` 帧。
 
 **SSE 协议（`agentwire-sse-v1`）**
 
@@ -641,6 +647,57 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 Skill 详情展示：`SkillView` 在详情页使用标准 `toolFullViewStyles.section` 边距，
+  展示 skill 名与完整 args，新增 `skill-full` / `skill-name` / `skill-args` testID、fixture、
+  Web 断言与 iOS `.maestro/tool-detail.yml` 步骤。
+- 对齐 MCP 详情页：新增 `MCPFullView`，展示 `MCP: Server Tool` 标题、Arguments JSON、
+  Output（最多 5 行 + `… N more` 本地化计数）与 error box；`getToolFullViewComponent` 对
+  `mcp__*` 统一分派；新增 `tools.fullView.moreLines` 文案（全 locale）、7 行结果 fixture、
+  Web 断言与 iOS `.maestro/tool-detail.yml` 步骤；同时给 tool-detail flow 的 read-file/mcp
+  滚动加 `centerElement` 稳定点击。
+- 对齐 terminal input compact subject：新增 `toolActivityTerminalInputSummary`（官方
+  Desktop `terminalInputSummary` 语义），`write_stdin` / `BashInput` / `send_command_input` /
+  `TaskInput` 行显示实际输入（`y`、多行折叠为 `first … +N lines`、控制字符以 `^C` 形式），
+  无输入时回退 session id；helper 单测与 Activity Verbs/Web/iOS 断言刷新。
+- 对齐 Task/Agent 失败详情 outcome：`ToolFullView` 为 Task/Agent/Workflow 在 error 时追加
+  `ToolFullOutcome` 错误框（无 result 时回退通用 Error 文案），completed 时仍由 TaskView 展示
+  结果；新增 `task-error` fixture、Web 断言与 iOS `.maestro/tool-detail.yml` 步骤。
+- 对齐 CodexPatch/GeminiPatch 多形状输入：`parseCodexPatchFiles` 支持 map 与 list
+  `changes`，以及 add/modify/delete、`kind.type`/`type` + content、`diff`/`unified_diff`
+  （unified diff 与整文件 diff）；`ApplyPatchFull`、`toolActivityStats` 共用并计算新增/删除
+  行数。新增 helper 单测与 `codex-patch-list` fixture / Web 断言，iOS tool-detail flow 回归
+  通过。
+- 对齐 diff/patch 详情 outcome：`ToolFullView` 在 specialized diff/patch view 后渲染
+  `ToolFullOutcome`（完成时显示工具 output，失败时显示 error box，`apply_patch` 已有错误框时
+  不重复），覆盖 Edit/Write/MultiEdit/apply_patch/CodexPatch/GeminiPatch/CodexDiff/GeminiDiff/
+  Cursor edit 等；新增 `edit-error` fixture、Web 断言与 iOS `.maestro/tool-detail.yml` 的
+  outcome 断言；并修正 tool-detail flow 中 read-file 的滚动方向。
+- 对齐 grouped section kind 命名：`toolSectionKindName` 新增 WebSearch → `Searched`、
+  WebFetch → `Fetched`、terminal input → `Typed`、wait → `Waited`、spawn → `Spawned`，
+  `toolSectionVerbKey` 复用已有本地化 activity key；新增 mixed-summary baseline fixture、
+  helper 单测、Web 与 iOS 断言/截图。
+- 对齐 live turn 的等待/提问相位：新增 `toolActivityLivePhase`（question > wait >
+  ordinary tools），`ChatList` live line 在 running wait 时显示 `Waiting`、在 pending
+  question 时显示 `Waiting for your answer`（新增 `session.awaitingAnswer` 全 locale 文案），
+  不再统一显示 `Calling tools`。新增 `waiting` baseline fixture、Web/iOS 断言与截图；
+  helper 单测覆盖优先级。
+- 对齐 ToolSummary 显示字段：新增 `toolActivitySummarySubject`，按官方 ToolSummary 的
+  50 个 described 工具与 fallback 字段映射（如 `send_agent_message.explanation`、
+  `read_agent_history.query`、`move_vault_file.path/toPath`）生成 compact subject；未知工具
+  与 MCP 不接受任意 `name`/`description`/`title` 参数当标签；文本按空白归一化并限制 120
+  Unicode scalar。支持 `request_user_input` questions 首个非空问题。helper 单测与
+  Activity Verbs send_agent_message fixture 覆盖，Web/iOS 断言与截图已刷新。
+- 对齐 Gemini `execute` 标题描述解析：新增 `toolActivityTrailingParenthesis`
+  按官方 `trailingParenthesis` 语义读取末尾括号（支持嵌套 `rm a (x (y)` → `x (y`，
+  结尾 `(Remove (old) file)` 返回 nil），`knownTools.execute` 与 `GeminiExecuteView` 共用；
+  fixture 改为嵌套括号样例，helper 单测与 Web/iOS 断言通过。
+- 对齐 CodexPatch/GeminiPatch diff stats：`toolActivityStats` 解析 `changes` 结构的
+  add/modify/delete 计算 `+N` / `−N`，compact 行与 `apply_patch` 一样显示增删行数；新增
+  helper 单测与 Activity Verbs CodexPatch fixture，Web/iOS 断言与截图刷新。
+- 对齐 MCP 行命名与图标：Web/Desktop compact MCP 行使用官方 Desktop 的
+  `server · tool` subject（如 `Explored linear · create_issue`），iOS 保持
+  `MCP: Linear Create Issue`；`ToolHeader` 为 MCP 工具使用 extension-puzzle 图标。新增
+  Activity Verbs MCP fixture、Web/iOS 断言与截图刷新。
 - 对齐 `request_user_input` 嵌套 input 结构：新增 `askUserQuestionQuestions`
   读取 `{ questions }` 与 `{ input: { questions } }` 两种形状，`AskUserQuestionView` 与
   `knownTools` title/subtitle 共用；question fixture 改为官方嵌套 shape，helper 单测 + Web
@@ -787,6 +844,76 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   （`CompactionFullView` / `/dev/compaction-detail`），Web 与 `.maestro/compaction-detail.yml`
   均覆盖并截图。
 
+- 恢复加密 `file` 附件链路并对齐官方 `FileView`：从历史实现恢复 NaCl
+  `crypto_secretbox` 二进制 blob 加解密（`encryption/blob.ts`），`Encryption` 增加
+  master / per-session blob key 派生与 `getSessionBlobKey`，新增
+  `sync/apiAttachments.downloadEncryptedAttachment`（`request-download` → 解析相对 URL →
+  loopback host 修正 → 仅本地 server URL 带 Bearer → GET 密文）与
+  `hooks/useAttachmentImage`（LRU 缓存 + in-flight 去重 + MIME 探测 → data URI），并新增
+  `views/FileView`：图片按官方尺寸规则（最大 280×360，缺省 4:3 → 280×210，且不宽于所在行）内联渲染，
+  thumbhash 作为 placeholder，失败时显示右上角 24pt 告警徽标与文件名；非图片附件显示文件
+  行（图标 + 名称 + 大小）。`ToolView` 将 `file` 作为裸附件渲染（不再落入原始 JSON 卡片），
+  `typesRaw` 归一化保留 `mimeType`。新增 `blob.test.ts`、`apiAttachments.test.ts`、
+  `encryptionBlobKey.test.ts`、`useAttachmentImage.test.ts` 与 `typesRaw` mimeType 断言，覆盖 secretbox 往返/篡改/截断、
+  legacy vs session blob key、本地与 S3 下载鉴权、相对/loopback URL；`/dev/tools2` 增加
+  File Attachments fixture，Web Playwright 与 iOS `.maestro/tool-views.yml` 覆盖裸附件渲染与
+  图片尺寸断言，截图见 `.dev-loop/artifacts/file-attachments.png` 与
+  `.dev-loop/artifacts/tool-views-file-attachments-ios.png`。
+
+- 对齐 Write 新文件呈现：`DiffView` / `ToolDiffView` 增加 `newFile` 模式，按官方
+  `DiffRowSelection.listing` 把新增行画成普通 listing 行（无 `+` 标记、无 added 着色、无
+  `@@` hunk bar，仅保留新行号）；`Write` / `WriteViewFull`（含 legacy `write_file`）与
+  `apply_patch` / `CodexPatch` / `GeminiPatch` 的 added 文件启用该模式。新增
+  `countNewFileLines` 还原官方 `ChatToolPresentation.newFileLines`（`file_path` + `content`
+  行数，末行换行不计数），详情页 headerRight 对有效 Write 显示本地化 `NEW +N` badge
+  （`NewFileBadge` / `ToolHeaderRight`，其它工具保持原状态指示器）。新增
+  `/dev/tool-detail?kind=write` fixture 与 Developer Tools 入口、`newFile.test.ts`、Web
+  Playwright 断言（listing 行号/无 `+`/badge 文本）与 iOS `.maestro/tool-detail.yml` 断言，
+  i18n `tools.newFile.badge` 覆盖全部 locale；Web 截图见
+  `.dev-loop/artifacts/tool-detail-web-write-new-file.png` 与
+  `.dev-loop/artifacts/tool-detail-write-new-file-ios.png`。
+
+- 对齐 compact tool 行的写入动词与缺失文件 subject：`Write` / `write_file` /
+  `write_artifact_file` 按官方 Desktop `toolAction` 使用 `Writing` / `Wrote`（不再显示
+  `Editing` / `Edited`），新增本地化 `tools.activity.writing` / `wrote`；`Read` / `Edit` /
+  `MultiEdit` / `Write` 等文件工具在参数尚无路径时 subject 使用本地化 `a file`
+  （`tools.activity.file`），不再拼出 `Editing Edit File` / `Read Read File`。新增
+  `toolActivityMissingFileSubject` helper 与单测；Activity Verbs fixture 增加 Write 与
+  缺路径 Edit 行，Web Playwright 与 iOS `.maestro/tool-views.yml` 覆盖 `Wrote new.ts`、
+  `+2` 与 `Editing a file` 断言，截图见
+  `.dev-loop/artifacts/activity-write-verbs.png` 与
+  `.dev-loop/artifacts/tool-views-activity-write-ios.png`。
+
+- 对齐 compact 文件工具行的“打开文件”入口：按官方 Desktop `toolSubjectPath` 新增
+  `toolActivityOpenableFilePath`（读取 `file_path` / `filePath` / `path` /
+  `notebook_path`，排除 artifact 文件工具），带路径的 compact 行尾部渲染 eye 按钮，点击跳转
+  `/session/[id]/file?path=...` 文件查看器；新增本地化 `files.openFile` 覆盖全部 locale。
+  新增 helper 单测、Activity Verbs fixture 的 Write 行 sessionId 与 Web Playwright 断言
+  （可见性、非文件工具不出现、点击跳转 URL）；iOS `.maestro/tool-views.yml` 增加
+  `tool-call-activity-write-open-file` 断言，截图见
+  `.dev-loop/artifacts/activity-write-verbs.png` 与
+  `.dev-loop/artifacts/tool-views-activity-open-file-ios.png`。
+
+- 对齐最新官方 Desktop `ToolSummary` 细节：`copy_vault_file` / `move_vault_file` /
+  `move_vault_folder` 将 `path` 与 `toPath` 组合为 `path → toPath`；
+  `request_user_input` / `ask_user_question` 多问题以 ` · ` 连接全部非空问题；
+  `send_agent_message` 优先 `textShort` 再回退 `explanation`；补齐
+  `create_vault_surface.name` 映射；summary 超过 120 个 Unicode 码点时截断为 119 字符 +
+  `…`（不再直接硬切）。新增 `toolActivity.test.ts` 断言与 Activity Verbs 的
+  `activityTextShort` fixture（`textShort` 覆盖 `explanation`），Web Playwright 与 iOS
+  `.maestro/tool-views.yml` 断言，截图见
+  `.dev-loop/artifacts/activity-tool-summary.png` 与
+  `.dev-loop/artifacts/tool-views-activity-summary-ios.png`。
+
+- 对齐官方 Desktop artifact/page 动词：按 `ARTIFACT_TOOL` 规则为
+  `create_artifact`（Creating/Created）、`edit_artifact_files`（Opening/Opened）、
+  `update_artifact`（Updating/Updated）、`show_page`（Showing/Showed）提供专用 compact 动词，
+  不再落入 `Used` / humanize 名称；新增 8 个本地化 `tools.activity.*` key 覆盖全部 locale。
+  新增 `toolActivity.test.ts` 断言、Activity Verbs 的 `activityCreateArtifact` fixture，
+  Web Playwright 与 iOS `.maestro/tool-views.yml` 断言，截图见
+  `.dev-loop/artifacts/activity-artifact-verbs.png` 与
+  `.dev-loop/artifacts/tool-views-activity-artifact-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题
@@ -799,3 +926,7 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
    **已决定并实现（2026-12-26）**：iOS 折叠中间 assistant 文本、只保留最终回答；Web/Desktop
    保留全部 agent 回复（各自跟随官方平台差异）。差异对照与验证见
    `docs/plans/turnfold-rendering-baseline.md`。
+
+- 2026-12-27：Agent API 事件流 `/r/<tag>/v0/events/stream` 复用 `agentwire-sse` 的 nginx 长连接
+  配置思路，需要同等 `proxy_buffering off`；relay feature 与 daemon capability 使用独立的
+  `agent-api-sse`，旧 relay 立即返回 `agent-api-sse-unsupported`。

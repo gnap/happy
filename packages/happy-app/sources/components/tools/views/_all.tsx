@@ -26,6 +26,7 @@ import { CursorEditView } from './CursorEditView';
 import { CursorWriteView } from './CursorWriteView';
 import { AgentViewFull } from './AgentViewFull';
 import { SkillView } from './SkillView';
+import { FileView } from './FileView';
 import { SendMessageView } from './SendMessageView';
 import { ListAgentsView } from './ListAgentsView';
 import { ScheduleWakeupView } from './ScheduleWakeupView';
@@ -34,6 +35,7 @@ import { SearchViewFull } from './SearchViewFull';
 import { ViewImageFull } from './ViewImageFull';
 import { ApplyPatchFull } from './ApplyPatchFull';
 import { ShellControlFull } from './ShellControlFull';
+import { MCPFullView } from './MCPFullView';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -74,6 +76,8 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     request_user_input: AskUserQuestionView,
     ask_user_question: AskUserQuestionView,
     Skill: SkillView,
+    // File attachment events (encrypted image/file blobs)
+    file: FileView,
     SendMessage: SendMessageView,
     ListAgents: ListAgentsView,
     Workflow: TaskView,
@@ -139,8 +143,9 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     TaskCreate: TaskTrackerView,
     TaskUpdate: TaskTrackerView,
     ScheduleWakeup: ScheduleWakeupView,
-    Agent: AgentViewFull,
     Skill: SkillView,
+    file: FileView,
+    Agent: AgentViewFull,
     Workflow: TaskView,
     workflow: TaskView,
     // A message to another session and the list of sessions it could go to: both are read in full
@@ -156,6 +161,7 @@ export function getToolViewComponent(toolName: string): ToolViewComponent | null
 
 // Helper function to get the full view component for a tool
 export function getToolFullViewComponent(toolName: string): ToolViewComponent | null {
+    if (toolName.startsWith('mcp__')) return MCPFullView;
     return toolFullViewRegistry[toolName] || null;
 }
 
@@ -180,3 +186,4 @@ export { GeminiExecuteView } from './GeminiExecuteView';
 export { CursorEditView } from './CursorEditView';
 export { CursorWriteView } from './CursorWriteView';
 export { AgentViewFull } from './AgentViewFull';
+export { FileView } from './FileView';

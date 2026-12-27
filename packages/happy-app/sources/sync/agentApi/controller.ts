@@ -1,0 +1,385 @@
+import type { AgentWireDraft, AgentWireDraftValue, AgentWireMessage } from '@slopus/happy-wire';
+import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody } from './client';
+import { AgentApiSessionStore, type AgentApiAvailability } from './store';
+import { AgentApiEventStream, type AgentApiEventStreamOptions, type AgentApiStreamState } from './stream';
+
+export type AgentApiSessionTarget = {
+    sessionId: string;
+    /** Optional child agent id; routes use the parent session id with `?subagent=` reads. */
+    subagentId?: string;
+    baseUrl: string;
+    machineKey: Uint8Array;
+    fetchImpl: AgentApiFetch;
+    getToken: (baseUrl: string, machineKey: Uint8Array) => Promise<{ token: string }>;
+    invalidateToken: (baseUrl: string) => void;
+    clientVersion?: string;
+};
+
+export type AgentApiSessionControllerOptions = {
+    /** Test seam: overrides the stream constructor without changing the controller policy. */
+    createStream?: (options: AgentApiEventStreamOptions) => AgentApiEventStream;
+    streamOptions?: Partial<Pick<
+        AgentApiEventStreamOptions,
+        'connectTimeoutMs' | 'idleTimeoutMs' | 'reconnectMinMs' | 'reconnectMaxMs' | 'log'
+    >>;
+    onUnsupported?: (reason: string) => void;
+    now?: () => number;
+};
+
+function clientOptionsFor(target: AgentApiSessionTarget): AgentApiClientOptions {
+    return {
+        baseUrl: target.baseUrl,
+        machineKey: target.machineKey,
+        ...(target.subagentId ? { subagentId: target.subagentId } : {}),
+        fetchImpl: target.fetchImpl,
+        getToken: target.getToken,
+        invalidateToken: target.invalidateToken,
+        ...(target.clientVersion ? { clientVersion: target.clientVersion } : {}),
+    };
+}
+
+/**
+ * One Happy Harness session's Agent API lifecycle: load the v0 snapshot, then hold its SSE
+ * stream and feed events into the per-session store.
+ *
+ * Only callers that have already established the session is `happy-agent` may construct this.
+ * Legacy harness sessions remain entirely on the old session protocol and reducer.
+ */
+export class AgentApiSessionController {
+    readonly store: AgentApiSessionStore;
+    private readonly client: HappyAgentApiClient;
+    private stream: AgentApiEventStream | null = null;
+    private streamState: AgentApiStreamState = 'closed';
+    private started = false;
+    private stopped = false;
+
+    constructor(
+        private readonly target: AgentApiSessionTarget,
+        private readonly options: AgentApiSessionControllerOptions = {},
+    ) {
+        this.client = new HappyAgentApiClient(clientOptionsFor(target));
+        this.store = new AgentApiSessionStore({
+            sessionId: target.sessionId,
+            client: this.client,
+            ...(options.now ? { now: options.now } : {}),
+        });
+    }
+
+    getSessionId(): string {
+        return this.target.sessionId;
+    }
+
+    getStreamState(): AgentApiStreamState {
+        return this.streamState;
+    }
+
+    /** Drop the current SSE connection and resume from the saved cursor (after resume/network). */
+    reconnectNow(): void {
+        if (this.stopped) return;
+        this.stream?.reconnectNow();
+    }
+
+    /**
+     * Probe and load the session. On capability refusal the store records `unsupported` and no
+     * stream is opened, which is the equivalent of telling callers to stay on the legacy path.
+     */
+    async start(): Promise<AgentApiAvailability> {
+        if (this.stopped) return this.store.getState().availability;
+        if (this.started) return this.store.getState().availability;
+        this.started = true;
+        const availability = await this.store.initialize();
+        if (this.stopped) return this.store.getState().availability;
+        if (availability === 'available') {
+            this.openStream();
+        }
+        return availability;
+    }
+
+    private openStream(): void {
+        const state = this.store.getState();
+        const create = this.options.createStream ?? ((options) => new AgentApiEventStream(options));
+        const stream = create({
+            baseUrl: this.target.baseUrl,
+            agentId: this.target.sessionId,
+            machineKey: this.target.machineKey,
+            fetchImpl: this.target.fetchImpl,
+            getToken: this.target.getToken,
+            invalidateToken: this.target.invalidateToken,
+            ...(this.target.clientVersion ? { clientVersion: this.target.clientVersion } : {}),
+            initialCursor: state.lastCursor,
+            ...this.options.streamOptions,
+            onEvent: (event) => {
+                if (this.stream === stream && !this.stopped) {
+                    this.store.applyEvent(event);
+                }
+            },
+            onState: (streamState) => {
+                if (this.stream === stream && !this.stopped) {
+                    this.streamState = streamState;
+                }
+            },
+            onLive: (reconnected) => {
+                if (this.stream !== stream || this.stopped) return;
+                // The daemon replays from Last-Event-ID inside its ring; a reconnect that fell
+                // outside the replay window has no signal, so refreshing the snapshot closes it.
+                if (reconnected) {
+                    void this.store.refreshMessages();
+                }
+            },
+            onUnsupported: (reason) => {
+                if (this.stream !== stream || this.stopped) return;
+                this.options.streamOptions?.log?.(`[agent-api] stream unavailable: ${reason}`);
+                this.options.onUnsupported?.(reason);
+            },
+        });
+        this.stream = stream;
+        stream.start();
+    }
+
+    async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
+        return await this.store.send(body);
+    }
+
+    async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
+        await this.store.answerQuestion(questionId, answers);
+    }
+
+    async saveDraft(draft: AgentWireDraftValue | null, updatedAt?: number): Promise<AgentWireDraft | null> {
+        return await this.store.saveDraft(draft, updatedAt);
+    }
+
+    async abort(expectedRunId?: string): Promise<void> {
+        await this.store.abort(expectedRunId);
+    }
+
+    async retryFailedTurn(messageId: string): Promise<void> {
+        await this.store.retryFailedTurn(messageId);
+    }
+
+    async switchAndContinue(messageId: string, providerId: string, modelId: string, modelLabel?: string): Promise<void> {
+        await this.store.switchAndContinue(messageId, providerId, modelId, modelLabel);
+    }
+
+    async compact(): Promise<void> {
+        await this.store.compact();
+    }
+
+    async refresh(): Promise<void> {
+        await this.store.refreshMessages();
+    }
+
+    stop(): void {
+        this.stopped = true;
+        this.stream?.close();
+        this.stream = null;
+        this.streamState = 'closed';
+    }
+}
+
+/**
+ * Reconciles the set of live Happy Harness Agent API sessions, the same way AgentWireConnections
+ * owns the legacy-envelope AgentWire streams. Target changes close the old controller before a
+ * new one starts so two transports never feed one session.
+ */
+export type AgentApiTarget = {
+    sessionId: string;
+    machineId: string;
+    route: string;
+    baseUrl: string;
+    machineKey: Uint8Array;
+};
+
+export type AgentApiSessionsDeps = {
+    fetchImpl: AgentApiFetch;
+    getToken: (baseUrl: string, machineKey: Uint8Array) => Promise<{ token: string }>;
+    invalidateToken: (baseUrl: string) => void;
+    clientVersion?: string;
+    onAvailability?: (sessionId: string, availability: AgentApiAvailability) => void;
+    onUnsupported?: (sessionId: string, reason: string) => void;
+    /** A capability/transient cooldown elapsed; reconcile may try this session again. */
+    onRetryWanted?: () => void;
+    log?: (message: string) => void;
+    cooldownMs?: number;
+    createController?: (target: AgentApiSessionTarget, options?: AgentApiSessionControllerOptions) => AgentApiSessionController;
+};
+
+function targetKey(target: AgentApiTarget): string {
+    return `${target.sessionId}\u0000${target.machineId}\u0000${target.route}\u0000${target.baseUrl}`;
+}
+
+const DEFAULT_COOLDOWN_MS = 60_000;
+
+type BlockedEntry = {
+    key: string;
+    until: number;
+    timer: ReturnType<typeof setTimeout>;
+};
+
+export class AgentApiSessions {
+    private active = new Map<string, { key: string; controller: AgentApiSessionController; unsubscribeStore: () => void }>();
+    private blocked = new Map<string, BlockedEntry>();
+    private readonly listeners = new Set<() => void>();
+    private version = 0;
+
+    constructor(private readonly deps: AgentApiSessionsDeps) {}
+
+    subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        return () => { this.listeners.delete(listener); };
+    }
+
+    getVersion(): number {
+        return this.version;
+    }
+
+    private notify(): void {
+        this.version += 1;
+        for (const listener of this.listeners) listener();
+    }
+
+    private removeActive(sessionId: string, controller: AgentApiSessionController): boolean {
+        const active = this.active.get(sessionId);
+        if (!active || active.controller !== controller) return false;
+        active.unsubscribeStore();
+        this.active.delete(sessionId);
+        this.notify();
+        return true;
+    }
+
+    wantOnly(targets: readonly AgentApiTarget[]): void {
+        const desired = new Map(targets.map((target) => [target.sessionId, target]));
+        for (const [sessionId, current] of [...this.active]) {
+            const next = desired.get(sessionId);
+            if (!next || targetKey(next) !== current.key) {
+                current.controller.stop();
+                current.unsubscribeStore();
+                this.active.delete(sessionId);
+                this.clearBlocked(sessionId);
+                this.notify();
+            }
+        }
+        for (const target of targets) {
+            const key = targetKey(target);
+            const blocked = this.blocked.get(target.sessionId);
+            if (blocked) {
+                if (blocked.key === key && blocked.until > Date.now()) continue;
+                this.clearBlocked(target.sessionId);
+            }
+            if (this.active.get(target.sessionId)?.key === key) continue;
+            let controller: AgentApiSessionController | undefined;
+            const stopAndCooldown = (reason: string, notifyUnsupported: boolean): void => {
+                if (!controller) return;
+                const active = this.active.get(target.sessionId);
+                if (!active || active.controller !== controller) return;
+                if (notifyUnsupported) this.deps.onUnsupported?.(target.sessionId, reason);
+                active.unsubscribeStore();
+                this.active.delete(target.sessionId);
+                this.block(target.sessionId, key);
+                controller.stop();
+                this.notify();
+            };
+            const controllerOptions: AgentApiSessionControllerOptions = {
+                streamOptions: {
+                    ...(this.deps.log ? { log: this.deps.log } : {}),
+                },
+                onUnsupported: (reason: string) => stopAndCooldown(reason, true),
+            };
+            const targetInput: AgentApiSessionTarget = {
+                sessionId: target.sessionId,
+                baseUrl: target.baseUrl,
+                machineKey: target.machineKey,
+                fetchImpl: this.deps.fetchImpl,
+                getToken: this.deps.getToken,
+                invalidateToken: this.deps.invalidateToken,
+                ...(this.deps.clientVersion ? { clientVersion: this.deps.clientVersion } : {}),
+            };
+            controller = this.deps.createController
+                ? this.deps.createController(targetInput, controllerOptions)
+                : new AgentApiSessionController(targetInput, controllerOptions);
+            const startedController = controller;
+            const unsubscribeStore = startedController.store.subscribe(() => {
+                if (this.active.get(target.sessionId)?.controller === startedController) {
+                    this.notify();
+                }
+            });
+            this.active.set(target.sessionId, { key, controller: startedController, unsubscribeStore });
+            this.notify();
+            void startedController.start().then((availability) => {
+                if (this.active.get(target.sessionId)?.controller !== startedController) return;
+                this.deps.onAvailability?.(target.sessionId, availability);
+                if (availability !== 'available') {
+                    // An old daemon/relay or a transient outage must not pin the session to
+                    // `unsupported` forever: cool down, then let reconciliation try again.
+                    const removed = this.removeActive(target.sessionId, startedController);
+                    if (removed) {
+                        startedController.stop();
+                        this.block(target.sessionId, key);
+                    }
+                }
+            }).catch((error) => {
+                if (this.active.get(target.sessionId)?.controller !== startedController) return;
+                const message = error instanceof AgentApiError ? error.message : error instanceof Error ? error.message : String(error);
+                stopAndCooldown(message, true);
+            });
+        }
+    }
+
+    get(sessionId: string): AgentApiSessionController | undefined {
+        return this.active.get(sessionId)?.controller;
+    }
+
+    activeSessionIds(): string[] {
+        return [...this.active.keys()];
+    }
+
+    reconnectNow(): void {
+        for (const entry of this.active.values()) {
+            entry.controller.reconnectNow();
+        }
+    }
+
+    private block(sessionId: string, key: string): void {
+        const delay = this.deps.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+        const timer = setTimeout(() => {
+            const current = this.blocked.get(sessionId);
+            if (!current || current.timer !== timer) return;
+            this.blocked.delete(sessionId);
+            this.deps.onRetryWanted?.();
+        }, delay);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        this.blocked.set(sessionId, { key, until: Date.now() + delay, timer });
+    }
+
+    private clearBlocked(sessionId: string): void {
+        const blocked = this.blocked.get(sessionId);
+        if (!blocked) return;
+        clearTimeout(blocked.timer);
+        this.blocked.delete(sessionId);
+    }
+
+    forget(sessionId: string): void {
+        const current = this.active.get(sessionId);
+        if (current) {
+            current.unsubscribeStore();
+            current.controller.stop();
+            this.active.delete(sessionId);
+            this.notify();
+        }
+        this.clearBlocked(sessionId);
+    }
+
+    closeAll(reason: string): void {
+        const hadActive = this.active.size > 0;
+        for (const entry of this.active.values()) {
+            entry.unsubscribeStore();
+            entry.controller.stop();
+        }
+        this.active.clear();
+        for (const blocked of this.blocked.values()) {
+            clearTimeout(blocked.timer);
+        }
+        this.blocked.clear();
+        if (hadActive) this.notify();
+        this.deps.log?.(`[agent-api] closed all sessions: ${reason}`);
+    }
+}

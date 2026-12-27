@@ -342,6 +342,7 @@ export const zhHant: TranslationStructure = {
         thinking: '思考中',
         working: '正在工作',
         callingTools: '正在呼叫工具',
+        awaitingAnswer: '等待你的回答',
         hideTraces: '隱藏過程',
         viewTraces: '檢視過程',
         tracesToolCount: ({ count }: { count: number }) => `${count} 個工具`,
@@ -384,6 +385,13 @@ export const zhHant: TranslationStructure = {
 
         subagentStatusPaused: '已暫停',
         subagentReadOnly: "唯讀對話",
+        openArtifact: "開啟 Artifact",
+        openPage: "開啟頁面",
+        openFile: "開啟檔案",
+        openLink: "開啟連結",
+        omittedFiles: ({ count }: { count: number }) => `還有 ${count} 個檔案`,
+        omittedLines: ({ count }: { count: number }) => `還有 ${count} 行`,
+        legacyBlock: ({ type }: { type: string }) => `舊版 ${type} 區塊`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `降級：${from} → ${to}`,
         subagentModelFallbackShort: '降級',
         subagentEmptyTitle: "尚無對話記錄",
@@ -704,7 +712,11 @@ export const zhHant: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: '新',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `${time}後`,
@@ -741,6 +753,7 @@ export const zhHant: TranslationStructure = {
             matchesCount: '符合數',
             emptyFile: '（空檔案）',
             truncated: '已截斷',
+            moreLines: ({ count }: { count: number }) => `… 還有 ${count} 行`,
         },
         taskView: {
             initializing: '正在初始化 agent...',
@@ -792,6 +805,9 @@ export const zhHant: TranslationStructure = {
             edit: '編輯',
             editing: '正在編輯',
             edited: '已編輯',
+            wrote: '已寫入',
+            writing: '正在寫入',
+            file: '一個檔案',
             explore: '探索',
             exploring: '正在探索',
             explored: '已探索',
@@ -811,6 +827,14 @@ export const zhHant: TranslationStructure = {
             searched: '已搜尋',
             fetching: '正在取得',
             fetched: '已取得',
+            creating: '正在建立',
+            created: '已建立',
+            updating: '正在更新',
+            updated: '已更新',
+            opening: '正在開啟',
+            opened: '已開啟',
+            showing: '正在顯示',
+            showed: '已顯示',
             stopped: '已停止',
             stoppedSpawning: '啟動已停止',
         },
@@ -889,6 +913,7 @@ export const zhHant: TranslationStructure = {
         listLayout: '清單',
         treeLayout: '樹',
         recentFiles: '最近開啟',
+        openFile: ({ name }: { name: string }) => `開啟 ${name}`,
     },
 
     settingsVoice: {

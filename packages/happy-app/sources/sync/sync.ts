@@ -1,3 +1,4 @@
+import '@/polyfills/readableStream';
 import { readResponseTextCooperatively } from '@/utils/readBody';
 import { yieldTask } from '@/utils/yieldTask';
 import Constants from 'expo-constants';
@@ -73,6 +74,7 @@ import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
+import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
@@ -87,7 +89,8 @@ import { getFriendsList, getUserProfile } from './apiFriends';
 import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
-import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import type { AgentWireMode } from '@slopus/happy-wire';
 import {
     buildVaultSnapshot,
     decideVaultConflict,
@@ -661,6 +664,27 @@ class Sync {
         log: (message) => { log.log(message); },
     });
     /**
+     * Happy Harness Agent API sessions (v0 bootstrap/messages + `/v0/events/stream`).
+     *
+     * Kept beside the legacy AgentWire transport while the new API becomes primary. Only visible
+     * happy-agent sessions with a daemon route are held; a daemon/relay that does not serve `/v0`
+     * reports unsupported and the legacy reducer/renderer continues untouched.
+     */
+    private agentApi = new AgentApiSessions({
+        fetchImpl: agentWireStreamingFetch(),
+        getToken: getLanCredential,
+        invalidateToken: invalidateLanCredential,
+        clientVersion: lanClientVersion(),
+        onAvailability: (sessionId, availability) => {
+            log.log(`[agent-api] session=${sessionId} availability=${availability}`);
+        },
+        onUnsupported: (sessionId, reason) => {
+            log.log(`[agent-api] session=${sessionId} stream unavailable: ${reason}`);
+        },
+        onRetryWanted: () => { this.reconcileAgentWireStreams(); },
+        log: (message) => { log.log(message); },
+    });
+    /**
      * The session key each LAN read unwrapped, by session. The live socket is handed entries with
      * no read and no wrapped key around them, so this is the only place it can come from.
      */
@@ -920,6 +944,7 @@ class Sync {
                     // SSE streams can read as open after a suspension while carrying nothing; drop
                     // and reconnect with the saved cursor, with the legacy socket covering the gap.
                     this.agentWire.reconnectNow();
+                    this.agentApi.reconnectNow();
                     // Probe only covers sockets that still have a live entry. iOS can close a LAN
                     // socket during suspension without the App seeing the close, and a connection
                     // the manager no longer holds is never probed — the icon then sits "connecting"
@@ -2048,20 +2073,36 @@ class Sync {
         this.backgroundSendStartedAt = null;
     }
 
-    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>) {
+    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>): Promise<boolean> {
 
         // Get encryption
         const encryption = this.encryption.getSessionEncryption(sessionId);
         if (!encryption) { // Should never happen
             console.error(`Session ${sessionId} not found`);
-            return;
+            return false;
         }
 
         // Get session data from storage
         const session = getSession(sessionId);
         if (!session) {
             console.error(`Session ${sessionId} not found in storage`);
-            return;
+            return false;
+        }
+
+        // Happy Harness writes go through its own Agent API when the daemon serves `/v0`;
+        // the CLI mirrors the message into the legacy log/outbox so old clients keep seeing it.
+        // Other harnesses never have a controller and stay on the original legacy send path.
+        const agentApiController = session.metadata?.flavor === 'happy-agent'
+            ? this.getAgentApiSession(sessionId)
+            : undefined;
+        if (agentApiController && agentApiController.store.getState().availability === 'available') {
+            try {
+                await this.sendHappyHarnessMessage(agentApiController, session, sessionId, text, displayText, existingLocalId, files, extraMeta);
+                return true;
+            } catch (error) {
+                log.log(`📤 Happy Harness Agent API send failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
+                return false;
+            }
         }
 
         const { permissionMode, model, modelProviderId, maxMode, effort, serviceTier, sandboxIsolation } = resolveMessageModeMeta(session);
@@ -2211,12 +2252,95 @@ class Sync {
         } catch (err) {
             console.warn(`📤 sendMessage encrypt failed for ${sessionId.slice(-8)}: ${err instanceof Error ? err.message : String(err)}`);
             storage.getState().failOutboxEntries([localId], 'Encryption failed');
-            return;
+            return false;
         }
 
         this.getSendSync(sessionId).invalidate();
         this.maybeStartBackgroundSendWatchdog();
         this.scheduleReplyReconcile(sessionId);
+        return true;
+    }
+
+    /**
+     * Build the official send body from the session's composer state and hand it to the Agent
+     * API. The selected model tier rides `mode.modelId` so the CLI resolves it through the
+     * profile exactly like a legacy message; the profile env/failure metadata rides the opaque
+     * clientMetadata side channel the CLI maps back into its existing message meta.
+     */
+    private async sendHappyHarnessMessage(
+        controller: AgentApiSessionController,
+        session: Session,
+        sessionId: string,
+        text: string,
+        displayText: string | undefined,
+        existingLocalId: string | undefined,
+        files: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[] | undefined,
+        extraMeta: Record<string, unknown> | undefined,
+    ): Promise<void> {
+        const state = controller.store.getState();
+        const draft = state.bootstrap?.draft?.value ?? null;
+        const appliedMode = state.bootstrap?.mode ?? null;
+        const { permissionMode, model, effort, serviceTier, maxMode, sandboxIsolation } = resolveMessageModeMeta(session);
+        const settings = storage.getState().settings;
+        const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
+        const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
+        const mode: AgentWireMode = {
+            providerId: draft?.providerId ?? appliedMode?.providerId ?? 'happy',
+            modelId: model ?? draft?.modelId ?? appliedMode?.modelId ?? session.metadata?.sessionModel ?? '',
+            effort: effort ?? draft?.effort ?? appliedMode?.effort ?? session.metadata?.currentThoughtLevelCode ?? '',
+            serviceTier: serviceTier !== undefined ? serviceTier : (draft?.serviceTier ?? appliedMode?.serviceTier ?? null),
+            permissionMode: permissionModeToAgentWire(permissionMode),
+        };
+        const content: Record<string, unknown>[] = [];
+        if (text.trim().length > 0) content.push({ type: 'text', text });
+        for (const file of files ?? []) {
+            if (file.mimeType.toLowerCase().startsWith('image/')) {
+                content.push({
+                    type: 'image',
+                    mimeType: file.mimeType,
+                    data: file.data,
+                    ...(file.width !== undefined ? { width: file.width } : {}),
+                    ...(file.height !== undefined ? { height: file.height } : {}),
+                });
+            } else {
+                content.push({
+                    type: 'file',
+                    name: file.name,
+                    size: file.size,
+                    mimeType: file.mimeType,
+                    data: file.data,
+                    ...(file.width !== undefined ? { width: file.width } : {}),
+                    ...(file.height !== undefined ? { height: file.height } : {}),
+                });
+            }
+        }
+        const localId = existingLocalId ?? randomUUID();
+        const sentFrom = Platform.OS === 'web'
+            ? 'web'
+            : Platform.OS === 'android'
+                ? 'android'
+                : Platform.OS === 'ios'
+                    ? (isRunningOnMac() ? 'mac' : 'ios')
+                    : 'web';
+        await controller.send({
+            id: localId,
+            text,
+            ...(content.length > 0 ? { content } : {}),
+            // Mid-run sends steer; on an idle agent the CLI treats steer and queue identically.
+            delivery: 'steer',
+            mode,
+            profile: session.profileId ?? null,
+            clientMetadata: {
+                sentFrom,
+                ...(displayText ? { displayText } : {}),
+                profileId: session.profileId ?? null,
+                ...(environmentVariables ? { environmentVariables } : {}),
+                ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+                ...(maxMode !== undefined ? { maxMode } : {}),
+                ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
+                ...(extraMeta ?? {}),
+            },
+        });
     }
 
     /**
@@ -3939,6 +4063,7 @@ class Sync {
         this.relayHub?.probeAfterResume();
         this.connections.probeAfterResume();
         this.agentWire.reconnectNow();
+        this.agentApi.reconnectNow();
         this.reconcileDaemonSockets();
         log.log(`🔁 network ${reason}: relay hub and machine sockets probed (${Object.keys(storage.getState().relayDirectory).length} machine(s) in the directory)`);
         // A network change invalidating every session causes a fetch storm that delays the
@@ -4005,6 +4130,7 @@ class Sync {
     stopBackgroundWork(): void {
         this.readScheduler.stop();
         this.agentWire.closeAll('sync stopped');
+        this.agentApi.closeAll('sync stopped');
         this.agentWireRetainedSessions.clear();
         if (this.sessionsRefreshInterval !== null) {
             clearInterval(this.sessionsRefreshInterval);
@@ -5614,6 +5740,7 @@ class Sync {
             // Remove session from storage
             storage.getState().deleteSession(sessionId);
             this.agentWire.forget(sessionId);
+            this.agentApi.forget(sessionId);
 
             // Remove encryption keys from memory. A local-first row may have been registered
             // under both names; neither should survive the deletion.
@@ -10568,10 +10695,56 @@ class Sync {
     private reconcileAgentWireStreams(): void {
         if (activeSyncInstance !== this) {
             this.agentWire.closeAll('superseded sync instance');
+            this.agentApi.closeAll('superseded sync instance');
             return;
         }
         this.agentWire.wantOnly(this.agentWireTargets());
+        this.agentApi.wantOnly(this.agentApiTargets());
     }
+
+    private agentApiTargets(): AgentApiTarget[] {
+        return this.agentWireTargets().map((target) => ({
+            sessionId: target.sessionId,
+            machineId: target.machineId,
+            route: target.route,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+        }));
+    }
+
+    /**
+     * The Agent API controller for a visible happy-agent session, when its daemon answered `/v0`.
+     * Phase 2's renderer reads its store; legacy sessions never have one.
+     */
+    getAgentApiSession(sessionId: string): AgentApiSessionController | undefined {
+        return this.agentApi.get(sessionId);
+    }
+
+    /** Create a short-lived controller for one Happy Harness child agent transcript view. */
+    createAgentApiSubagentController(
+        sessionId: string,
+        subagentId: string,
+    ): AgentApiSessionController | null {
+        const target = this.agentWireTargetFor(sessionId);
+        if (!target) return null;
+        return new AgentApiSessionController({
+            sessionId: target.sessionId,
+            subagentId,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+            fetchImpl: agentWireStreamingFetch(),
+            getToken: getLanCredential,
+            invalidateToken: invalidateLanCredential,
+            clientVersion: lanClientVersion(),
+        });
+    }
+
+    /** Hook into Agent API controller/store changes for the Happy Harness transcript. */
+    subscribeAgentApiSessions = (listener: () => void): (() => void) => {
+        return this.agentApi.subscribe(listener);
+    };
+
+    getAgentApiSessionVersion = (): number => this.agentApi.getVersion();
 
     /**
      * Mark everything the session has taken in as delivered.

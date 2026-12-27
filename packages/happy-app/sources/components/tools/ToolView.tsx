@@ -1,23 +1,25 @@
 import * as React from 'react';
-import { Text, View, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { Platform, Text, View, TouchableOpacity, Pressable, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
+import { encodeFilePathParam } from '@/utils/filePathParam';
 import { Image } from 'expo-image';
 import { getToolViewComponent } from './views/_all';
+import { FileView } from './views/FileView';
 import { Message, ToolCall } from '@/sync/typesMessage';
 import { CodeView } from '../CodeView';
 import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
-import { formatToolActivityCount, humanizeToolActivityName, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
+import { formatToolActivityCount, humanizeToolActivityName, toolActivityMissingFileSubject, toolActivityMono, toolActivityOpenableFilePath, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityTerminalInputSummary, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
 import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
 import { foreignPermissionPresentation } from './foreignPermission';
 import { parseToolUseError } from '@/utils/toolErrorParser';
-import { formatMCPTitle } from './views/MCPToolView';
+import { formatMCPSubject, formatMCPTitle } from './views/MCPToolView';
 import { askUserQuestionAnswers } from './askUserQuestionResult';
 import { toolErrorMessage } from './toolErrorText';
 import { sync } from '@/sync/sync';
@@ -89,6 +91,20 @@ export const ToolView = ((props: ToolViewProps) => {
     // A stable anchor for the detail flow, keyed by the envelope's call id.
     const rowTestID = tool.callId ? `tool-call-${tool.callId}` : undefined;
 
+    // A user attachment is shown as a bare picture, not inside a tool card.
+    if (tool.name === 'file') {
+        return (
+            <View testID={rowTestID} style={styles.inlineAttachmentContainer}>
+                <FileView
+                    tool={tool}
+                    metadata={props.metadata}
+                    messages={props.messages ?? []}
+                    sessionId={sessionId}
+                />
+            </View>
+        );
+    }
+
     let knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
     const foreignPermission = foreignPermissionPresentation(
         tool.name,
@@ -122,7 +138,9 @@ export const ToolView = ((props: ToolViewProps) => {
     
     // Special handling for MCP tools
     if (tool.name.startsWith('mcp__')) {
-        toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || formatMCPTitle(tool.name);
+        toolTitle = Platform.OS === 'web' || Platform.OS === 'macos'
+            ? formatMCPSubject(tool.name)
+            : (tool.title?.trim() || tool.description?.trim() || argTitle || formatMCPTitle(tool.name));
         icon = <Ionicons name="extension-puzzle-outline" size={18} color={theme.colors.textSecondary} />;
     } else if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {
@@ -153,6 +171,8 @@ export const ToolView = ((props: ToolViewProps) => {
         || tool.name === 'ask_user_question';
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
+    const openableFilePath = isCompact && sessionId ? toolActivityOpenableFilePath(tool) : null;
+    const hasOpenFileButton = isCompact && !!sessionId && !!openableFilePath;
     const isToolUseError = tool.state === 'error' && !!tool.result && parseToolUseError(tool.result).isToolUseError;
     const compactStopped = isCompact && (
         isToolUseError
@@ -180,18 +200,28 @@ export const ToolView = ((props: ToolViewProps) => {
     const activityStats = isCompact ? toolActivityStats(tool) : {};
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
     const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
+    const terminalInputSubject = isCompact ? toolActivityTerminalInputSummary(tool) : null;
     const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask)$/.test(tool.name.toLowerCase());
     const fallbackSubject = description ?? toolTitle;
+    const summarySubject = isCompact && !knownTool && !tool.name.startsWith('mcp__')
+        ? toolActivitySummarySubject(tool.name, tool.input)
+        : null;
     const unknownToolSubject = isCompact
         && !isForeignPermission
         && !knownTool
         && !tool.name.startsWith('mcp__')
         && !hasExplicitToolLabel
         && !genericToolVerb
-        ? humanizeToolActivityName(tool.name)
+        ? (summarySubject ?? humanizeToolActivityName(tool.name))
         : null;
-    const compactSubject = waitSubject ?? (genericToolVerb
-        ? (hasExplicitToolLabel ? fallbackSubject : '')
+    const fileFallbackSubject = isCompact
+        && !isForeignPermission
+        && !hasExplicitToolLabel
+        && toolActivityMissingFileSubject(tool)
+        ? t('tools.activity.file')
+        : null;
+    const compactSubject = waitSubject ?? terminalInputSubject ?? fileFallbackSubject ?? (genericToolVerb
+        ? (summarySubject ?? (hasExplicitToolLabel ? fallbackSubject : ''))
         : (unknownToolSubject ?? (spawnTool ? (toolTitle || description || '') : fallbackSubject)));
     const compactAccessibilityLabel = isCompact
         ? [
@@ -339,26 +369,49 @@ export const ToolView = ((props: ToolViewProps) => {
         </View>
     );
 
+    const rowHeader = isPressable ? (
+        <TouchableOpacity
+            testID={rowTestID}
+            style={isCompact ? [styles.compactHeader, hasOpenFileButton && styles.compactHeaderFlex] : styles.header}
+            onPress={handlePress}
+            onLongPress={isCompact && props.onLongPressCopy && compactSubject.length > 0
+                ? (event) => props.onLongPressCopy!(compactSubject, event)
+                : undefined}
+            accessibilityLabel={compactAccessibilityLabel}
+            activeOpacity={isCompact ? 0.6 : 0.8}
+        >
+            {headerBody}
+        </TouchableOpacity>
+    ) : (
+        <View
+            testID={rowTestID}
+            style={isCompact ? [styles.compactHeader, hasOpenFileButton && styles.compactHeaderFlex] : styles.header}
+        >
+            {headerBody}
+        </View>
+    );
+
     return (
         <View style={isCompact ? styles.compactContainer : styles.container}>
-            {isPressable ? (
-                <TouchableOpacity
-                    testID={rowTestID}
-                    style={isCompact ? styles.compactHeader : styles.header}
-                    onPress={handlePress}
-                    onLongPress={isCompact && props.onLongPressCopy && compactSubject.length > 0
-                        ? (event) => props.onLongPressCopy!(compactSubject, event)
-                        : undefined}
-                    accessibilityLabel={compactAccessibilityLabel}
-                    activeOpacity={isCompact ? 0.6 : 0.8}
-                >
-                    {headerBody}
-                </TouchableOpacity>
-            ) : (
-                <View testID={rowTestID} style={isCompact ? styles.compactHeader : styles.header}>
-                    {headerBody}
+            {hasOpenFileButton ? (
+                <View style={styles.compactRow}>
+                    {rowHeader}
+                    <Pressable
+                        testID={partTestID('open-file')}
+                        style={styles.compactOpenFile}
+                        onPress={() => {
+                            if (sessionId && openableFilePath) {
+                                router.push(`/session/${sessionId}/file?path=${encodeFilePathParam(openableFilePath)}`);
+                            }
+                        }}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('files.openFile', { name: openableFilePath!.split('/').pop() || openableFilePath! })}
+                    >
+                        <Ionicons name="eye-outline" size={15} color={theme.colors.textSecondary} />
+                    </Pressable>
                 </View>
-            )}
+            ) : rowHeader}
 
             {/* Content area - either custom children or tool-specific view */}
             {(() => {
@@ -496,6 +549,9 @@ const styles = StyleSheet.create((theme) => ({
         marginVertical: 8,
         overflow: 'hidden'
     },
+    inlineAttachmentContainer: {
+        marginVertical: 1,
+    },
     /** A one-line activity row: transparent, quiet, 2 above and below. */
     compactContainer: {
         marginVertical: 2,
@@ -506,6 +562,10 @@ const styles = StyleSheet.create((theme) => ({
         lineHeight: 20,
         color: theme.colors.text,
     },
+    compactRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+    },
     compactHeader: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -513,6 +573,17 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 8,
         paddingVertical: 3,
         borderRadius: 4,
+    },
+    compactHeaderFlex: {
+        flex: 1,
+        minWidth: 0,
+    },
+    compactOpenFile: {
+        width: 28,
+        height: 28,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 2,
     },
     compactHeaderLeft: {
         flexDirection: 'row',

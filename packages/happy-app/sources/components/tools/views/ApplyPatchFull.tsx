@@ -53,6 +53,7 @@ export const ApplyPatchFull = React.memo<ToolViewProps>(({ tool, metadata, sessi
                                     newText={file.newText}
                                     showLineNumbers={true}
                                     showPlusMinusSymbols={true}
+                                    newFile={file.action === 'add'}
                                 />
                             </View>
                         ) : null}

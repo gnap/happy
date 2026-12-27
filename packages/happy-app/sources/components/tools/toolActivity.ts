@@ -1,4 +1,5 @@
 import type { ToolCall } from '@/sync/typesMessage';
+import { parseCodexPatchFiles } from './views/applyPatchParsing';
 
 export type ToolActivityVerbKey =
     | 'tools.activity.read'
@@ -6,6 +7,17 @@ export type ToolActivityVerbKey =
     | 'tools.activity.edit'
     | 'tools.activity.editing'
     | 'tools.activity.edited'
+    | 'tools.activity.wrote'
+    | 'tools.activity.writing'
+    | 'tools.activity.file'
+    | 'tools.activity.creating'
+    | 'tools.activity.created'
+    | 'tools.activity.updating'
+    | 'tools.activity.updated'
+    | 'tools.activity.opening'
+    | 'tools.activity.opened'
+    | 'tools.activity.showing'
+    | 'tools.activity.showed'
     | 'tools.activity.explore'
     | 'tools.activity.exploring'
     | 'tools.activity.explored'
@@ -33,6 +45,10 @@ const WAITING_TOOL = /^(wait|wait_until|wait_agent|wait_workflow|wait_for_workfl
 const TERMINAL_INPUT_TOOL = /stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/;
 const WEB_SEARCH_TOOL = /^(websearch|web_search|search|bedrock_web_search|claude_web_search|codex_web_search|gemini_web_search|grok_web_search|grok_x_search)$/;
 const WEB_FETCH_TOOL = /^(webfetch|web_fetch)$/;
+const FILE_WRITE_TOOL = /^(write|write_file|write_artifact_file)$/;
+const FILE_FALLBACK_TOOL = /^(read|read_file|view|edit|edit_file|multiedit|notebookedit|write|write_file)$/;
+const ARTIFACT_VERB_TOOL = /^(create_artifact|edit_artifact_files|update_artifact|show_page)$/;
+const FILE_PATH_FIELDS = ['file_path', 'filePath', 'path', 'notebook_path'] as const;
 
 /**
  * One compact tool row's verb key, as official Desktop `toolVerb` derives it from the call and
@@ -78,6 +94,15 @@ export function toolActivityVerbKey(
     if (/(read|view|cat|open|fetch|http|web|url|browser)/.test(lower)) {
         return active ? 'tools.activity.reading' : 'tools.activity.read';
     }
+    if (FILE_WRITE_TOOL.test(lower)) {
+        return active ? 'tools.activity.writing' : 'tools.activity.wrote';
+    }
+    if (ARTIFACT_VERB_TOOL.test(lower)) {
+        if (lower === 'create_artifact') return active ? 'tools.activity.creating' : 'tools.activity.created';
+        if (lower === 'edit_artifact_files') return active ? 'tools.activity.opening' : 'tools.activity.opened';
+        if (lower === 'show_page') return active ? 'tools.activity.showing' : 'tools.activity.showed';
+        return active ? 'tools.activity.updating' : 'tools.activity.updated';
+    }
     if (/(write|edit|patch|update|apply)/.test(lower)) {
         return active ? 'tools.activity.editing' : 'tools.activity.edited';
     }
@@ -90,6 +115,25 @@ export function toolActivityVerbKey(
  */
 export function toolActivityStillGlyph(name: string): 'clock' | undefined {
     return /^(wait|wait_until)$/.test(name.toLowerCase()) ? 'clock' : undefined;
+}
+
+const ARTIFACT_FILE_TOOLS = new Set([
+    'write_artifact_file', 'edit_artifact_file', 'edit_artifact_files', 'update_artifact',
+]);
+
+/**
+ * The workspace file a compact tool row can open in the viewer (official Desktop
+ * `toolSubjectPath`): a path argument, excluding an artifact's own files.
+ */
+export function toolActivityOpenableFilePath(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    if (ARTIFACT_FILE_TOOLS.has(tool.name.toLowerCase())) return null;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    for (const field of FILE_PATH_FIELDS) {
+        const value = input[field];
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+    return null;
 }
 
 /**
@@ -115,6 +159,30 @@ export function toolActivityWaitSubject(tool: Pick<ToolCall, 'name' | 'input'>):
             : [];
     });
     return parts.length > 0 ? `for ${parts.join(' ')}` : null;
+}
+
+/**
+ * A file tool whose arguments name no path yet (a call still being written, or
+ * one that failed to carry it): its subject is "a file" / "an artifact" rather
+ * than a tool name. Mirrors official Desktop `toolAction`'s file fallback.
+ */
+export function toolActivityMissingFileSubject(tool: Pick<ToolCall, 'name' | 'input'>): boolean {
+    const lower = tool.name.toLowerCase();
+    if (!FILE_FALLBACK_TOOL.test(lower)) return false;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return true;
+    for (const field of FILE_PATH_FIELDS) {
+        const value = input[field];
+        if (typeof value === 'string' && value.trim().length > 0) return false;
+    }
+    if (lower === 'read' && Array.isArray(input.locations)) {
+        const first = input.locations[0];
+        if (first && typeof first === 'object' && typeof (first as Record<string, unknown>).path === 'string'
+            && ((first as Record<string, unknown>).path as string).trim().length > 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const TERMINAL_TOOL_NAMES = new Set([
@@ -166,6 +234,169 @@ export function toolActivityTerminalCommand(tool: Pick<ToolCall, 'name' | 'input
         if (withoutBracket.trim()) return withoutBracket.trim();
     }
     return null;
+}
+
+const SUMMARY_DESCRIBED = new Set([
+    'Bash', 'exec_command', 'run_terminal_command', 'python', 'apply_patch',
+    'BashInput', 'TaskInput', 'send_command_input', 'write_stdin', 'BashStop', 'TaskStop',
+    'kill_command_or_subagent', 'kill_session', 'archive_agent', 'archive_subtask', 'archive_task',
+    'interrupt_agent', 'delete_permanently', 'preview_delete', 'delete_artifact', 'delete_calendar_event',
+    'delete_todo', 'update_artifact', 'update_calendar_event', 'update_document', 'update_surface',
+    'update_todo', 'reorder_todo', 'write_artifact_data', 'restore_vault_file', 'restore_vault_folder',
+    'add_surface_user', 'remove_surface_user', 'attach_secret', 'detach_secret', 'reference_secret',
+    'attach_compute', 'detach_compute', 'attach_repository', 'add_mcp_server', 'update_mcp_server',
+    'set_mcp_server_enabled', 'set_bot_avatar', 'set_node_avatar', 'cancel_ask', 'message_task',
+    'create_task', 'create_bot', 'create_calendar_event', 'codex_imagegen',
+]);
+
+function summaryFields(name: string): string[] {
+    if (name.startsWith('mcp__')) return [];
+    let fallback: string[];
+    switch (name) {
+        case 'send_agent_message':
+            fallback = ['textShort', 'explanation'];
+            break;
+        case 'send_bot_message':
+        case 'send_task_message':
+        case 'update_plan':
+            fallback = ['explanation'];
+            break;
+        case 'create_agent':
+        case 'create_subtask':
+        case 'create_artifact':
+        case 'codex_imagegen':
+        case 'create_calendar_event':
+        case 'update_calendar_event':
+        case 'update_artifact':
+            fallback = ['title'];
+            break;
+        case 'create_calendar_surface':
+        case 'create_chat_surface':
+        case 'create_document_surface':
+        case 'create_todo_surface':
+        case 'create_vault_surface':
+        case 'set_bot_name':
+        case 'set_node_name':
+        case 'set_title':
+        case 'remove_mcp_server':
+        case 'create_task':
+        case 'create_bot':
+        case 'update_surface':
+            fallback = ['name'];
+            break;
+        case 'create_vault_folder':
+        case 'delete_vault_file':
+        case 'delete_vault_folder':
+        case 'edit_artifact_file':
+        case 'edit_vault_file':
+        case 'list_vault_versions':
+        case 'read_artifact_file':
+        case 'read_vault_file':
+        case 'view_image':
+        case 'write_artifact_file':
+        case 'write_vault_artifact':
+        case 'write_vault_file':
+        case 'list_vault':
+            fallback = ['path'];
+            break;
+        case 'copy_vault_file':
+        case 'move_vault_file':
+        case 'move_vault_folder':
+            fallback = ['path', 'toPath'];
+            break;
+        case 'glob_vault':
+        case 'grep_vault':
+            fallback = ['pattern'];
+            break;
+        case 'tool_search':
+        case 'web_search':
+        case 'read_agent_history':
+            fallback = ['query'];
+            break;
+        case 'add_repository':
+        case 'web_fetch':
+            fallback = ['url'];
+            break;
+        case 'create_todo':
+        case 'update_todo':
+            fallback = ['text'];
+            break;
+        default:
+            fallback = [];
+    }
+    return (SUMMARY_DESCRIBED.has(name) ? ['description'] : []).concat(fallback);
+}
+
+function normalizeSummaryText(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const words = value.trim().split(/\s+/).filter((word) => word.length > 0).join(' ');
+    return words.length > 0 ? words : null;
+}
+
+/** Keep a row summary to 120 code points, ending in an ellipsis when it had to cut. */
+function truncateSummary(text: string): string {
+    const characters = Array.from(text);
+    return characters.length <= 120
+        ? text
+        : `${characters.slice(0, 119).join('').trimEnd()}…`;
+}
+
+function normalizeSummary(value: unknown): string | null {
+    const text = normalizeSummaryText(value);
+    return text === null ? null : truncateSummary(text);
+}
+
+/**
+ * The official ToolSummary contract for built-in Happy Agent tools: a label
+ * comes from mapped display fields, never arbitrary arguments that happen to be
+ * called `name` or `description` on an unknown or MCP tool.
+ */
+export function toolActivitySummarySubject(name: string, input: unknown): string | null {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const record = input as Record<string, unknown>;
+    if (name === 'copy_vault_file' || name === 'move_vault_file' || name === 'move_vault_folder') {
+        const path = normalizeSummaryText(record.path);
+        const toPath = normalizeSummaryText(record.toPath);
+        const combined = [path, toPath].filter((value): value is string => value !== null).join(' → ');
+        if (combined) return truncateSummary(combined);
+    }
+    for (const field of summaryFields(name)) {
+        const label = normalizeSummary(record[field]);
+        if (label) return label;
+    }
+    if (name === 'request_user_input' || name === 'ask_user_question') {
+        const nested = record.input && typeof record.input === 'object' && !Array.isArray(record.input)
+            ? record.input as Record<string, unknown>
+            : record;
+        if (Array.isArray(nested.questions)) {
+            const labels = nested.questions
+                .map((question) => normalizeSummaryText(question && typeof question === 'object'
+                    ? (question as Record<string, unknown>).question
+                    : undefined))
+                .filter((label): label is string => label !== null);
+            if (labels.length > 0) return truncateSummary(labels.join(' · '));
+        }
+    }
+    return null;
+}
+
+/** What a terminal-input tool typed, on one line (official Desktop `terminalInputSummary`). */
+export function toolActivityTerminalInputSummary(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const lower = tool.name.toLowerCase();
+    if (!/stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/.test(lower)) return null;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object') return null;
+    const raw = lower === 'write_stdin' ? input.chars : input.input;
+    if (typeof raw !== 'string' || raw.length === 0) return null;
+    const visible = raw
+        .replaceAll('\r\n', '\n')
+        .replace(/\n+$/, '')
+        .replace(/[\u0000-\u001F\u007F]/g, (character) => character === '\n'
+            ? '\n'
+            : `^${String.fromCharCode(character.charCodeAt(0) ^ 0x40).toUpperCase()}`);
+    if (visible.length === 0) return null;
+    const lines = visible.split('\n');
+    return lines.length > 1 ? `${lines[0]} … +${lines.length - 1} lines` : lines[0]!;
 }
 
 const HUMANIZED_TOOL_NAMES: Readonly<Record<string, string>> = {
@@ -291,7 +522,15 @@ export function toolActivityStats(tool: ToolCall): { added?: number; deleted?: n
         const added = splitLines(input.content).length;
         return added > 0 ? { added } : {};
     }
-    if (lower === 'apply_patch' || lower === 'codexpatch') {
+    if ((lower === 'codexpatch' || lower === 'geminipatch') && input.changes && typeof input.changes === 'object') {
+        const total: { added?: number; deleted?: number } = {};
+        for (const file of parseCodexPatchFiles(input)) {
+            if (file.added > 0) total.added = (total.added ?? 0) + file.added;
+            if (file.deleted > 0) total.deleted = (total.deleted ?? 0) + file.deleted;
+        }
+        return total;
+    }
+    if (lower === 'apply_patch' || lower === 'codexpatch' || lower === 'geminipatch') {
         const patch = typeof input.patch === 'string'
             ? input.patch
             : typeof input.input === 'string'
@@ -300,6 +539,42 @@ export function toolActivityStats(tool: ToolCall): { added?: number; deleted?: n
         return patch === undefined ? {} : patchStats(patch);
     }
     return {};
+}
+
+/**
+ * The text inside parentheses closing a title (official Desktop `trailingParenthesis`),
+ * including nested parentheses: `rm a (x (y)` -> `x (y`; a title ending in `(Remove (old) file)`
+ * has no trailing parenthetical.
+ */
+export function toolActivityTrailingParenthesis(title: string): string | null {
+    if (!title.endsWith(')')) return null;
+    const body = title.slice(0, -1);
+    const lastClose = body.lastIndexOf(')');
+    const tail = lastClose >= 0 ? body.slice(lastClose + 1) : body;
+    const open = tail.indexOf('(');
+    if (open < 0) return null;
+    const inner = tail.slice(open + 1);
+    return inner.length > 0 ? inner : null;
+}
+
+export type ToolActivityLivePhase = 'question' | 'wait' | 'tools';
+
+/**
+ * What a running turn is doing when tool work holds it open (official Activity grouping):
+ * a question for the reader outranks a scheduled wait, which outranks ordinary running tools.
+ */
+export function toolActivityLivePhase(
+    runningTools: ReadonlyArray<{ name: string; state?: string }>,
+): ToolActivityLivePhase | null {
+    const active = runningTools.filter((tool) => tool.state === undefined || tool.state === 'running');
+    if (active.length === 0) return null;
+    if (active.some((tool) => /^(askuserquestion|request_user_input|ask_user_question)$/i.test(tool.name))) {
+        return 'question';
+    }
+    if (active.some((tool) => toolActivityStillGlyph(tool.name) === 'clock')) {
+        return 'wait';
+    }
+    return 'tools';
 }
 
 /** The localized verb key for a grouped section's canonical kind name. */
@@ -313,6 +588,16 @@ export function toolSectionVerbKey(kindName: string): ToolActivityVerbKey | null
             return 'tools.activity.edit';
         case 'Explore':
             return 'tools.activity.explore';
+        case 'Searched':
+            return 'tools.activity.searched';
+        case 'Fetched':
+            return 'tools.activity.fetched';
+        case 'Typed':
+            return 'tools.activity.typed';
+        case 'Waited':
+            return 'tools.activity.waited';
+        case 'Spawned':
+            return 'tools.activity.spawned';
         default:
             return null;
     }
