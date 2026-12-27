@@ -28,6 +28,7 @@ export type HappyHarnessAgentApiEventProducerOptions = {
 
 type TurnState = {
   key: string;
+  agentId: string;
   run: AgentWireRun;
   assistant: AgentWireMessage | null;
 };
@@ -169,7 +170,7 @@ export class HappyHarnessAgentApiEventProducer {
       startedAt: envelope.time,
       messages: [],
     };
-    const state: TurnState = { key, run, assistant: null };
+    const state: TurnState = { key, agentId: this.turnAgentId(envelope), run, assistant: null };
     this.turns.set(key, state);
     if (emitStarted) {
       this.emit({
@@ -251,6 +252,42 @@ export class HappyHarnessAgentApiEventProducer {
         message: snapshotMessage(turn.assistant),
       },
     });
+  }
+
+  /**
+   * Replace a completed tool call's presentation with one derived from the tool's structured
+   * result. The legacy envelope carries only the model-facing text, so tools that present media,
+   * pages, Gen UI or search sources pass their structured result here after the envelope lands.
+   */
+  onToolResult(callId: string, result: unknown): void {
+    if (result === undefined) return;
+    for (const turn of this.turns.values()) {
+      if (!turn.assistant) continue;
+      const index = turn.assistant.content.findIndex(
+        (block) => block.type === 'tool_call' && block.id === callId,
+      );
+      if (index === -1) continue;
+      const existing = turn.assistant.content[index] as AgentWireToolCallBlock;
+      const structured = asRecord(result);
+      const presentation = presentationForToolCall({
+        name: existing.name,
+        args: existing.arguments,
+        result: structured && Object.prototype.hasOwnProperty.call(structured, 'data') ? structured.data : result,
+        status: existing.status,
+      });
+      if (!presentation) continue;
+      turn.assistant.content[index] = { ...existing, presentation } as AgentWireBlock;
+      this.emit({
+        type: 'message.updated',
+        payload: {
+          agentId: turn.agentId,
+          runId: turn.run.id,
+          seq: this.nextMessageSeq(turn.assistant.id),
+          message: snapshotMessage(turn.assistant),
+        },
+      });
+      return;
+    }
   }
 
   private emitAgentUpdated(changes: Record<string, unknown>, agentId = this.options.sessionId): void {

@@ -295,6 +295,43 @@ describe('HappyHarnessAgentApiEventProducer', () => {
       .toMatchObject({ payload: { changes: { status: 'idle' } } });
   });
 
+  it('uses structured tool result data to complete a rich presentation', () => {
+    const { instance, events } = producer();
+    instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e2', 101, {
+      t: 'tool-call-start', call: 'c1', name: 'present_files', args: { paths: ['a.png'] },
+    }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e3', 102, { t: 'tool-call-end', call: 'c1', result: 'a.png (image)' }, { turn: 't1' }));
+    instance.onToolResult('c1', {
+      text: 'a.png (image)',
+      isError: false,
+      data: {
+        items: [{
+          kind: 'image', name: 'a.png', mimeType: 'image/png', size: 70,
+          width: 1, height: 1, thumbhash: '', data: 'YWJj', source: { path: 'a.png', absolutePath: '/work/a.png' },
+        }],
+        layout: { type: 'columns', columns: 1 },
+      },
+    });
+    validate(events);
+    const updated = events.filter((event) => event.type === 'message.updated').pop();
+    expect(updated).toMatchObject({
+      payload: {
+        message: {
+          content: [{
+            type: 'tool_call',
+            id: 'c1',
+            presentation: {
+              type: 'media',
+              items: [{ kind: 'image', name: 'a.png', width: 1, height: 1, data: 'YWJj' }],
+              layout: { type: 'columns', columns: 1 },
+            },
+          }],
+        },
+      },
+    });
+  });
+
   it('keeps inline file bytes on user file blocks so attachments stay previewable', () => {
     const { instance, events } = producer();
     instance.onUserMessage({

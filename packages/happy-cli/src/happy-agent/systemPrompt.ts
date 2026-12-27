@@ -211,6 +211,9 @@ function sessionSection(): string {
         '- The session is visible in Happy; keep your responses useful to the person following along.',
         '- When a chat needs a short title, or its task changes substantially, call change_title.',
         '- A message starting with "[Happy bridge]" came from another local peer session; answer with send_to_peer(reply_to set to its message id).',
+        '- Use web_search for current information and web_fetch to read a public page; cite source URLs in your answer.',
+        '- Use present_files to show local images, videos, audio or documents inline instead of only naming paths.',
+        '- Use show_page for a live page worth opening, and gen_ui for an already-compiled genuiRender: 1 document.',
     ].join('\n');
 }
 
@@ -499,7 +502,7 @@ function skillsSection(skills: readonly HappyHarnessSkill[]): string | undefined
     if (skills.length === 0) return undefined;
     return [
         '# Skills',
-        'The following skills are installed on this machine. When a task matches a skill description, read its SKILL.md file before acting; do not load unrelated skills.',
+        'The following skills are installed on this machine. When a task matches a skill description, call load_skill(name) (or read its SKILL.md file) before acting; do not load unrelated skills.',
         ...skills.map((skill) => `- ${skill.name}${skill.description ? ` — ${skill.description}` : ''} (path: ${skill.path})`),
     ].join('\n');
 }

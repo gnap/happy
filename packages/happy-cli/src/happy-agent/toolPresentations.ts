@@ -88,7 +88,7 @@ function explicitPresentation(args: UnknownRecord | null, result: UnknownRecord 
 }
 
 /** Read intrinsic pixel size from the common image headers; 1x1 when unknown. */
-function imageSize(data: string | undefined): { width: number; height: number } {
+export function imageSize(data: string | undefined): { width: number; height: number } {
     if (!data) return { width: 1, height: 1 };
     try {
         const buffer = Buffer.from(data, 'base64');
@@ -354,7 +354,8 @@ function mediaItemsForCall(args: UnknownRecord | null, result: UnknownRecord | n
     const lower = name.toLowerCase();
     const items: UnknownRecord[] = [];
     const addItem = (raw: UnknownRecord): void => {
-        const kind = stringValue(raw.kind) ?? (stringValue(raw.mimeType)?.startsWith('image/') ? 'image' : stringValue(raw.mimeType)?.startsWith('video/') ? 'video' : stringValue(raw.mimeType)?.startsWith('audio/') ? 'audio' : 'file');
+        const rawMime = stringValue(raw.mimeType) ?? stringValue(raw.mime_type);
+        const kind = stringValue(raw.kind) ?? (rawMime?.startsWith('image/') ? 'image' : rawMime?.startsWith('video/') ? 'video' : rawMime?.startsWith('audio/') ? 'audio' : rawMime?.startsWith('text/') || rawMime === 'application/pdf' || rawMime === 'application/json' ? 'document' : 'file');
         const path = stringValue(raw.path) ?? stringValue(asRecord(raw.source)?.path);
         const mimeType = stringValue(raw.mimeType) ?? stringValue(raw.mime_type) ?? (kind === 'image' ? 'image/png' : kind === 'video' ? 'video/mp4' : kind === 'audio' ? 'audio/mpeg' : 'application/octet-stream');
         const data = stringValue(raw.data) ?? stringValue(asRecord(raw.image)?.data);
@@ -383,13 +384,17 @@ function mediaItemsForCall(args: UnknownRecord | null, result: UnknownRecord | n
         const path = stringValue(result?.path) ?? stringValue(args?.path) ?? 'image.png';
         addItem({ kind: 'image', path, mimeType, data, size: result?.bytes, width: image?.width, height: image?.height });
     } else {
-        const candidates = [
+        const resultCandidates = [
             ...(Array.isArray(result?.items) ? result.items : []),
             ...(Array.isArray(result?.files) ? result.files : []),
-            ...(Array.isArray(args?.items) ? args.items : []),
-            ...(Array.isArray(args?.files) ? args.files : []),
-            ...(Array.isArray(args?.paths) ? args.paths : []),
         ];
+        const candidates = resultCandidates.length > 0
+            ? resultCandidates
+            : [
+                ...(Array.isArray(args?.items) ? args.items : []),
+                ...(Array.isArray(args?.files) ? args.files : []),
+                ...(Array.isArray(args?.paths) ? args.paths : []),
+            ];
         for (const raw of candidates) {
             if (typeof raw === 'string') {
                 const mime = raw.match(/\.(png|jpe?g|gif|webp|mp4|mov|mp3|wav|pdf|txt)$/i)?.[1]?.toLowerCase();
@@ -488,10 +493,14 @@ export function presentationForToolCall(input: ToolPresentationInput): AgentWire
     if (lower === 'view_image' || lower === 'present_files' || lower === 'present_media' || lower === 'preview_media') {
         const items = mediaItemsForCall(args, result, name);
         if (items.length > 0) {
+            const explicitLayout = asRecord(result?.layout) ?? asRecord(args?.layout);
+            const layout = explicitLayout && (explicitLayout.type === 'columns' || explicitLayout.type === 'tree')
+                ? explicitLayout
+                : { type: 'columns', columns: items.length === 1 ? 1 : 2 };
             return {
                 type: 'media',
                 items,
-                layout: { type: 'columns', columns: items.length === 1 ? 1 : 2 },
+                layout,
             } as AgentWirePresentation;
         }
     }

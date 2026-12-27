@@ -136,6 +136,22 @@ describe('presentationForToolCall', () => {
     });
   });
 
+  it('maps present_files call arguments to a valid fallback media presentation', () => {
+    expect(valid({
+      name: 'present_files',
+      args: { paths: ['/tmp/shot.png', '/tmp/notes.pdf'] },
+      result: 'presented',
+      status: 'completed',
+    })).toMatchObject({
+      type: 'media',
+      layout: { type: 'columns', columns: 2 },
+      items: [
+        { kind: 'image', name: 'shot.png', width: 1, height: 1, thumbhash: '' },
+        { kind: 'document', name: 'notes.pdf' },
+      ],
+    });
+  });
+
   it('maps view_image to a media presentation with dimensions and data', () => {
     const media = valid({
       name: 'view_image',

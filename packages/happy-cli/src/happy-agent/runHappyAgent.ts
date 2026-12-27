@@ -78,6 +78,7 @@ import {
 } from './systemPrompt';
 import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
+import { createHappyHarnessRuntimeTools } from './runtimeTools';
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
@@ -968,6 +969,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 const route = routeForAgent(scope.agent.id);
                 if (!route) return;
                 sendEnvelopes(route.target.toolResult(outcome.callId, outcome.content, outcome.isError));
+                if (outcome.result !== undefined) {
+                    agentApiEvents?.onToolResult(outcome.callId, outcome.result);
+                }
             },
             afterTurn: (_hookCtx, scope, turn) => {
                 const route = routeForAgent(scope.agent.id);
@@ -1422,6 +1426,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return value.isError;
         },
     });
+    const runtimeTools = createHappyHarnessRuntimeTools({
+        ...(toolSandbox ? { sandbox: toolSandbox } : {}),
+        happyHomeDir: configuration.happyHomeDir,
+    });
     const platformTools = createHappyPlatformTools({
         getSession: () => session,
         peerId: sessionTag,
@@ -1451,7 +1459,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
     });
     for (const tools of Object.values(happyToolSets)) {
-        tools.push(createAgentTool, agentStatusTool, ...platformTools);
+        tools.push(createAgentTool, agentStatusTool, ...platformTools, ...runtimeTools);
     }
 
     let currentModelCode = runtime.defaultModelCode;
