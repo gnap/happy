@@ -14,6 +14,8 @@ interface ToolDiffViewProps {
     showPlusMinusSymbols?: boolean;
     /** When set (e.g. list view compact), only show this many diff lines; detail view omits for full. */
     maxLines?: number;
+    /** A new file (Write/added patch file): draw a plain listing instead of +/- diff rows. */
+    newFile?: boolean;
 }
 
 export const ToolDiffView = React.memo<ToolDiffViewProps>(({
@@ -24,6 +26,7 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
     showLineNumbers = false,
     showPlusMinusSymbols = false,
     maxLines,
+    newFile = false,
 }) => {
     const wrapLines = useSetting('wrapLinesInDiffs');
 
@@ -36,6 +39,7 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
             showLineNumbers={showLineNumbers}
             showPlusMinusSymbols={showPlusMinusSymbols}
             maxLines={maxLines}
+            newFile={newFile}
             style={wrapLines ? { flex: 1, ...style } : { minWidth: '100%' }}
         />
     );

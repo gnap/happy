@@ -706,7 +706,11 @@ export const zhHans: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: '新',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `${time}后`,

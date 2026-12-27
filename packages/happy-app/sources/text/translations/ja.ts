@@ -840,7 +840,11 @@ export const ja: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: '新規',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `${time}後`,

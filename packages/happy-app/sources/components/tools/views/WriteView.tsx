@@ -25,6 +25,7 @@ export const WriteView = React.memo<ToolViewProps>(({ tool, compact }) => {
                     showLineNumbers={showLineNumbersInToolViews}
                     showPlusMinusSymbols={showLineNumbersInToolViews}
                     maxLines={compact ? LIST_DIFF_MAX_LINES : undefined}
+                    newFile={parsed.success}
                 />
             </ToolSectionView>
         </>

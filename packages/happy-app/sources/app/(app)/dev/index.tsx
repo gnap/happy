@@ -548,6 +548,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-edit-file"
                 />
                 <Item
+                    title="Tool Detail: Write new file"
+                    subtitle="Write listing with NEW +N badge"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=write')}
+                    testID="dev-tool-detail-write"
+                />
+                <Item
                     title="Compaction Detail"
                     subtitle="Context compaction before/after tokens and failure"
                     icon={<Ionicons name="funnel-outline" size={28} color="#007AFF" />}

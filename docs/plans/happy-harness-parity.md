@@ -854,6 +854,19 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   图片尺寸断言，截图见 `.dev-loop/artifacts/file-attachments.png` 与
   `.dev-loop/artifacts/tool-views-file-attachments-ios.png`。
 
+- 对齐 Write 新文件呈现：`DiffView` / `ToolDiffView` 增加 `newFile` 模式，按官方
+  `DiffRowSelection.listing` 把新增行画成普通 listing 行（无 `+` 标记、无 added 着色、无
+  `@@` hunk bar，仅保留新行号）；`Write` / `WriteViewFull`（含 legacy `write_file`）与
+  `apply_patch` / `CodexPatch` / `GeminiPatch` 的 added 文件启用该模式。新增
+  `countNewFileLines` 还原官方 `ChatToolPresentation.newFileLines`（`file_path` + `content`
+  行数，末行换行不计数），详情页 headerRight 对有效 Write 显示本地化 `NEW +N` badge
+  （`NewFileBadge` / `ToolHeaderRight`，其它工具保持原状态指示器）。新增
+  `/dev/tool-detail?kind=write` fixture 与 Developer Tools 入口、`newFile.test.ts`、Web
+  Playwright 断言（listing 行号/无 `+`/badge 文本）与 iOS `.maestro/tool-detail.yml` 断言，
+  i18n `tools.newFile.badge` 覆盖全部 locale；Web 截图见
+  `.dev-loop/artifacts/tool-detail-web-write-new-file.png` 与
+  `.dev-loop/artifacts/tool-detail-write-new-file-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题

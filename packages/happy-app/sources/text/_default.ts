@@ -702,6 +702,9 @@ export const en = {
     },
 
     tools: {
+        newFile: {
+            badge: 'NEW',
+        },
         countdown: {
             in: ({ time }: { time: string }) => `in ${time}`,
             due: 'due now',

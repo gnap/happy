@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { ToolFullView } from '@/components/tools/ToolFullView';
 import { ToolHeader } from '@/components/tools/ToolHeader';
+import { ToolHeaderRight } from '@/components/tools/NewFileBadge';
 import type { ToolCall } from '@/sync/typesMessage';
 import type { Metadata } from '@/sync/storageTypes';
 
@@ -76,6 +77,20 @@ const fixtures: Record<string, ToolCall> = {
             total_lines: 50,
             truncated: true,
         },
+    },
+    write: {
+        name: 'Write',
+        callId: 'fixture-write-1',
+        state: 'completed',
+        input: {
+            file_path: '/demo/New.swift',
+            content: 'let cache = Cache()\nreturn cache.load()\nreturn cache.invalidate()\n',
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'File written successfully',
     },
     'write-file': {
         name: 'write_file',
@@ -406,7 +421,14 @@ export default React.memo(function ToolDetailFixture() {
         : null;
     return (
         <>
-            <Stack.Screen options={{ headerTitle: () => <ToolHeader tool={tool} metadata={metadata} /> }} />
+            <Stack.Screen
+                options={{
+                    headerTitle: () => <ToolHeader tool={tool} metadata={metadata} />,
+                    headerRight: tool.name === 'Write' || tool.name === 'write'
+                        ? () => <ToolHeaderRight tool={tool} />
+                        : undefined,
+                }}
+            />
             <View testID={`tool-detail-fixture-${String(kind)}`} style={{ flex: 1 }}>
                 <ToolFullView tool={tool} metadata={metadata} messages={[]} />
             </View>

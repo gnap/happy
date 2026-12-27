@@ -2185,6 +2185,26 @@ test('a tool row opens its diff detail', async ({ context, page }) => {
     await screenshot(page, 'diff-tool-detail');
 });
 
+test('Write details draw a new file as a listing with a NEW +N badge', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tool-detail?kind=write');
+
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    const badge = page.getByTestId('tool-new-file-badge');
+    await expect(badge).toContainText('NEW');
+    await expect(page.getByTestId('tool-new-file-badge-count')).toHaveText('+3');
+
+    const firstRow = page.getByTestId('diffview-row-0-0');
+    await expect(firstRow).toContainText('let cache = Cache()');
+    await expect(firstRow).not.toContainText('+');
+    await expect(page.getByTestId('diffview-old-0-0')).toHaveText('');
+    await expect(page.getByTestId('diffview-new-0-0')).toHaveText('1');
+    await expect(page.getByTestId('diffview-old-0-2')).toHaveText('');
+    await expect(page.getByTestId('diffview-new-0-2')).toHaveText('3');
+    await screenshot(page, 'tool-detail-web-write-new-file');
+});
+
 test('the Codex tool fixture keeps command, patch, and image rows readable', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
@@ -2583,6 +2603,9 @@ test('legacy Happy Harness snake-case tools open structured detail views', async
     await expect(page.getByTestId('apply-patch-file-0')).toContainText('src/a.ts');
     await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
     await expect(page.getByTestId('apply-patch-file-1')).toContainText('src/b.ts');
+    const addedRow = page.getByTestId('apply-patch-diff-1').getByTestId('diffview-row-0-0');
+    await expect(addedRow).toContainText('one');
+    await expect(addedRow).not.toContainText('+');
     await screenshot(page, 'tool-detail-web-apply-patch');
 
     await page.goto('/dev/tool-detail?kind=view-image');

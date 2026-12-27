@@ -714,7 +714,11 @@ export const ru: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: 'НОВЫЙ',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `через ${time}`,

@@ -112,6 +112,25 @@ appId: ${APP_ID}
 - tapOn: "Back|返回"
 - scrollUntilVisible:
     element:
+      id: "dev-tool-detail-write"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-tool-detail-write"
+- extendedWaitUntil:
+    visible:
+      id: "diff-detail"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-new-file-badge"
+- assertVisible:
+    id: "diffview-new-0-0"
+- takeScreenshot: "tool-detail-write-new-file"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
       id: "dev-tool-detail-search-files"
     direction: DOWN
     timeout: 60000

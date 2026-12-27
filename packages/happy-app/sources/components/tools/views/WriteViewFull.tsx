@@ -10,13 +10,18 @@ export const WriteViewFull = React.memo<ToolViewProps>(({ tool, sessionId, messa
     const { resolvedInput, loading } = useLazyToolInput(tool, sessionId, messageId);
 
     let contents = '';
+    let isNewFile = false;
     const parsed = knownTools.Write.input.safeParse(resolvedInput);
     if (parsed.success && typeof parsed.data.content === 'string') {
         contents = parsed.data.content;
+        isNewFile = true;
     } else {
         // Happy Harness's legacy snake_case surface uses `write_file(path, content)`.
         const input = (resolvedInput ?? tool.input ?? {}) as Record<string, unknown>;
-        if (typeof input.content === 'string') contents = input.content;
+        if (typeof input.content === 'string') {
+            contents = input.content;
+            isNewFile = true;
+        }
     }
 
     return (
@@ -30,6 +35,7 @@ export const WriteViewFull = React.memo<ToolViewProps>(({ tool, sessionId, messa
                 style={{ width: '100%' }}
                 showLineNumbers={true}
                 showPlusMinusSymbols={true}
+                newFile={isNewFile}
             />
         </View>
     );

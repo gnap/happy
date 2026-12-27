@@ -719,7 +719,11 @@ export const en: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: 'NEW',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `in ${time}`,

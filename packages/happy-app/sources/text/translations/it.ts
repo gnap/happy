@@ -837,7 +837,11 @@ export const it: TranslationStructure = {
 
     tools: {
 
+        newFile: {
 
+            badge: 'NUOVO',
+
+        },
         countdown: {
 
             in: ({ time }: { time: string }) => `tra ${time}`,

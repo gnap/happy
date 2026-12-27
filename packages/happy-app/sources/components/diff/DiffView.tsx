@@ -23,6 +23,8 @@ interface DiffViewProps {
     maxLines?: number;
     wrapLines?: boolean;
     fontScaleX?: number;
+    /** A new file (Write): draw its lines as a plain listing, no `+` markers or hunk bars. */
+    newFile?: boolean;
 }
 
 export const DiffView: React.FC<DiffViewProps> = ({
@@ -36,6 +38,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
     style,
     maxLines,
     fontScaleX = 1,
+    newFile = false,
 }) => {
     // Always use light theme colors
     const { theme } = useUnistyles();
@@ -46,6 +49,18 @@ export const DiffView: React.FC<DiffViewProps> = ({
         if (parsedDiff) return parsedDiff;
         return calculateUnifiedDiff(oldText, newText, contextLines);
     }, [parsedDiff, oldText, newText, contextLines]);
+
+    // A new file is drawn as the file itself (desktop's created-file listing):
+    // its added lines become plain context rows, with no markers or hunk bars.
+    const renderHunks = useMemo(() => {
+        if (!newFile) return hunks;
+        return hunks.map((hunk) => ({
+            ...hunk,
+            lines: hunk.lines.map((line) => (
+                line.type === 'add' ? { ...line, type: 'normal' as const } : line
+            )),
+        }));
+    }, [hunks, newFile]);
 
     // Styles
     const containerStyle: ViewStyle = {
@@ -163,12 +178,12 @@ export const DiffView: React.FC<DiffViewProps> = ({
         const lines: React.ReactNode[] = [];
         let contentLineCount = 0;
 
-        for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex++) {
-            const hunk = hunks[hunkIndex];
+        for (let hunkIndex = 0; hunkIndex < renderHunks.length; hunkIndex++) {
+            const hunk = renderHunks[hunkIndex];
             if (maxLines != null && contentLineCount >= maxLines) break;
 
-            // Add hunk header for non-first hunks
-            if (hunkIndex > 0) {
+            // Add hunk header for non-first hunks (never on a new-file listing).
+            if (hunkIndex > 0 && !newFile) {
                 const hunkHeaderText = (
                     <Text 
                         key={wrapLines ? `hunk-header-${hunkIndex}` : `hunk-header-text-${hunkIndex}`}

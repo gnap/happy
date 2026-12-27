@@ -9,7 +9,7 @@ import { CompactionFullView, CompactionStatusIndicator } from '@/components/tool
 import { t } from '@/text';
 import { ToolFullView } from '@/components/tools/ToolFullView';
 import { ToolHeader } from '@/components/tools/ToolHeader';
-import { ToolStatusIndicator } from '@/components/tools/ToolStatusIndicator';
+import { ToolHeaderRight } from '@/components/tools/NewFileBadge';
 import { Message } from '@/sync/typesMessage';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
@@ -103,7 +103,7 @@ export default React.memo(() => {
                 <Stack.Screen
                     options={{
                         headerTitle: () => <ToolHeader tool={message.tool} metadata={session.metadata} />,
-                        headerRight: () => <ToolStatusIndicator tool={message.tool} />,
+                        headerRight: () => <ToolHeaderRight tool={message.tool} />,
                         headerStyle: {
                             backgroundColor: theme.colors.header.background,
                         },
