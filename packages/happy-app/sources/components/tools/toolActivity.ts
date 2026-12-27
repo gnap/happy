@@ -168,6 +168,129 @@ export function toolActivityTerminalCommand(tool: Pick<ToolCall, 'name' | 'input
     return null;
 }
 
+const SUMMARY_DESCRIBED = new Set([
+    'Bash', 'exec_command', 'run_terminal_command', 'python', 'apply_patch',
+    'BashInput', 'TaskInput', 'send_command_input', 'write_stdin', 'BashStop', 'TaskStop',
+    'kill_command_or_subagent', 'kill_session', 'archive_agent', 'archive_subtask', 'archive_task',
+    'interrupt_agent', 'delete_permanently', 'preview_delete', 'delete_artifact', 'delete_calendar_event',
+    'delete_todo', 'update_artifact', 'update_calendar_event', 'update_document', 'update_surface',
+    'update_todo', 'reorder_todo', 'write_artifact_data', 'restore_vault_file', 'restore_vault_folder',
+    'add_surface_user', 'remove_surface_user', 'attach_secret', 'detach_secret', 'reference_secret',
+    'attach_compute', 'detach_compute', 'attach_repository', 'add_mcp_server', 'update_mcp_server',
+    'set_mcp_server_enabled', 'set_bot_avatar', 'set_node_avatar', 'cancel_ask', 'message_task',
+    'create_task', 'create_bot', 'create_calendar_event', 'codex_imagegen',
+]);
+
+function summaryFields(name: string): string[] {
+    if (name.startsWith('mcp__')) return [];
+    let fallback: string[];
+    switch (name) {
+        case 'send_agent_message':
+        case 'send_bot_message':
+        case 'send_task_message':
+        case 'update_plan':
+            fallback = ['explanation'];
+            break;
+        case 'create_agent':
+        case 'create_subtask':
+        case 'create_artifact':
+        case 'codex_imagegen':
+        case 'create_calendar_event':
+        case 'update_calendar_event':
+        case 'update_artifact':
+            fallback = ['title'];
+            break;
+        case 'create_calendar_surface':
+        case 'create_chat_surface':
+        case 'create_document_surface':
+        case 'create_todo_surface':
+        case 'set_bot_name':
+        case 'set_node_name':
+        case 'set_title':
+        case 'remove_mcp_server':
+        case 'create_task':
+        case 'create_bot':
+        case 'update_surface':
+            fallback = ['name'];
+            break;
+        case 'create_vault_folder':
+        case 'delete_vault_file':
+        case 'delete_vault_folder':
+        case 'edit_artifact_file':
+        case 'edit_vault_file':
+        case 'list_vault_versions':
+        case 'read_artifact_file':
+        case 'read_vault_file':
+        case 'view_image':
+        case 'write_artifact_file':
+        case 'write_vault_artifact':
+        case 'write_vault_file':
+        case 'list_vault':
+            fallback = ['path'];
+            break;
+        case 'copy_vault_file':
+        case 'move_vault_file':
+        case 'move_vault_folder':
+            fallback = ['path', 'toPath'];
+            break;
+        case 'glob_vault':
+        case 'grep_vault':
+            fallback = ['pattern'];
+            break;
+        case 'tool_search':
+        case 'web_search':
+        case 'read_agent_history':
+            fallback = ['query'];
+            break;
+        case 'add_repository':
+        case 'web_fetch':
+            fallback = ['url'];
+            break;
+        case 'create_todo':
+        case 'update_todo':
+            fallback = ['text'];
+            break;
+        default:
+            fallback = [];
+    }
+    return (SUMMARY_DESCRIBED.has(name) ? ['description'] : []).concat(fallback);
+}
+
+function normalizeSummary(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const words = value.trim().split(/\s+/).filter((word) => word.length > 0).join(' ');
+    if (!words) return null;
+    return Array.from(words).slice(0, 120).join('');
+}
+
+/**
+ * The official ToolSummary contract for built-in Happy Agent tools: a label
+ * comes from mapped display fields, never arbitrary arguments that happen to be
+ * called `name` or `description` on an unknown or MCP tool.
+ */
+export function toolActivitySummarySubject(name: string, input: unknown): string | null {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const record = input as Record<string, unknown>;
+    for (const field of summaryFields(name)) {
+        const label = normalizeSummary(record[field]);
+        if (label) return label;
+    }
+    if (name === 'request_user_input' || name === 'ask_user_question') {
+        const nested = record.input && typeof record.input === 'object' && !Array.isArray(record.input)
+            ? record.input as Record<string, unknown>
+            : record;
+        if (Array.isArray(nested.questions)) {
+            for (const question of nested.questions) {
+                const label = normalizeSummary(question && typeof question === 'object'
+                    ? (question as Record<string, unknown>).question
+                    : undefined);
+                if (label) return label;
+            }
+        }
+    }
+    return null;
+}
+
 const HUMANIZED_TOOL_NAMES: Readonly<Record<string, string>> = {
     Agent: 'Subagent',
     compact: 'Context compaction',

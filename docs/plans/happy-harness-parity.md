@@ -641,6 +641,12 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 ToolSummary 显示字段：新增 `toolActivitySummarySubject`，按官方 ToolSummary 的
+  50 个 described 工具与 fallback 字段映射（如 `send_agent_message.explanation`、
+  `read_agent_history.query`、`move_vault_file.path/toPath`）生成 compact subject；未知工具
+  与 MCP 不接受任意 `name`/`description`/`title` 参数当标签；文本按空白归一化并限制 120
+  Unicode scalar。支持 `request_user_input` questions 首个非空问题。helper 单测与
+  Activity Verbs send_agent_message fixture 覆盖，Web/iOS 断言与截图已刷新。
 - 对齐 Gemini `execute` 标题描述解析：新增 `toolActivityTrailingParenthesis`
   按官方 `trailingParenthesis` 语义读取末尾括号（支持嵌套 `rm a (x (y)` → `x (y`，
   结尾 `(Remove (old) file)` 返回 nil），`knownTools.execute` 与 `GeminiExecuteView` 共用；

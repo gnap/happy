@@ -5,6 +5,7 @@ import {
     toolActivityMono,
     toolActivityStats,
     toolActivityStillGlyph,
+    toolActivitySummarySubject,
     toolActivityTerminalCommand,
     toolActivityTrailingParenthesis,
     toolActivityVerbKey,
@@ -103,6 +104,27 @@ describe('toolActivity', () => {
         expect(toolActivityTrailingParenthesis('rm a [cwd /w] (Remove (old) file)')).toBeNull();
         expect(toolActivityTrailingParenthesis('rm a ()')).toBeNull();
         expect(toolActivityTrailingParenthesis('plain')).toBeNull();
+    });
+
+    it('reads mapped ToolSummary fields and ignores arbitrary unknown input labels', () => {
+        expect(toolActivitySummarySubject('send_agent_message', { explanation: 'Share findings', title: 'Ignored' }))
+            .toBe('Share findings');
+        expect(toolActivitySummarySubject('exec_command', { description: '  Run\naccount tests  ' }))
+            .toBe('Run account tests');
+        expect(toolActivitySummarySubject('create_task', { description: '\n\t', name: ' Check\tstartup ' }))
+            .toBe('Check startup');
+        expect(toolActivitySummarySubject('move_vault_file', { path: ' ', toPath: 'notes/plan.md' }))
+            .toBe('notes/plan.md');
+        expect(toolActivitySummarySubject('read_agent_history', { query: 'auth flow' })).toBe('auth flow');
+        expect(toolActivitySummarySubject('unknown_tool', { description: 'Semantic input', name: 'PRIVATE_KEY', title: 'Input title' }))
+            .toBeNull();
+        expect(toolActivitySummarySubject('mcp__docs__python_0123456789abcdef', { description: 'Semantic input', title: 'Input title' }))
+            .toBeNull();
+        expect(toolActivitySummarySubject('request_user_input', {
+            questions: [{ question: ' \n ' }, { question: ' Which\nbranch? ' }],
+        })).toBe('Which branch?');
+        const long = '👩‍💻'.repeat(60);
+        expect(Array.from(toolActivitySummarySubject('read_agent_history', { query: long }) ?? '').length).toBeLessThanOrEqual(120);
     });
 
     it('humanizes unknown tool names instead of showing snake_case', () => {
