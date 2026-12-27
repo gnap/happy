@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Text, View, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { Platform, Text, View, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
@@ -17,7 +17,7 @@ import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
 import { foreignPermissionPresentation } from './foreignPermission';
 import { parseToolUseError } from '@/utils/toolErrorParser';
-import { formatMCPTitle } from './views/MCPToolView';
+import { formatMCPSubject, formatMCPTitle } from './views/MCPToolView';
 import { askUserQuestionAnswers } from './askUserQuestionResult';
 import { toolErrorMessage } from './toolErrorText';
 import { sync } from '@/sync/sync';
@@ -122,7 +122,9 @@ export const ToolView = ((props: ToolViewProps) => {
     
     // Special handling for MCP tools
     if (tool.name.startsWith('mcp__')) {
-        toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || formatMCPTitle(tool.name);
+        toolTitle = Platform.OS === 'web' || Platform.OS === 'macos'
+            ? formatMCPSubject(tool.name)
+            : (tool.title?.trim() || tool.description?.trim() || argTitle || formatMCPTitle(tool.name));
         icon = <Ionicons name="extension-puzzle-outline" size={18} color={theme.colors.textSecondary} />;
     } else if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {

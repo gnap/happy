@@ -641,6 +641,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 MCP 行命名与图标：Web/Desktop compact MCP 行使用官方 Desktop 的
+  `server · tool` subject（如 `Explored linear · create_issue`），iOS 保持
+  `MCP: Linear Create Issue`；`ToolHeader` 为 MCP 工具使用 extension-puzzle 图标。新增
+  Activity Verbs MCP fixture、Web/iOS 断言与截图刷新。
 - 对齐 `request_user_input` 嵌套 input 结构：新增 `askUserQuestionQuestions`
   读取 `{ questions }` 与 `{ input: { questions } }` 两种形状，`AskUserQuestionView` 与
   `knownTools` title/subtitle 共用；question fixture 改为官方嵌套 shape，helper 单测 + Web
