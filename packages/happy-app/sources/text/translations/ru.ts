@@ -729,6 +729,7 @@ export const ru: TranslationStructure = {
         fullView: {
             description: 'Описание',
             inputParams: 'Входные параметры',
+            input: 'Ввод',
             output: 'Результат',
             error: 'Ошибка',
             completed: 'Инструмент выполнен успешно',
@@ -821,6 +822,12 @@ export const ru: TranslationStructure = {
             fetched: 'Загружено',
             stopped: 'Остановлено',
             stoppedSpawning: 'Запуск остановлен',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `Остановка оболочки (${target})` : 'Остановка оболочки',
+            reading: ({ target }: { target: string }) => target ? `Чтение вывода оболочки (${target})` : 'Чтение вывода оболочки',
+            sendingInput: ({ target }: { target: string }) => target ? `Отправка ввода в оболочку (${target})` : 'Отправка ввода в оболочку',
+            waitingForOutput: ({ target }: { target: string }) => target ? `Ожидание вывода оболочки (${target})` : 'Ожидание вывода оболочки',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `Кому ${name}`,

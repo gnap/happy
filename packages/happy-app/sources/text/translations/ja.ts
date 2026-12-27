@@ -855,6 +855,7 @@ export const ja: TranslationStructure = {
         fullView: {
             description: '説明',
             inputParams: '入力パラメータ',
+            input: '入力',
             output: '出力',
             error: 'エラー',
             completed: 'ツールが正常に完了しました',
@@ -957,6 +958,12 @@ export const ja: TranslationStructure = {
             fetched: '取得済み',
             stopped: '停止済み',
             stoppedSpawning: '起動を停止',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `シェルを停止中 (${target})` : 'シェルを停止中',
+            reading: ({ target }: { target: string }) => target ? `シェル出力を読み取り中 (${target})` : 'シェル出力を読み取り中',
+            sendingInput: ({ target }: { target: string }) => target ? `シェルへ入力中 (${target})` : 'シェルへ入力中',
+            waitingForOutput: ({ target }: { target: string }) => target ? `シェル出力を待機中 (${target})` : 'シェル出力を待機中',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `${name}へ`,

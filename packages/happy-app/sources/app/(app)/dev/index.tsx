@@ -555,6 +555,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-grep"
                 />
                 <Item
+                    title="Tool Detail: Shell control"
+                    subtitle="Running-shell input and output"
+                    icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=shell-control')}
+                    testID="dev-tool-detail-shell-control"
+                />
+                <Item
                     title="Tool Detail: TodoWrite"
                     subtitle="Structured todo checklist with statuses"
                     icon={<Ionicons name="checkbox-outline" size={28} color="#007AFF" />}

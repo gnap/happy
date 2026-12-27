@@ -720,6 +720,7 @@ export const zhHant: TranslationStructure = {
         fullView: {
             description: '描述',
             inputParams: '輸入參數',
+            input: '輸入',
             output: '輸出',
             error: '錯誤',
             completed: '工具已成功完成',
@@ -812,6 +813,12 @@ export const zhHant: TranslationStructure = {
             fetched: '已取得',
             stopped: '已停止',
             stoppedSpawning: '啟動已停止',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `正在停止 Shell (${target})` : '正在停止 Shell',
+            reading: ({ target }: { target: string }) => target ? `正在讀取 Shell 輸出 (${target})` : '正在讀取 Shell 輸出',
+            sendingInput: ({ target }: { target: string }) => target ? `正在向 Shell 傳送輸入 (${target})` : '正在向 Shell 傳送輸入',
+            waitingForOutput: ({ target }: { target: string }) => target ? `正在等待 Shell 輸出 (${target})` : '正在等待 Shell 輸出',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `傳給 ${name}`,

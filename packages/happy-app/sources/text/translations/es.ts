@@ -719,6 +719,7 @@ export const es: TranslationStructure = {
         fullView: {
             description: 'Descripción',
             inputParams: 'Parámetros de entrada',
+            input: 'Entrada',
             output: 'Salida',
             error: 'Error',
             completed: 'Herramienta completada exitosamente',
@@ -811,6 +812,12 @@ export const es: TranslationStructure = {
             fetched: 'Obtenido',
             stopped: 'Detenido',
             stoppedSpawning: 'Inicio detenido',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `Deteniendo shell (${target})` : 'Deteniendo shell',
+            reading: ({ target }: { target: string }) => target ? `Leyendo salida del shell (${target})` : 'Leyendo salida del shell',
+            sendingInput: ({ target }: { target: string }) => target ? `Enviando entrada al shell (${target})` : 'Enviando entrada al shell',
+            waitingForOutput: ({ target }: { target: string }) => target ? `Esperando salida del shell (${target})` : 'Esperando salida del shell',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `Para ${name}`,

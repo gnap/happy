@@ -719,6 +719,7 @@ export const ca: TranslationStructure = {
         fullView: {
             description: 'Descripció',
             inputParams: 'Paràmetres d\'entrada',
+            input: 'Entrada',
             output: 'Sortida',
             error: 'Error',
             completed: 'Eina completada amb èxit',
@@ -811,6 +812,12 @@ export const ca: TranslationStructure = {
             fetched: 'Obtingut',
             stopped: 'Aturat',
             stoppedSpawning: 'Inici aturat',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `Aturant shell (${target})` : 'Aturant shell',
+            reading: ({ target }: { target: string }) => target ? `Llegint sortida del shell (${target})` : 'Llegint sortida del shell',
+            sendingInput: ({ target }: { target: string }) => target ? `Enviant entrada al shell (${target})` : 'Enviant entrada al shell',
+            waitingForOutput: ({ target }: { target: string }) => target ? `Esperant sortida del shell (${target})` : 'Esperant sortida del shell',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `Per a ${name}`,

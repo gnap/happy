@@ -721,6 +721,7 @@ export const zhHans: TranslationStructure = {
         fullView: {
             description: '描述',
             inputParams: '输入参数',
+            input: '输入',
             output: '输出',
             error: '错误',
             completed: '工具已成功完成',
@@ -813,6 +814,12 @@ export const zhHans: TranslationStructure = {
             fetched: '已获取',
             stopped: '已停止',
             stoppedSpawning: '启动已停止',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `正在停止 Shell (${target})` : '正在停止 Shell',
+            reading: ({ target }: { target: string }) => target ? `正在读取 Shell 输出 (${target})` : '正在读取 Shell 输出',
+            sendingInput: ({ target }: { target: string }) => target ? `正在向 Shell 发送输入 (${target})` : '正在向 Shell 发送输入',
+            waitingForOutput: ({ target }: { target: string }) => target ? `正在等待 Shell 输出 (${target})` : '正在等待 Shell 输出',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `发给 ${name}`,

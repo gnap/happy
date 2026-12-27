@@ -2285,6 +2285,18 @@ test('Read, Glob and Grep details show structured arguments and results', async 
     await expect(page.getByTestId('read-tool-file')).toHaveText('Cache.swift');
 });
 
+test('shell control details show the shell state and typed input', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=shell-control');
+    await expect(page.getByTestId('shell-control-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('shell-control-command')).toContainText('Sending input to shell (7)');
+    await expect(page.getByTestId('shell-control-input')).toContainText('Input');
+    await expect(page.getByTestId('shell-control-input')).toContainText('y');
+    await screenshot(page, 'tool-detail-web-shell-control');
+});
+
 test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

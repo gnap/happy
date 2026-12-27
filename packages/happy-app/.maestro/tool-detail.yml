@@ -162,6 +162,25 @@ appId: ${APP_ID}
 - assertVisible:
     id: "view-image-preview"
 - takeScreenshot: "tool-detail-view-image"
+# A running-shell control names the shell action and shows what was typed.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-shell-control"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-shell-control"
+- extendedWaitUntil:
+    visible:
+      id: "shell-control-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "shell-control-command"
+- assertVisible:
+    id: "shell-control-input"
+- takeScreenshot: "tool-detail-shell-control"
 # TodoWrite renders its checklist with completed and open items.
 - tapOn: "Back|返回"
 - scrollUntilVisible:

@@ -641,6 +641,17 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 shell control 详情：新增 `shellControlDetail` 与 `ShellControlFull`，为
+  `write_stdin` / `BashInput` / `send_command_input` / `BashOutput` /
+  `get_command_or_subagent_output` / `kill_session` / `BashStop` /
+  `kill_command_or_subagent` 在详情页显示终端面板（本地化 `Stopping shell (id)` /
+  `Reading shell output (id)` / `Sending input to shell (id)` /
+  `Waiting for shell output (id)` + 输出）以及 `Input` 区块展示输入字符，与官方
+  `shellControl` / `ToolFullTerminal.controlInput` 对齐。新增 `input` 与 4 个
+  `tools.shellControl` 本地化 key（覆盖全部 locale）、helper 单测、
+  `/dev/tool-detail?kind=shell-control` fixture、Web 与 iOS `.maestro/tool-detail.yml`
+  断言；截图见 `.dev-loop/artifacts/tool-detail-shell-control-ios.png` 与
+  `.dev-loop/artifacts/tool-detail-web-shell-control.png`。
 - 对齐工具详情页的 session root 路径：消息详情页把 `session.metadata` 传给 `ToolHeader`
   与 `ToolFullView`，`ToolHeader` 接收 metadata 并用 `resolvePath` 显示相对 session root 的
   Read/Edit 标题（seeded fixture 的 `/tmp/happy-dev-session/demo.ts` 显示为 `demo.ts`），

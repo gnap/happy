@@ -852,6 +852,7 @@ export const it: TranslationStructure = {
         fullView: {
             description: 'Descrizione',
             inputParams: 'Parametri di input',
+            input: 'Input',
             output: 'Output',
             error: 'Errore',
             completed: 'Strumento completato con successo',
@@ -954,6 +955,12 @@ export const it: TranslationStructure = {
             fetched: 'Recuperato',
             stopped: 'Fermato',
             stoppedSpawning: 'Avvio fermato',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `Interruzione della shell (${target})` : 'Interruzione della shell',
+            reading: ({ target }: { target: string }) => target ? `Lettura dell'output della shell (${target})` : 'Lettura dell\'output della shell',
+            sendingInput: ({ target }: { target: string }) => target ? `Invio input alla shell (${target})` : 'Invio input alla shell',
+            waitingForOutput: ({ target }: { target: string }) => target ? `Attesa dell'output della shell (${target})` : 'Attesa dell\'output della shell',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `A ${name}`,

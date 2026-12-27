@@ -163,6 +163,17 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { pattern: 'TODO', matches: ['src/a.ts:10:TODO first'], truncated: false },
     },
+    'shell-control': {
+        name: 'write_stdin',
+        callId: 'fixture-shell-control-1',
+        state: 'completed',
+        input: { session_id: 7, chars: 'y\n' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'ok',
+    },
     todo: {
         name: 'TodoWrite',
         callId: 'fixture-todo-1',

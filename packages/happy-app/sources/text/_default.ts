@@ -713,6 +713,7 @@ export const en = {
         fullView: {
             description: 'Description',
             inputParams: 'Input Parameters',
+            input: 'Input',
             output: 'Output',
             error: 'Error',
             completed: 'Tool completed successfully',
@@ -805,6 +806,12 @@ export const en = {
             fetched: 'Fetched',
             stopped: 'Stopped',
             stoppedSpawning: 'Stopped spawning',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `Stopping shell (${target})` : 'Stopping shell',
+            reading: ({ target }: { target: string }) => target ? `Reading shell output (${target})` : 'Reading shell output',
+            sendingInput: ({ target }: { target: string }) => target ? `Sending input to shell (${target})` : 'Sending input to shell',
+            waitingForOutput: ({ target }: { target: string }) => target ? `Waiting for shell output (${target})` : 'Waiting for shell output',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `To ${name}`,

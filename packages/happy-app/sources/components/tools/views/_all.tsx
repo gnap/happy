@@ -33,6 +33,7 @@ import { ReadViewFull } from './ReadViewFull';
 import { SearchViewFull } from './SearchViewFull';
 import { ViewImageFull } from './ViewImageFull';
 import { ApplyPatchFull } from './ApplyPatchFull';
+import { ShellControlFull } from './ShellControlFull';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -104,6 +105,14 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     MultiEdit: MultiEditViewFull,
     apply_patch: ApplyPatchFull,
     view_image: ViewImageFull,
+    write_stdin: ShellControlFull,
+    BashInput: ShellControlFull,
+    BashOutput: ShellControlFull,
+    send_command_input: ShellControlFull,
+    kill_session: ShellControlFull,
+    BashStop: ShellControlFull,
+    kill_command_or_subagent: ShellControlFull,
+    get_command_or_subagent_output: ShellControlFull,
     CodexDiff: CodexDiffView,
     TodoWrite: TodoView,
     ExitPlanMode: ExitPlanToolView,

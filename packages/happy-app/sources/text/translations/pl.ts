@@ -729,6 +729,7 @@ export const pl: TranslationStructure = {
         fullView: {
             description: 'Opis',
             inputParams: 'Parametry wejściowe',
+            input: 'Wejście',
             output: 'Wyjście',
             error: 'Błąd',
             completed: 'Narzędzie ukończone pomyślnie',
@@ -821,6 +822,12 @@ export const pl: TranslationStructure = {
             fetched: 'Pobrano',
             stopped: 'Zatrzymano',
             stoppedSpawning: 'Zatrzymano tworzenie',
+        },
+        shellControl: {
+            stopping: ({ target }: { target: string }) => target ? `Zatrzymywanie powłoki (${target})` : 'Zatrzymywanie powłoki',
+            reading: ({ target }: { target: string }) => target ? `Odczyt wyjścia powłoki (${target})` : 'Odczyt wyjścia powłoki',
+            sendingInput: ({ target }: { target: string }) => target ? `Wysyłanie wejścia do powłoki (${target})` : 'Wysyłanie wejścia do powłoki',
+            waitingForOutput: ({ target }: { target: string }) => target ? `Oczekiwanie na wyjście powłoki (${target})` : 'Oczekiwanie na wyjście powłoki',
         },
         sendMessage: {
             to: ({ name }: { name: string }) => `Do ${name}`,
