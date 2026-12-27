@@ -300,6 +300,7 @@ export const HappyHarnessChatList = React.memo((props: {
                 <TraceToggle
                     hidden={item.hidden}
                     toolCount={item.toolCount}
+                    totalTokens={item.totalTokens}
                     onToggle={() => toggleRunTraces(item.runId)}
                 />
             );
@@ -357,6 +358,7 @@ export const HappyHarnessChatList = React.memo((props: {
                         metadata={props.session.metadata}
                         sessionId={props.session.id}
                         getMessageById={getMessageById}
+                        outboxStatus="sending"
                     />
                 </View>
             );

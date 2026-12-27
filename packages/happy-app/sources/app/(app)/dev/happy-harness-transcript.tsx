@@ -134,6 +134,7 @@ const state: AgentApiSessionState = {
     error: null,
     lastCursor: '5',
     lastSyncedAt: now,
+    messageEventSeq: {},
 };
 
 const presentationTypes = [
@@ -214,14 +215,40 @@ const presentationTypes = [
             document: {
                 genuiRender: 1, compiler: 'genui@1', root: 'root',
                 elements: {
-                    root: { type: 'box', props: { direction: 'column', role: 'card', gap: 'related' }, children: ['title', 'row', 'note', 'code', 'bar', 'spark'] },
+                    root: { type: 'box', props: { direction: 'column', role: 'card', gap: 'related' }, children: ['title', 'row', 'note', 'stats', 'code', 'bar', 'plot', 'spark'] },
                     title: { type: 'text', props: { spans: [{ text: 'Hello' }], role: 'title' } },
-                    row: { type: 'box', props: { direction: 'row', role: 'actions', gap: 'tight' }, children: ['pill', 'button'] },
+                    row: { type: 'box', props: { direction: 'row', role: 'actions', gap: 'tight', equal: true }, children: ['pill', 'button'] },
                     pill: { type: 'pill', props: { text: 'Live', tone: 'success', icon: 'check' } },
                     button: { type: 'button', props: { label: 'Continue', variant: 'primary', icon: 'arrow-right', action: { type: 'message', text: 'Continue' } } },
                     note: { type: 'text', props: { spans: [{ text: 'Compiled ' }, { text: 'Gen UI', code: true }], role: 'body' } },
+                    stats: {
+                        type: 'grid',
+                        props: {
+                            columns: [{ width: 'fill', align: 'start' }, { width: 'auto', align: 'end' }],
+                            density: 'pairs',
+                            divide: true,
+                            header: true,
+                        },
+                        children: ['statLabel', 'statValue', 'runsLabel', 'runsValue'],
+                    },
+                    statLabel: { type: 'text', props: { spans: [{ text: 'Status' }], role: 'label' } },
+                    statValue: { type: 'text', props: { spans: [{ text: 'Ready' }], role: 'value', tone: 'success' } },
+                    runsLabel: { type: 'text', props: { spans: [{ text: 'Runs' }], role: 'label' } },
+                    runsValue: { type: 'text', props: { spans: [{ text: '3' }], role: 'number' } },
                     code: { type: 'code', props: { title: 'demo.ts', language: 'ts', text: 'const ok = true;' } },
                     bar: { type: 'bar', props: { value: 0.72, tone: 'accent' } },
+                    plot: {
+                        type: 'plot',
+                        props: {
+                            kind: 'bar',
+                            x: ['Mon', 'Tue', 'Wed'],
+                            y: { min: 0, max: 10, ticks: [{ value: 0, label: '0' }, { value: 5, label: '5' }, { value: 10, label: '10' }] },
+                            series: [{ name: 'Runs', values: [3, 7, 5], color: 1 }],
+                            stacked: false,
+                            summary: 'Runs by day',
+                            legend: [{ label: 'Runs', color: 1 }],
+                        },
+                    },
                     spark: { type: 'spark', props: { values: [1, 3, 2, 5, 4], tone: 'success' } },
                 },
             },
@@ -263,6 +290,8 @@ const presentationsState: AgentApiSessionState = {
         status: 'completed',
         startedAt: now - 12_000,
         endedAt: now - 6_000,
+        usage: { input_tokens: 900, output_tokens: 120, cache_read_input_tokens: 400 },
+        costUsd: 0.004,
         messages: [
             {
                 id: 'fixture-presentations-user',
@@ -298,6 +327,31 @@ const presentationsState: AgentApiSessionState = {
                 runId: 'turn:presentations',
             },
         ],
+    }],
+};
+
+const pendingState: AgentApiSessionState = {
+    ...state,
+    sessionId: 'happy-harness-pending',
+    bootstrap: {
+        ...state.bootstrap!,
+        agent: { ...state.bootstrap!.agent, id: 'happy-harness-pending', status: 'working' },
+    },
+    runs: [],
+    pending: [{
+        id: 'fixture-pending-user',
+        role: 'user',
+        createdAt: now - 500,
+        metadata: {},
+        content: [
+            { type: 'text', text: 'Sending a file now.' },
+            { type: 'file', attachment: 'notes.pdf', name: 'notes.pdf', mimeType: 'application/pdf', size: 3, data: 'JWx2' },
+        ],
+        status: 'pending',
+        delivery: 'queue',
+        mode: null,
+        runId: null,
+        profile: null,
     }],
 };
 
@@ -447,11 +501,12 @@ const session: Session = {
 export default React.memo(function HappyHarnessTranscriptFixture() {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { presentations, failure, question, permission, detail } = useLocalSearchParams<{
+    const { presentations, failure, question, permission, pending, detail } = useLocalSearchParams<{
         presentations?: string;
         failure?: string;
         question?: string;
         permission?: string;
+        pending?: string;
         detail?: string;
     }>();
     const fixtureState = presentations === '1'
@@ -462,7 +517,9 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                 ? questionState
                 : permission === '1'
                     ? permissionState
-                    : state;
+                    : pending === '1'
+                        ? pendingState
+                        : state;
     const fixtureSession = presentations === '1'
         ? {
             ...session,
@@ -499,9 +556,52 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                         thinkingAt: now - 3_000,
                         metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
                     }
-                    : session;
+                    : pending === '1'
+                        ? {
+                            ...session,
+                            id: 'happy-harness-pending',
+                            seq: 2,
+                            thinking: false,
+                            thinkingAt: 0,
+                            metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
+                        }
+                        : session;
     if (detail) {
-        const item = presentationTypes.find((candidate) => candidate.presentation.type === detail);
+        const mediaTreeItem = detail === 'media_tree'
+            ? {
+                ...presentationTypes.find((candidate) => candidate.presentation.type === 'media')!,
+                id: 'call-media-tree',
+                presentation: {
+                    type: 'media',
+                    items: (presentationTypes.find((candidate) => candidate.presentation.type === 'media')!.presentation as { items: unknown[] }).items,
+                    layout: {
+                        type: 'tree',
+                        root: [
+                            {
+                                type: 'element',
+                                tag: 'figure',
+                                style: { display: 'flex', flexDirection: 'column', gap: '8px' },
+                                children: [
+                                    {
+                                        type: 'element',
+                                        tag: 'div',
+                                        style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' },
+                                        children: [
+                                            { type: 'item', index: 0 },
+                                            { type: 'item', index: 1 },
+                                        ],
+                                    },
+                                    { type: 'text', text: ' ' },
+                                    { type: 'item', index: 2 },
+                                    { type: 'element', tag: 'figcaption', style: { tone: 'muted', fontSize: 'sm' }, children: [{ type: 'text', text: 'Media tree layout' }] },
+                                ],
+                            },
+                        ],
+                    },
+                },
+            }
+            : null;
+        const item = mediaTreeItem ?? presentationTypes.find((candidate) => candidate.presentation.type === detail);
         if (item) {
             const detailMessage: HappyHarnessToolCallMessage = {
                 kind: 'tool-call',
@@ -539,15 +639,15 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
             {presentations === '1' && (
-                <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingVertical: 8 }}>
-                    {(['gen_ui', 'file_diff', 'media'] as const).map((type) => (
+                <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingVertical: 8 }}>
+                    {(['gen_ui', 'file_diff', 'media', 'media_tree'] as const).map((type) => (
                         <Pressable
                             key={type}
                             testID={`happy-harness-dev-detail-${type}`}
                             onPress={() => router.push(`/dev/happy-harness-transcript?presentations=1&detail=${type}`)}
-                            style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: theme.colors.surfaceHigh }}
+                            style={{ paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8, backgroundColor: theme.colors.surfaceHigh }}
                         >
-                            <Text style={{ color: theme.colors.text, fontSize: 13 }}>{`Detail: ${type}`}</Text>
+                            <Text style={{ color: theme.colors.text, fontSize: 12 }}>{type === 'media_tree' ? 'tree' : type === 'file_diff' ? 'diff' : type}</Text>
                         </Pressable>
                     ))}
                 </View>

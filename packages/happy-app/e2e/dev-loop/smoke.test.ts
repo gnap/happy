@@ -1559,6 +1559,7 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await expect(page.getByTestId('happy-harness-presentation-search')).toContainText('typebox value check');
     await expect(page.getByTestId('happy-harness-presentation-user_input')).toContainText('Steve');
     await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toContainText('Hello');
+    await expect(page.getByTestId('agent-turn-traces-tokens')).toHaveText('1.4k tokens');
     await expect(page.getByTestId('happy-harness-media-image')).toBeVisible();
     await expect(page.getByTestId('happy-harness-media-audio')).toBeVisible();
     await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible();
@@ -1578,6 +1579,7 @@ test('Happy Harness rich presentation details render diff, audio and Gen UI', as
     await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('Hello');
     await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('Continue');
     await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('const ok = true;');
+    await expect(page.getByTestId('happy-harness-gen-ui-plot-bar')).toContainText('Runs by day');
     await screenshot(page, 'happy-harness-presentation-gen-ui-detail');
     await page.goto('/dev/happy-harness-transcript?detail=file_diff');
     await expect(page.getByTestId('happy-harness-presentation-detail-file_diff')).toBeVisible({ timeout: 60_000 });
@@ -1588,6 +1590,22 @@ test('Happy Harness rich presentation details render diff, audio and Gen UI', as
     await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible({ timeout: 60_000 });
     await page.getByTestId('happy-harness-media-play-audio').click();
     await expect(page.locator('audio')).toBeVisible();
+    await page.goto('/dev/happy-harness-transcript?detail=media_tree');
+    await expect(page.getByTestId('happy-harness-media-tree')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-media-tree')).toContainText('Media tree layout');
+    await expect(page.getByTestId('happy-harness-media-image')).toBeVisible();
+    await screenshot(page, 'happy-harness-presentation-media-tree-detail');
+});
+
+test('Happy Harness pending attachment shows its sending state', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?pending=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const pending = page.getByTestId('happy-harness-pending-message');
+    await expect(pending).toContainText('Sending a file now.');
+    await expect(pending).toContainText('notes.pdf');
+    await expect(page.getByTestId('user-attachment-sending')).toBeVisible();
+    await screenshot(page, 'happy-harness-pending-attachment');
 });
 
 test('Happy Harness transcript renders a failure card with its action', async ({ context, page }) => {

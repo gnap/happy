@@ -64,6 +64,8 @@ export const MessageView = React.memo(function MessageView(props: {
   getMessageById?: (id: string) => Message | null;
   /** The harness has accepted this prompt but its turn has not started yet. */
   queued?: boolean;
+  /** Optimistic Agent API pending send status (the legacy outbox is not populated for it). */
+  outboxStatus?: 'sending' | 'delivered' | 'failed';
   /** Retry / Switch / New chat actions for a legacy session service failure card. */
   failureAction?: FailureActionHandlers;
   /** Stable failure message identifier for local and shared resolution records. */
@@ -132,6 +134,7 @@ export const MessageView = React.memo(function MessageView(props: {
           showTime={showTime}
           onLongPressCopy={onLongPressCopy}
           queued={props.queued}
+          outboxStatus={props.outboxStatus}
           failureAction={props.failureAction}
           failureResolutionId={props.failureResolutionId}
           failureSwitchTarget={props.failureSwitchTarget}
@@ -158,13 +161,14 @@ function RenderBlock(props: {
   showTime: boolean;
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
+  outboxStatus?: 'sending' | 'delivered' | 'failed';
   failureAction?: FailureActionHandlers;
   failureResolutionId?: string;
   failureSwitchTarget?: FailureSwitchTarget | null;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
-      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} queued={props.queued} />;
+      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} queued={props.queued} outboxStatus={props.outboxStatus} />;
 
     case 'agent-text':
       // Desktop's settled turn owns the copy action on its Completed line; drawing the inline
@@ -215,6 +219,7 @@ function UserTextBlock(props: {
   sessionId: string;
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
+  outboxStatus?: 'sending' | 'delivered' | 'failed';
 }) {
   const { theme } = useUnistyles();
   const outbox = useOutboxEntry(props.message.localId);
@@ -231,10 +236,10 @@ function UserTextBlock(props: {
       props.onLongPressCopy(copyText, { x, y, width, height });
     });
   }, [copyText, props.onLongPressCopy]);
-  const isSending = outbox?.status === 'sending';
+  const isSending = props.outboxStatus === 'sending' || outbox?.status === 'sending';
   const isAcked = outbox?.status === 'acked';
-  const isDelivered = outbox?.status === 'delivered';
-  const isFailed = outbox?.status === 'failed';
+  const isDelivered = props.outboxStatus === 'delivered' || outbox?.status === 'delivered';
+  const isFailed = props.outboxStatus === 'failed' || outbox?.status === 'failed';
 
   // Show green check briefly then remove on delivery
   React.useEffect(() => {
@@ -327,7 +332,9 @@ function UserTextBlock(props: {
                         {formatAttachmentSize(file.size)}
                       </Text>
                     </View>
-                    <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
+                    {isSending
+                      ? <ActivityIndicator testID="user-attachment-sending" size="small" color={theme.colors.textSecondary} />
+                      : <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />}
                   </Pressable>
                 )
               ))}

@@ -42,12 +42,21 @@ describe('projectLegacySessionToAgentWire', () => {
             },
             {
                 id: 'e6', at: 106,
-                body: { role: 'session', content: envelope('e6', 106, 'agent', { t: 'turn-end', status: 'completed' }, 't1') },
+                body: { role: 'session', content: envelope('e6', 106, 'agent', {
+                    t: 'turn-end', status: 'completed', usage: { input_tokens: 12, output_tokens: 3, context_size: 15 }, costUsd: 0.001,
+                    contextUsage: { currentTokens: 15, maxTokens: 128000, pct: 0 }, durationMs: 5,
+                }, 't1') },
             },
         ]);
 
         expect(runs).toHaveLength(1);
-        expect(runs[0]).toMatchObject({ id: 'turn:t1', status: 'completed', startedAt: 101, endedAt: 106 });
+        expect(runs[0]).toMatchObject({
+            id: 'turn:t1', status: 'completed', startedAt: 101, endedAt: 106,
+            usage: { input_tokens: 12, output_tokens: 3, context_size: 15 },
+            costUsd: 0.001,
+            durationMs: 5,
+            contextUsage: { currentTokens: 15, maxTokens: 128000 },
+        });
         const messages = runs[0]!.messages!;
         expect(messages[0]).toMatchObject({ id: 'u1', role: 'user', runId: 'turn:t1' });
         const assistant = messages[1]!;
@@ -97,7 +106,7 @@ describe('projectLegacySessionToAgentWire', () => {
         const content = runs[0]!.messages?.[0]?.content ?? [];
         expect(content[0]).toEqual({ type: 'text', text: 'see files' });
         expect(content[1]).toMatchObject({ type: 'image', mimeType: 'image/png', data: 'YWJj' });
-        expect(content[2]).toMatchObject({ type: 'file', name: 'notes.pdf', mimeType: 'application/pdf' });
+        expect(content[2]).toMatchObject({ type: 'file', name: 'notes.pdf', mimeType: 'application/pdf', data: 'ZGVm' });
     });
 
     it('projects a child subagent stream with the same run id shape as live events', () => {

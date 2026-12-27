@@ -64,6 +64,7 @@ export type HappyHarnessTraceRow = {
     runId: string;
     hidden: boolean;
     toolCount: number;
+    totalTokens?: number;
 };
 
 export type HappyHarnessRow =
@@ -220,11 +221,12 @@ function userMessageLeaves(message: AgentWireMessage): Message[] {
             if (block.mimeType && block.mimeType.toLowerCase().startsWith('image/') && block.attachment) {
                 extraFiles.push(fileToolMessage(message, block, String(index)));
             } else {
+                const blockData = (block as unknown as { data?: unknown }).data;
                 files.push({
                     name: block.name,
                     size: block.size ?? 0,
                     mimeType: block.mimeType ?? 'application/octet-stream',
-                    data: '',
+                    data: typeof blockData === 'string' ? blockData : '',
                     ...(block.width ? { width: block.width } : {}),
                     ...(block.height ? { height: block.height } : {}),
                 });
@@ -457,6 +459,41 @@ function copyTextForRun(run: AgentWireRun): string | undefined {
 }
 
 /**
+ * Total tokens reported by one run. The wire run keeps the legacy turn-end usage object
+ * (`input_tokens`, `output_tokens`, cache fields); newer daemons may also send the official
+ * provider/model breakdown, so both shapes are summed here.
+ */
+function happyHarnessRunTotalTokens(run: AgentWireRun): number {
+    const usage = asRecord(run.usage);
+    if (!usage) return 0;
+    let total = 0;
+    const add = (value: unknown): void => {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
+    };
+    add(usage.input_tokens);
+    add(usage.output_tokens);
+    add(usage.cache_read_input_tokens);
+    add(usage.cache_creation_input_tokens);
+    add(usage.input);
+    add(usage.output);
+    add(usage.cacheRead);
+    add(usage.cacheWrite);
+    for (const models of Object.values(usage)) {
+        const providerModels = asRecord(models);
+        if (!providerModels) continue;
+        for (const counts of Object.values(providerModels)) {
+            const countRecord = asRecord(counts);
+            if (!countRecord) continue;
+            add(countRecord.input);
+            add(countRecord.output);
+            add(countRecord.cacheRead);
+            add(countRecord.cacheWrite);
+        }
+    }
+    return total;
+}
+
+/**
  * Build the chronological display rows for one Happy Harness Agent API snapshot.
  *
  * Consecutive tool calls inside one run collapse into a section; a settled run closes with
@@ -552,12 +589,14 @@ export function buildHappyHarnessRows(
             : runRows;
 
         if (hasTraces) {
+            const totalTokens = happyHarnessRunTotalTokens(run);
             const traceRow: HappyHarnessTraceRow = {
                 kind: 'trace-toggle',
                 id: `trace-toggle:${run.id}`,
                 runId: run.id,
                 hidden: traceHidden,
                 toolCount,
+                ...(totalTokens > 0 ? { totalTokens } : {}),
             };
             let insertIndex = visibleRunRows.findIndex((row) =>
                 (row.kind === 'message' && row.message.kind === 'agent-text' && !row.message.isThinking && row.message.text.trim().length > 0)

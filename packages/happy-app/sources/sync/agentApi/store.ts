@@ -34,6 +34,8 @@ export type AgentApiSessionState = {
     error: string | null;
     lastCursor: string | null;
     lastSyncedAt: number | null;
+    /** Last applied per-message Agent API event sequence, used to reject stale partials/deltas. */
+    messageEventSeq: Record<string, number>;
 };
 
 export function createAgentApiInitialState(sessionId: string): AgentApiSessionState {
@@ -48,6 +50,7 @@ export function createAgentApiInitialState(sessionId: string): AgentApiSessionSt
         error: null,
         lastCursor: null,
         lastSyncedAt: null,
+        messageEventSeq: {},
     };
 }
 
@@ -155,6 +158,14 @@ function applyDelta(
     event: Extract<AgentWireKnownEvent, { type: 'message.delta' }>,
 ): AgentApiSessionState {
     const payload = event.payload;
+    const seq = typeof payload.seq === 'number' ? payload.seq : undefined;
+    const previousSeq = state.messageEventSeq[payload.messageId];
+    if (seq !== undefined && previousSeq !== undefined && seq <= previousSeq) {
+        return state;
+    }
+    const nextSeq = seq !== undefined
+        ? { ...state.messageEventSeq, [payload.messageId]: seq }
+        : state.messageEventSeq;
     let runs = state.runs;
     const existing = runs.flatMap((run) => run.messages ?? []).find((message) => message.id === payload.messageId);
     if (!existing) {
@@ -168,10 +179,20 @@ function applyDelta(
             content,
             ...(payload.runId ? { runId: payload.runId } : {}),
         } as AgentWireMessage;
-        return { ...state, runs: upsertMessage(runs, message, payload.runId, createdAt) };
+        return { ...state, runs: upsertMessage(runs, message, payload.runId, createdAt), messageEventSeq: nextSeq };
     }
     const nextContent = [...existing.content];
     const current = nextContent[payload.blockIndex];
+    if (
+        current
+        && (current.type === 'text' || current.type === 'reasoning')
+        && payload.append.length > 0
+        && payload.offset <= current.text.length
+        && current.text.slice(payload.offset, payload.offset + payload.append.length) === payload.append
+    ) {
+        // A partial/updated snapshot already contains this chunk (or this delta is a redelivery).
+        return { ...state, messageEventSeq: nextSeq };
+    }
     const nextBlock = current && (current.type === 'text' || current.type === 'reasoning')
         ? (() => {
             const offset = payload.offset;
@@ -186,6 +207,7 @@ function applyDelta(
     return {
         ...state,
         runs: upsertMessage(runs, { ...existing, content: nextContent }, payload.runId ?? existing.runId),
+        messageEventSeq: nextSeq,
     };
 }
 
@@ -249,6 +271,17 @@ function applyKnownEvent(
         case 'message.partial': {
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             const { message, runId } = event.payload;
+            const seq = typeof event.payload.seq === 'number' ? event.payload.seq : undefined;
+            if (
+                event.type === 'message.partial'
+                && (message.role !== 'agent'
+                    || (seq !== undefined && state.messageEventSeq[message.id] !== undefined && seq <= state.messageEventSeq[message.id]!))
+            ) {
+                return { ...state, lastCursor: cursor };
+            }
+            const nextSeq = seq !== undefined
+                ? { ...state.messageEventSeq, [message.id]: Math.max(seq, state.messageEventSeq[message.id] ?? -Infinity) }
+                : state.messageEventSeq;
             if (message.role === 'user' && message.status === 'pending' && !runId) {
                 const withoutRunRow = deleteMessage(state.runs, message.id);
                 return {
@@ -256,6 +289,7 @@ function applyKnownEvent(
                     runs: withoutRunRow,
                     pending: upsertPending(state.pending, message),
                     lastCursor: cursor,
+                    messageEventSeq: nextSeq,
                 };
             }
             const nextMessage = (message.runId ?? runId) ? { ...message, ...(message.runId ? {} : { runId: runId ?? null }) } : message;
@@ -264,13 +298,16 @@ function applyKnownEvent(
                 runs: upsertMessage(state.runs, nextMessage, runId),
                 pending: removePending(state.pending, new Set([message.id])),
                 lastCursor: cursor,
+                messageEventSeq: nextSeq,
             };
         }
         case 'message.deleted':
             return { ...state, runs: deleteMessage(state.runs, event.payload.messageId), lastCursor: cursor };
-        case 'message.delta':
+        case 'message.delta': {
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
-            return { ...applyDelta(state, event), lastCursor: cursor };
+            const next = applyDelta(state, event);
+            return next === state ? { ...state, lastCursor: cursor } : { ...next, lastCursor: cursor };
+        }
         case 'run.started': {
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             const run = event.payload.run;
@@ -598,6 +635,7 @@ export class AgentApiSessionStore {
                         name: record.name,
                         mimeType: record.mimeType,
                         ...(typeof record.size === 'number' ? { size: record.size } : {}),
+                        ...(typeof record.data === 'string' ? { data: record.data } : {}),
                     } as AgentWireBlock);
                 }
             }

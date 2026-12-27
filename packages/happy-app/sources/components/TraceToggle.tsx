@@ -64,10 +64,11 @@ export const TraceControlContent = React.memo(function TraceControlContent(props
 export const TraceToggle = React.memo(function TraceToggle(props: {
     hidden: boolean;
     toolCount: number;
+    totalTokens?: number;
     onToggle: () => void;
     style?: StyleProp<ViewStyle>;
 }) {
-    const { accessibilityLabel } = traceControlText(props.hidden, props.toolCount);
+    const { accessibilityLabel } = traceControlText(props.hidden, props.toolCount, props.totalTokens);
     const holdPlace = useDisclosureAnchor();
     const nodeRef = React.useRef<View>(null);
     const handleToggle = React.useCallback(() => {
@@ -92,7 +93,7 @@ export const TraceToggle = React.memo(function TraceToggle(props: {
             accessibilityState={{ expanded: !props.hidden }}
             style={({ pressed }) => [styles.toggle, props.style, { opacity: pressed ? 0.5 : 1 }]}
         >
-            <TraceControlContent hidden={props.hidden} toolCount={props.toolCount} />
+            <TraceControlContent hidden={props.hidden} toolCount={props.toolCount} totalTokens={props.totalTokens} />
         </Pressable>
     );
 });

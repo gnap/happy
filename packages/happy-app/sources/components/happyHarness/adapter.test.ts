@@ -23,6 +23,7 @@ function state(runs: AgentWireRun[]): AgentApiSessionState {
         error: null,
         lastCursor: null,
         lastSyncedAt: 1,
+        messageEventSeq: {},
     };
 }
 
@@ -33,6 +34,7 @@ describe('Happy Harness transcript adapter', () => {
             status: 'completed',
             startedAt: 100,
             endedAt: 500,
+            usage: { input_tokens: 900, output_tokens: 120, cache_read_input_tokens: 400 },
             messages: [
                 message({
                     id: 'u1',
@@ -79,7 +81,7 @@ describe('Happy Harness transcript adapter', () => {
             });
         }
         const trace = rows[2]!;
-        expect(trace).toMatchObject({ kind: 'trace-toggle', runId: 'turn:t1', hidden: true, toolCount: 2 });
+        expect(trace).toMatchObject({ kind: 'trace-toggle', runId: 'turn:t1', hidden: true, toolCount: 2, totalTokens: 1420 });
         const reasoning = rows[1]!;
         if (reasoning.kind === 'message') {
             expect(reasoning.message).toMatchObject({ kind: 'agent-text', isThinking: true, text: 'thinking' });
@@ -340,6 +342,47 @@ describe('Happy Harness transcript adapter', () => {
         const testState = state([standalone, live]);
         expect(liveHappyHarnessRun(testState)?.id).toBe('turn:t2');
         expect(buildHappyHarnessRows(testState).some((row) => row.kind === 'turn-summary')).toBe(false);
+    });
+
+    it('keeps inline bytes on pending file attachments and sums nested run usage', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            usage: { happy: { 'deepseek-flash': { input: 600, output: 200, cacheRead: 100, cacheWrite: 50 } } },
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'text', text: 'done' },
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: {}, result: 'ok' },
+                    ],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const fixture = state([run]);
+        fixture.pending = [message({
+            id: 'pending-file',
+            role: 'user',
+            content: [
+                { type: 'text', text: 'uploading' },
+                { type: 'file', attachment: 'notes.pdf', name: 'notes.pdf', mimeType: 'application/pdf', size: 3, data: 'JWx2' } as any,
+            ],
+            status: 'pending',
+            delivery: 'queue',
+            mode: null,
+            runId: null,
+        })];
+        const rows = buildHappyHarnessRows(fixture);
+        expect(rows.find((row) => row.kind === 'trace-toggle')).toMatchObject({ totalTokens: 950 });
+        const pendingRow = rows.find((row) => row.runId === 'pending');
+        expect(pendingRow?.kind).toBe('message');
+        if (pendingRow?.kind === 'message' && pendingRow.message.kind === 'user-text') {
+            expect(pendingRow.message.files?.[0]).toMatchObject({ name: 'notes.pdf', data: 'JWx2' });
+        }
     });
 
     it('renders pending steering messages after settled runs until a run accepts them', () => {

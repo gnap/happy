@@ -135,6 +135,142 @@ describe('reduceAgentApiEvent', () => {
         expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'hi' });
     });
 
+    it('mends a delta gap with a full partial snapshot and ignores stale partials', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: 'turn:t1',
+                seq: 1,
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '2',
+            payload: {
+                runId: 'turn:t1',
+                seq: 2,
+                messageId: 'assistant-1',
+                blockIndex: 0,
+                offset: 0,
+                append: 'Hel',
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.partial',
+            cursor: '3',
+            payload: {
+                runId: 'turn:t1',
+                seq: 3,
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Hello' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello' });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.partial',
+            cursor: '4',
+            payload: {
+                runId: 'turn:t1',
+                seq: 2,
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'He' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello' });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '5',
+            payload: {
+                runId: 'turn:t1',
+                seq: 4,
+                messageId: 'assistant-1',
+                blockIndex: 0,
+                offset: 5,
+                append: ' world',
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello world' });
+    });
+
+    it('does not append a delta twice when its chunk is already in the snapshot or was redelivered', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: 'turn:t1',
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Hello' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '2',
+            payload: {
+                runId: 'turn:t1',
+                seq: 2,
+                messageId: 'assistant-1',
+                blockIndex: 0,
+                offset: 0,
+                append: 'Hello',
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello' });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '3',
+            payload: {
+                runId: 'turn:t1',
+                seq: 3,
+                messageId: 'assistant-1',
+                blockIndex: 0,
+                offset: 5,
+                append: ' world',
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '4',
+            payload: {
+                runId: 'turn:t1',
+                seq: 3,
+                messageId: 'assistant-1',
+                blockIndex: 0,
+                offset: 5,
+                append: ' world',
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello world' });
+    });
+
     it('moves an accepted optimistic user message into the started run without leaving an empty run', () => {
         let state = createAgentApiInitialState('agent-1');
         state = reduceAgentApiEvent(state, {

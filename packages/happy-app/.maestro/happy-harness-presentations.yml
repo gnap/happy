@@ -31,6 +31,8 @@ appId: ${APP_ID}
       id: "happy-harness-transcript"
     timeout: 30000
 - waitForAnimationToEnd
+- assertVisible:
+    id: "agent-turn-traces-tokens"
 - tapOn:
     id: "agent-turn-traces"
 - extendedWaitUntil:
@@ -77,6 +79,20 @@ appId: ${APP_ID}
 - assertVisible:
     id: "happy-harness-gen-ui-button-button"
 - takeScreenshot: "happy-harness-presentation-gen-ui-detail"
+- tapOn: "Back|返回"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
+- tapOn:
+    id: "happy-harness-dev-detail-media_tree"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-media-tree"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible: "Media tree layout"
+- takeScreenshot: "happy-harness-presentation-media-tree-detail"
 - tapOn: "Back|返回"
 - extendedWaitUntil:
     visible:

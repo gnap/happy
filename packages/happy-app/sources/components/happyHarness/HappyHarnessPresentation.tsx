@@ -280,7 +280,7 @@ function MediaPlayer(props: { kind: 'video' | 'audio'; uri: string; height?: num
   );
 }
 
-function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: string }) {
+function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: string; style?: any }) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const item = props.item;
@@ -303,6 +303,7 @@ function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: 
         styles.mediaItem,
         { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface },
         props.columns === 2 ? styles.mediaColumn : styles.mediaFull,
+        props.style,
       ]}
     >
       {kind === 'image' && (
@@ -374,6 +375,204 @@ function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: 
       <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]} numberOfLines={1}>
         {[mimeType, size !== undefined ? formatAttachmentSize(size) : undefined, duration].filter(Boolean).join(' · ')}
       </Text>
+    </View>
+  );
+}
+
+function cssLength(value: unknown, unit = 1): number | string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.endsWith('%')) {
+    const parsed = Number.parseFloat(trimmed);
+    return Number.isFinite(parsed) ? `${parsed}%` : undefined;
+  }
+  const px = /^(-?\d+(?:\.\d+)?)px$/.exec(trimmed);
+  if (px) return Number(px[1]);
+  const em = /^(-?\d+(?:\.\d+)?)r?em$/.exec(trimmed);
+  if (em) return Number(em[1]) * 14 * unit;
+  const raw = Number(trimmed);
+  if (Number.isFinite(raw)) return raw;
+  return undefined;
+}
+
+function gridColumnCount(template: unknown): number | undefined {
+  if (typeof template !== 'string' || template.trim().length === 0) return undefined;
+  const repeat = /^repeat\(\s*(\d+)\s*,/.exec(template.trim());
+  if (repeat) return Math.max(1, Math.min(6, Number(repeat[1])));
+  let depth = 0;
+  let tokens = 0;
+  let inToken = false;
+  for (const char of template.trim()) {
+    if (char === '(') depth += 1;
+    if (char === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && /\s/.test(char)) {
+      inToken = false;
+      continue;
+    }
+    if (!inToken) {
+      tokens += 1;
+      inToken = true;
+    }
+  }
+  return Math.max(1, Math.min(6, tokens));
+}
+
+function mapMediaTreeStyle(style: RecordValue | null): { style: any; gridColumns?: number } {
+  if (!style) return { style: {} };
+  const out: any = {};
+  const numberKeys = [
+    'gap', 'rowGap', 'columnGap', 'padding', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+    'margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+  ] as const;
+  for (const key of numberKeys) {
+    const value = cssLength(style[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  for (const key of ['width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'flexBasis'] as const) {
+    const value = cssLength(style[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  const radius = cssLength(style.borderRadius);
+  if (radius !== undefined) out.borderRadius = radius;
+  if (style.flexDirection === 'row' || style.flexDirection === 'column') out.flexDirection = style.flexDirection;
+  if (style.flexDirection === 'row-reverse' || style.flexDirection === 'column-reverse') out.flexDirection = style.flexDirection;
+  if (style.flexWrap === 'wrap' || style.flexWrap === 'nowrap' || style.flexWrap === 'wrap-reverse') out.flexWrap = style.flexWrap;
+  for (const key of ['alignItems', 'justifyContent', 'alignSelf', 'flexGrow', 'flexShrink', 'flex'] as const) {
+    if (style[key] !== undefined) out[key] = style[key];
+  }
+  if (style.flexGrow !== undefined) out.flexGrow = Number(style.flexGrow);
+  if (style.flexShrink !== undefined) out.flexShrink = Number(style.flexShrink);
+  if (style.overflow === 'hidden' || style.overflow === 'visible') out.overflow = style.overflow;
+  if (style.aspectRatio !== undefined) {
+    const ratio = typeof style.aspectRatio === 'number'
+      ? style.aspectRatio
+      : typeof style.aspectRatio === 'string' && style.aspectRatio.includes('/')
+        ? (() => {
+          const [left, right] = style.aspectRatio.split('/').map((part) => Number.parseFloat(part.trim()));
+          return Number.isFinite(left) && Number.isFinite(right) && right > 0 ? left / right : undefined;
+        })()
+        : Number(style.aspectRatio);
+    if (ratio !== undefined && Number.isFinite(ratio) && ratio > 0) out.aspectRatio = ratio;
+  }
+  if (typeof style.textAlign === 'string') out.textAlign = style.textAlign as any;
+  if (style.fontWeight !== undefined) out.fontWeight = String(style.fontWeight);
+  if (style.fontStyle === 'italic' || style.fontStyle === 'normal') out.fontStyle = style.fontStyle;
+  if (typeof style.fontSize === 'string') {
+    const size = { xs: 11, sm: 12, md: 14, lg: 16, xl: 18, '2xl': 22 }[style.fontSize];
+    if (size !== undefined) out.fontSize = size;
+    else out.fontSize = cssLength(style.fontSize);
+  }
+  if (typeof style.lineHeight === 'string') out.lineHeight = cssLength(style.lineHeight);
+  const gridColumns = gridColumnCount(style.gridTemplateColumns);
+  return { style: out, ...(gridColumns ? { gridColumns } : {}) };
+}
+
+function mediaTreeTone(tone: unknown, theme: { colors: Record<string, any> }): string | undefined {
+  if (tone === 'accent') return theme.colors.textLink;
+  if (tone === 'success') return '#34C759';
+  if (tone === 'warning') return '#FF9500';
+  if (tone === 'danger') return theme.colors.textDestructive;
+  if (tone === 'muted' || tone === 'neutral') return theme.colors.textSecondary;
+  return undefined;
+}
+
+function MediaTreeNodes(props: {
+  nodes: unknown[];
+  items: RecordValue[];
+  sessionId?: string;
+  depth: number;
+  theme: { colors: Record<string, any> };
+}): React.ReactNode {
+  if (props.depth > 12) return null;
+  return props.nodes.map((raw, index) => {
+    const node = asRecord(raw);
+    if (!node) return null;
+    if (node.type === 'text') {
+      return typeof node.text === 'string' ? <Text key={`text-${index}`}>{node.text}</Text> : null;
+    }
+    if (node.type === 'break') {
+      return <View key={`br-${index}`} style={{ width: '100%', height: 0 }} />;
+    }
+    if (node.type === 'item') {
+      const itemIndex = asNumber(node.index);
+      const item = itemIndex !== undefined ? props.items[itemIndex] : undefined;
+      if (!item) return null;
+      const mapped = mapMediaTreeStyle(asRecord(node.style));
+      return (
+        <MediaItemCard
+          key={`item-${index}-${itemIndex}`}
+          item={item}
+          columns={mapped.style.width ? 2 : 1}
+          sessionId={props.sessionId}
+          style={mapped.style}
+        />
+      );
+    }
+    if (node.type === 'element') {
+      const tag = asString(node.tag) ?? 'div';
+      const mapped = mapMediaTreeStyle(asRecord(node.style));
+      const tone = mediaTreeTone(asRecord(node.style)?.tone, props.theme);
+      const isTextTag = tag === 'figcaption' || tag === 'p' || tag === 'span' || tag === 'strong' || tag === 'em' || tag === 'code';
+      const children = MediaTreeNodes({
+        nodes: arrayOf(node.children),
+        items: props.items,
+        sessionId: props.sessionId,
+        depth: props.depth + 1,
+        theme: props.theme,
+      });
+      const textStyle = [
+        mapped.style,
+        tone ? { color: tone } : null,
+        tag === 'strong' ? { fontWeight: '600' } : null,
+        tag === 'em' ? { fontStyle: 'italic' as const } : null,
+        tag === 'code' ? { fontFamily: Typography.mono().fontFamily } : null,
+        { fontSize: mapped.style.fontSize ?? 14, color: mapped.style.color ?? tone ?? props.theme.colors.text },
+      ];
+      if (isTextTag) {
+        return (
+          <Text key={`el-${index}`} style={tag === 'p' || tag === 'figcaption' ? [styles.detailLine, textStyle] : textStyle}>
+            {children}
+          </Text>
+        );
+      }
+      if (mapped.gridColumns) {
+        const childrenArray = arrayOf(node.children);
+        const rows: unknown[][] = [];
+        for (let i = 0; i < childrenArray.length; i += mapped.gridColumns) {
+          rows.push(childrenArray.slice(i, i + mapped.gridColumns));
+        }
+        return (
+          <View key={`el-${index}`} style={[{ flexDirection: 'column' }, mapped.style]}>
+            {rows.map((row, rowIndex) => (
+              <View key={rowIndex} style={{ flexDirection: 'row', gap: mapped.style.gap ?? 6, alignItems: 'stretch' }}>
+                {row.map((child, colIndex) => (
+                  <View key={colIndex} style={{ flex: 1, minWidth: 0 }}>
+                    {MediaTreeNodes({ nodes: [child], items: props.items, sessionId: props.sessionId, depth: props.depth + 1, theme: props.theme })}
+                  </View>
+                ))}
+              </View>
+            ))}
+          </View>
+        );
+      }
+      return (
+        <View key={`el-${index}`} style={[{ flexDirection: 'column' }, mapped.style]}>
+          {children}
+        </View>
+      );
+    }
+    return null;
+  });
+}
+
+function MediaTreeLayout(props: { layout: RecordValue; items: RecordValue[]; sessionId?: string; theme: { colors: Record<string, any> } }) {
+  const root = arrayOf(props.layout.root);
+  if (root.length === 0) return null;
+  return (
+    <View testID="happy-harness-media-tree" style={[styles.mediaTree, { borderColor: props.theme.colors.divider }]}>
+      {MediaTreeNodes({ nodes: root, items: props.items, sessionId: props.sessionId, depth: 0, theme: props.theme })}
     </View>
   );
 }
@@ -551,7 +750,10 @@ function DetailBody(props: {
   if (type === 'media') {
     const items = arrayOf(p.items).map(asRecord).filter(Boolean) as RecordValue[];
     const layout = asRecord(p.layout);
-    const columns = asNumber(layout?.columns) === 2 ? 2 : 1;
+    if (layout?.type === 'tree' && Array.isArray(layout.root)) {
+      return <MediaTreeLayout layout={layout} items={items} sessionId={props.sessionId} theme={theme} />;
+    }
+    const columns = asNumber(layout?.columns) === 2 ? 2 : (layout === null && items.length > 1 ? 2 : 1);
     const shown = props.expanded ? items : items.slice(0, 4);
     return (
       <View style={[styles.body, styles.mediaGrid]}>
@@ -917,6 +1119,9 @@ const styles = StyleSheet.create((theme) => ({
     mediaGrid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
+        gap: 8,
+    },
+    mediaTree: {
         gap: 8,
     },
     mediaItem: {
