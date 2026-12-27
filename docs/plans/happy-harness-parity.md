@@ -641,6 +641,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 media 行内预览：`ToolView` compact 行不再只给 `view_image` 显示预览，只要工具结果
+  带结构化 image payload（CLI mapper 对任意带 image block 的工具都会输出
+  `{path, mime_type, data, bytes}`）就在行下渲染图片预览；Activity Verbs fixture 增加
+  `codex_imagegen` 图片结果行，Web/iOS 断言与截图更新（`activity-image-preview`）。
 - 对齐 task / wakeup 详情：`toolFullViewRegistry` 注册 `TaskCreate` / `TaskUpdate` →
   `TaskTrackerView`、`ScheduleWakeup` → `ScheduleWakeupView`；TaskTracker 详情展示
   `#taskId` + 状态图标/颜色，ScheduleWakeup 详情展示倒计时。新增

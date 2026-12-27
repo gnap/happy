@@ -447,6 +447,22 @@ export function formatTime(date: Date): string {
             result: 'ok',
             children: []
         },
+        activityImage: {
+            name: 'codex_imagegen',
+            callId: 'activity-image',
+            state: 'completed' as const,
+            input: { prompt: 'Draw a pixel' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: {
+                path: '/tmp/generated.png',
+                mime_type: 'image/png',
+                bytes: 448,
+                data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAgklEQVR42q3VDQqAIAyG4feU0cm7jkWSiD9z7ksK08mDaE7SW87jEh/SV1ToeX+xyJVuUb5Ei7qhWDTtsEXfFbMY9gYsZoFdCyO2ZWGH/RbLEU4Lz7Q9Fs61XFr4N9i22PrrDIvdozCzCJzPoUUsafQW4UzWWCjptbYQc36x0C+iDN3cudBEn2JJPwAAAABJRU5ErkJggg==' },
+            children: []
+        },
         activityUnknown: {
             name: 'send_agent_message',
             callId: 'activity-unknown',
@@ -668,6 +684,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('activitySpawned', examples.activitySpawned)}
                                 {renderExample('activityCreateTask', examples.activityCreateTask)}
                                 {renderExample('activityListTasks', examples.activityListTasks)}
+                                {renderExample('activityImage', examples.activityImage)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
                             </>
                         ) : null}

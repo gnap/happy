@@ -365,9 +365,6 @@ export const ToolView = ((props: ToolViewProps) => {
                 // A compact row is its label; its detail lives on the tool's
                 // own screen, which pressing the row opens.
                 if (isCompact) {
-                    if (tool.name !== 'view_image') {
-                        return null;
-                    }
                     const image = parseViewImagePayload(tool.input, tool.result);
                     if (!image.data) {
                         return null;

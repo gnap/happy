@@ -2254,6 +2254,11 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(listTasks).not.toContainText('list_tasks');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
+    const preview = page.getByTestId('tool-call-activity-image-image-preview');
+    await expect(preview).toBeVisible();
+    await preview.scrollIntoViewIfNeeded();
+    await expect(page.getByTestId('tool-call-activity-image-image-preview-image')).toBeVisible();
+    await screenshot(page, 'activity-image-preview');
     await screenshot(page, 'activity-verbs');
 });
 
