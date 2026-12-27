@@ -527,6 +527,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-mcp"
                 />
                 <Item
+                    title="Tool Detail: Skill"
+                    subtitle="Skill name and arguments"
+                    icon={<Ionicons name="flash-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=skill')}
+                    testID="dev-tool-detail-skill"
+                />
+                <Item
                     title="Tool Detail: read_file"
                     subtitle="Legacy Happy Harness structured read"
                     icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}

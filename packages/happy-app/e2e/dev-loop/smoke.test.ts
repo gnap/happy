@@ -2349,6 +2349,17 @@ test('tool detail headers prefer provider titles and terminal commands', async (
     await screenshot(page, 'tool-detail-web-unknown-header');
 });
 
+test('Skill details show the skill name and arguments', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=skill');
+    await expect(page.getByTestId('skill-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('skill-name')).toHaveText('pdf');
+    await expect(page.getByTestId('skill-args')).toHaveText('--pages 1-3');
+    await screenshot(page, 'tool-detail-web-skill');
+});
+
 test('Task tracking and ScheduleWakeup details show their state', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

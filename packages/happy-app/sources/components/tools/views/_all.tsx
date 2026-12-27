@@ -140,8 +140,8 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     TaskCreate: TaskTrackerView,
     TaskUpdate: TaskTrackerView,
     ScheduleWakeup: ScheduleWakeupView,
-    Agent: AgentViewFull,
     Skill: SkillView,
+    Agent: AgentViewFull,
     Workflow: TaskView,
     workflow: TaskView,
     // A message to another session and the list of sessions it could go to: both are read in full

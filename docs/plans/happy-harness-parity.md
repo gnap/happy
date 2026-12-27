@@ -641,6 +641,9 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 Skill 详情展示：`SkillView` 在详情页使用标准 `toolFullViewStyles.section` 边距，
+  展示 skill 名与完整 args，新增 `skill-full` / `skill-name` / `skill-args` testID、fixture、
+  Web 断言与 iOS `.maestro/tool-detail.yml` 步骤。
 - 对齐 MCP 详情页：新增 `MCPFullView`，展示 `MCP: Server Tool` 标题、Arguments JSON、
   Output（最多 5 行 + `… N more` 本地化计数）与 error box；`getToolFullViewComponent` 对
   `mcp__*` 统一分派；新增 `tools.fullView.moreLines` 文案（全 locale）、7 行结果 fixture、

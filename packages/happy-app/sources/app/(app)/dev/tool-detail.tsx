@@ -310,6 +310,17 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: 'ok',
     },
+    skill: {
+        name: 'Skill',
+        callId: 'fixture-skill-1',
+        state: 'completed',
+        input: { skill: 'pdf', args: '--pages 1-3' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'Skill loaded',
+    },
     'task-error': {
         name: 'Task',
         callId: 'fixture-task-error-1',
