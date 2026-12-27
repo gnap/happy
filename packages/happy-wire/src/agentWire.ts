@@ -635,6 +635,11 @@ export const agentWireQuestionPromptSchema = z.object({
     options: z.array(agentWireQuestionOptionSchema).nullish(),
 }).passthrough();
 
+export const agentWireQuestionPermissionSchema = z.object({
+    toolName: z.string(),
+    input: z.unknown().optional(),
+}).passthrough();
+
 export const agentWireQuestionSchema = z.object({
     id: z.string(),
     agentId: z.string().nullish(),
@@ -642,6 +647,8 @@ export const agentWireQuestionSchema = z.object({
     status: z.string(),
     questions: z.array(agentWireQuestionPromptSchema),
     answers: z.record(z.string(), z.array(z.string())).nullish(),
+    /** Tool-approval questions carry the tool identity alongside the choice prompts. */
+    permission: agentWireQuestionPermissionSchema.nullish(),
 }).passthrough();
 export type AgentWireQuestion = z.infer<typeof agentWireQuestionSchema>;
 

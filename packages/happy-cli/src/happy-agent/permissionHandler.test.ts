@@ -78,6 +78,40 @@ describe('HappyAgentPermissionHandler questions', () => {
     expect(getState().completedRequests?.['call-q1']).toMatchObject({ status: 'approved' });
   });
 
+  it('maps ordinary tool approvals to permission questions and resolves each choice', async () => {
+    const { session } = createMockSession();
+    const created: any[] = [];
+    const handler = new HappyAgentPermissionHandler(session, {
+      onQuestion: (question) => created.push(question),
+    });
+    const bash = handler.requestPermission('call-bash', 'bash', { command: 'rm -rf /tmp/x' });
+    expect(created[0]).toMatchObject({
+      id: 'call-bash',
+      permission: { toolName: 'bash', input: { command: 'rm -rf /tmp/x' } },
+      questions: [{
+        id: 'permission',
+        header: 'bash',
+        question: 'rm -rf /tmp/x',
+        options: [{ label: 'Allow' }, { label: 'Allow for session' }, { label: 'Deny' }],
+      }],
+    });
+    const answered = await handler.answerQuestion('call-bash', { permission: ['Allow for session'] });
+    expect(answered).toMatchObject({
+      status: 'answered',
+      answers: { permission: ['Allow for session'] },
+    });
+    await expect(bash).resolves.toMatchObject({ decision: 'approved_for_session' });
+
+    const edit = handler.requestPermission('call-edit', 'write_file', { path: 'src/a.ts' });
+    expect(created[1].questions[0].options).toEqual([
+      { label: 'Allow' },
+      { label: 'Allow all edits' },
+      { label: 'Deny' },
+    ]);
+    await handler.answerQuestion('call-edit', { permission: ['Deny'] });
+    await expect(edit).resolves.toMatchObject({ decision: 'denied' });
+  });
+
   it('emits cancelled updates when the handler resets a pending question', async () => {
     const { session } = createMockSession();
     const updated: Array<{ id: string; changes: unknown }> = [];

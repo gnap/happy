@@ -18,9 +18,83 @@ function asRecord(value: unknown): Record<string, unknown> | null {
         : null;
 }
 
+const PERMISSION_ALLOW = 'Allow';
+const PERMISSION_ALLOW_SESSION = 'Allow for session';
+const PERMISSION_ALLOW_EDITS = 'Allow all edits';
+const PERMISSION_ALLOW_EVERYTHING = 'Allow everything';
+const PERMISSION_DENY = 'Deny';
+
+function permissionSummary(toolName: string, input: unknown): string {
+    const record = asRecord(input);
+    if (record) {
+        for (const key of ['description', 'command', 'cmd', 'file_path', 'filePath', 'path', 'pattern', 'query', 'prompt', 'url']) {
+            const value = record[key];
+            if (typeof value === 'string' && value.trim().length > 0) {
+                const oneLine = value.trim().replace(/\s+/g, ' ');
+                return oneLine.length > 240 ? `${oneLine.slice(0, 239)}…` : oneLine;
+            }
+        }
+        try {
+            const serialized = JSON.stringify(record);
+            if (serialized) return serialized.length > 240 ? `${serialized.slice(0, 239)}…` : serialized;
+        } catch {
+            // fall through
+        }
+    }
+    return toolName;
+}
+
+function permissionQuestion(callId: string, toolName: string, input: unknown): AgentWireQuestion {
+    const lower = toolName.toLowerCase();
+    const isPlan = lower === 'exitplanmode' || lower === 'exit_plan_mode';
+    const isEdit = /^(edit|multiedit|write|notebookedit|edit_file|edit_files|write_file|apply_patch|str_replace_editor|write_artifact_file|edit_artifact_file|edit_artifact_files)$/.test(lower);
+    const options = [
+        { label: PERMISSION_ALLOW },
+        ...(isPlan
+            ? [{ label: PERMISSION_ALLOW_EDITS }, { label: PERMISSION_ALLOW_EVERYTHING }]
+            : isEdit
+                ? [{ label: PERMISSION_ALLOW_EDITS }]
+                : [{ label: PERMISSION_ALLOW_SESSION }]),
+        { label: PERMISSION_DENY },
+    ];
+    return {
+        id: callId,
+        status: 'pending',
+        permission: { toolName, ...(input !== undefined ? { input } : {}) },
+        questions: [{
+            id: 'permission',
+            header: toolName,
+            question: permissionSummary(toolName, input),
+            multiSelect: false,
+            options,
+        }],
+        answers: null,
+    };
+}
+
+function permissionResponseForChoice(questionId: string, choice: string): PermissionResponse {
+    const normalized = choice.trim().toLowerCase();
+    if (normalized === PERMISSION_ALLOW.toLowerCase() || normalized === 'yes') {
+        return { id: questionId, approved: true, decision: 'approved' };
+    }
+    if (normalized === PERMISSION_ALLOW_SESSION.toLowerCase() || normalized === 'allow_for_session') {
+        return { id: questionId, approved: true, decision: 'approved_for_session' };
+    }
+    if (normalized === PERMISSION_ALLOW_EDITS.toLowerCase() || normalized === 'acceptededits') {
+        return { id: questionId, approved: true, decision: 'approved', mode: 'acceptEdits' };
+    }
+    if (normalized === PERMISSION_ALLOW_EVERYTHING.toLowerCase() || normalized === 'bypasspermissions') {
+        return { id: questionId, approved: true, decision: 'approved', mode: 'bypassPermissions' };
+    }
+    if (normalized === PERMISSION_DENY.toLowerCase() || normalized === 'no') {
+        return { id: questionId, approved: false, decision: 'denied' };
+    }
+    throw new Error('Unknown permission choice');
+}
+
 function questionFromPermission(callId: string, toolName: string, input: unknown): AgentWireQuestion | null {
     if (toolName !== 'AskUserQuestion' && toolName !== 'request_user_input' && toolName !== 'ask_user_question') {
-        return null;
+        return permissionQuestion(callId, toolName, input);
     }
     const record = asRecord(input);
     if (!record || !Array.isArray(record.questions)) return null;
@@ -124,6 +198,18 @@ export class HappyAgentPermissionHandler extends BasePermissionHandler {
         if (!pending || !question) {
             throw new Error('Question not found or already resolved');
         }
+        if (question.permission) {
+            const prompt = question.questions[0];
+            const values = (prompt
+                ? answers[prompt.id] ?? answers.permission ?? answers[prompt.question] ?? answers[prompt.header ?? '']
+                : undefined) ?? Object.values(answers).flat();
+            const choice = values.find((entry) => typeof entry === 'string' && entry.length > 0);
+            if (!choice) throw new Error('Permission choice is required');
+            const response = permissionResponseForChoice(questionId, choice);
+            const resolved = await this.handlePermissionResponse(response);
+            if (!resolved) throw new Error('Question not found or already resolved');
+            return this.updatedQuestion(question, response);
+        }
         const legacyAnswers: Record<string, string> = {};
         for (const prompt of question.questions) {
             const values = answers[prompt.id] ?? answers[prompt.question] ?? answers[prompt.header ?? ''] ?? [];
@@ -147,6 +233,16 @@ export class HappyAgentPermissionHandler extends BasePermissionHandler {
     private updatedQuestion(question: AgentWireQuestion, response: PermissionResponse): AgentWireQuestion {
         if (!response.approved) {
             return { ...question, status: 'cancelled', answers: null };
+        }
+        if (question.permission) {
+            const choice = response.mode === 'acceptEdits'
+                ? PERMISSION_ALLOW_EDITS
+                : response.mode === 'bypassPermissions'
+                    ? PERMISSION_ALLOW_EVERYTHING
+                    : response.decision === 'approved_for_session'
+                        ? PERMISSION_ALLOW_SESSION
+                        : PERMISSION_ALLOW;
+            return { ...question, status: 'answered', answers: { permission: [choice] } };
         }
         const updatedInput = asRecord(response.updatedInput);
         return {
