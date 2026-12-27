@@ -463,6 +463,23 @@ export function formatTime(date: Date): string {
                 data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAgklEQVR42q3VDQqAIAyG4feU0cm7jkWSiD9z7ksK08mDaE7SW87jEh/SV1ToeX+xyJVuUb5Ei7qhWDTtsEXfFbMY9gYsZoFdCyO2ZWGH/RbLEU4Lz7Q9Fs61XFr4N9i22PrrDIvdozCzCJzPoUUsafQW4UzWWCjptbYQc36x0C+iDN3cudBEn2JJPwAAAABJRU5ErkJggg==' },
             children: []
         },
+        activityCodexPatch: {
+            name: 'CodexPatch',
+            callId: 'activity-codex-patch',
+            state: 'completed' as const,
+            input: {
+                changes: {
+                    '/demo/a.ts': { modify: { old_content: 'old\nkeep', new_content: 'new\nkeep' } },
+                    '/demo/b.ts': { add: { content: '# B\n' } },
+                },
+            },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: { status: 'completed' },
+            children: []
+        },
         activityMcp: {
             name: 'mcp__linear__create_issue',
             callId: 'activity-mcp',
@@ -715,6 +732,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('activityCreateTask', examples.activityCreateTask)}
                                 {renderExample('activityListTasks', examples.activityListTasks)}
                                 {renderExample('activityImage', examples.activityImage)}
+                                {renderExample('activityCodexPatch', examples.activityCodexPatch)}
                                 {renderExample('activityMcp', examples.activityMcp)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
                             </>

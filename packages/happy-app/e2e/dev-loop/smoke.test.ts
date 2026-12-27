@@ -2231,6 +2231,7 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     const spawned = page.getByTestId('tool-call-activity-spawn');
     const createTask = page.getByTestId('tool-call-activity-create-task');
     const listTasks = page.getByTestId('tool-call-activity-list-tasks');
+    const codexPatch = page.getByTestId('tool-call-activity-codex-patch');
     const mcp = page.getByTestId('tool-call-activity-mcp');
     const unknown = page.getByTestId('tool-call-activity-unknown');
     await expect(wait).toContainText('Waiting');
@@ -2254,6 +2255,8 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(listTasks).toContainText('List tasks');
     await expect(listTasks).not.toContainText('list_tasks');
     await expect(mcp).toContainText('linear · create_issue');
+    await expect(page.getByTestId('tool-call-activity-codex-patch-added')).toHaveText('+2');
+    await expect(page.getByTestId('tool-call-activity-codex-patch-deleted')).toHaveText('−1');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
     const preview = page.getByTestId('tool-call-activity-image-image-preview');

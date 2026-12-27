@@ -130,6 +130,16 @@ describe('toolActivity', () => {
 
     it('counts write and patch additions', () => {
         expect(toolActivityStats(tool('Write', { content: 'one\ntwo\n' }))).toEqual({ added: 2 });
+        expect(toolActivityStats(tool('CodexPatch', {
+            changes: {
+                '/a.ts': { modify: { old_content: 'old\nkeep', new_content: 'new\nkeep' } },
+                '/b.ts': { add: { content: '# B\n' } },
+                '/c.ts': { delete: { content: 'gone\n' } },
+            },
+        }))).toEqual({ added: 2, deleted: 2 });
+        expect(toolActivityStats(tool('GeminiPatch', {
+            changes: { '/a.ts': { add: { content: 'one\ntwo' } } },
+        }))).toEqual({ added: 2 });
         expect(toolActivityStats(tool('apply_patch', {
             patch: '*** Begin Patch\n*** Update File: x\n@@\n-old\n+new\n+more\n*** End Patch',
         }))).toEqual({ added: 2, deleted: 1 });

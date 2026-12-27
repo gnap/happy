@@ -641,6 +641,9 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 CodexPatch/GeminiPatch diff stats：`toolActivityStats` 解析 `changes` 结构的
+  add/modify/delete 计算 `+N` / `−N`，compact 行与 `apply_patch` 一样显示增删行数；新增
+  helper 单测与 Activity Verbs CodexPatch fixture，Web/iOS 断言与截图刷新。
 - 对齐 MCP 行命名与图标：Web/Desktop compact MCP 行使用官方 Desktop 的
   `server · tool` subject（如 `Explored linear · create_issue`），iOS 保持
   `MCP: Linear Create Issue`；`ToolHeader` 为 MCP 工具使用 extension-puzzle 图标。新增

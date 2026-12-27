@@ -127,6 +127,16 @@ appId: ${APP_ID}
 - takeScreenshot: "tool-views-activity-image-preview"
 - scrollUntilVisible:
     element:
+      id: "tool-call-activity-codex-patch-added"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-codex-patch-added"
+- assertVisible:
+    id: "tool-call-activity-codex-patch-deleted"
+- scrollUntilVisible:
+    element:
       id: "tool-call-activity-mcp-subject"
     direction: DOWN
     timeout: 60000

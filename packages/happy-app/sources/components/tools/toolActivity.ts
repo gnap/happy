@@ -291,7 +291,27 @@ export function toolActivityStats(tool: ToolCall): { added?: number; deleted?: n
         const added = splitLines(input.content).length;
         return added > 0 ? { added } : {};
     }
-    if (lower === 'apply_patch' || lower === 'codexpatch') {
+    if ((lower === 'codexpatch' || lower === 'geminipatch') && input.changes && typeof input.changes === 'object') {
+        const total: { added?: number; deleted?: number } = {};
+        for (const rawChange of Object.values(input.changes as Record<string, unknown>)) {
+            if (!rawChange || typeof rawChange !== 'object') continue;
+            const change = rawChange as Record<string, unknown>;
+            const add = change.add as Record<string, unknown> | undefined;
+            if (add && typeof add.content === 'string') {
+                addStats(total, { added: splitLines(add.content).length });
+            }
+            const modify = change.modify as Record<string, unknown> | undefined;
+            if (modify && typeof modify.old_content === 'string' && typeof modify.new_content === 'string') {
+                addStats(total, lineDelta(modify.old_content, modify.new_content));
+            }
+            const remove = change.delete as Record<string, unknown> | undefined;
+            if (remove && typeof remove.content === 'string') {
+                addStats(total, { deleted: splitLines(remove.content).length });
+            }
+        }
+        return total;
+    }
+    if (lower === 'apply_patch' || lower === 'codexpatch' || lower === 'geminipatch') {
         const patch = typeof input.patch === 'string'
             ? input.patch
             : typeof input.input === 'string'
