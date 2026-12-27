@@ -21,6 +21,13 @@ function humanizeToolName(name: string): string {
 
 export function toolSectionKindName(toolName: string): string {
     const lower = toolName.toLowerCase();
+    if (/^(websearch|web_search|search|bedrock_web_search|claude_web_search|codex_web_search|gemini_web_search|grok_web_search|grok_x_search)$/.test(lower)) {
+        return 'Searched';
+    }
+    if (/^(webfetch|web_fetch)$/.test(lower)) return 'Fetched';
+    if (/stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/.test(lower)) return 'Typed';
+    if (/^(wait|wait_until|wait_agent|wait_workflow|wait_for_workflow)$/.test(lower)) return 'Waited';
+    if (/^(task|agent|create_agent|spawn_agent|create_subtask)$/.test(lower)) return 'Spawned';
     if (/(bash|exec|shell|terminal|command|run)/.test(lower)) return 'Bash';
     if (/(grep|find|glob|^ls$|list|search)/.test(lower)) return 'Explore';
     if (/(read|view|cat|open)/.test(lower)) return 'Read';

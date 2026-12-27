@@ -15,7 +15,11 @@ describe('toolSectionKindName', () => {
         expect(toolSectionKindName('Write')).toBe('Edit');
         expect(toolSectionKindName('Glob')).toBe('Explore');
         expect(toolSectionKindName('Grep')).toBe('Explore');
-        expect(toolSectionKindName('create_agent')).toBe('Create agent');
+        expect(toolSectionKindName('create_agent')).toBe('Spawned');
+        expect(toolSectionKindName('WebSearch')).toBe('Searched');
+        expect(toolSectionKindName('WebFetch')).toBe('Fetched');
+        expect(toolSectionKindName('write_stdin')).toBe('Typed');
+        expect(toolSectionKindName('wait_until')).toBe('Waited');
     });
 });
 

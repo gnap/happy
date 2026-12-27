@@ -2399,6 +2399,20 @@ test('a running wait shows Waiting in the live turn', async ({ context, page }) 
     await screenshot(page, 'turnfold-baseline-web-waiting');
 });
 
+test('a mixed tool run summarizes localized section kinds', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=mixed-summary');
+
+    const summary = page.getByTestId('tool-section-summary');
+    await expect(summary).toBeVisible({ timeout: 60_000 });
+    await expect(summary).toContainText('Searched');
+    await expect(summary).toContainText('Fetched');
+    await expect(summary).toContainText('Typed');
+    await expect(summary).toContainText('Waited');
+    await screenshot(page, 'turnfold-baseline-web-mixed-summary');
+});
+
 test('a failure whose prompt is outside the window still offers Retry', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

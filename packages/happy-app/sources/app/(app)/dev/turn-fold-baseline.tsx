@@ -144,6 +144,23 @@ const waitingMessages: Message[] = [
     },
 ];
 
+/** A mixed ended run exercises the localized section kind names. */
+const mixedSummaryMessages: Message[] = [
+    tool('mixed-live-read', 'Read', now - 800, { file_path: '/demo/Cache.swift' }, 'running'),
+    {
+        kind: 'agent-text', id: 'mixed-note', localId: null, createdAt: now - 2_000,
+        text: 'Checking the last file.',
+    },
+    tool('mixed-wait', 'wait_until', now - 5_500, { at: '2026-12-27T00:00:00Z' }),
+    tool('mixed-typed', 'write_stdin', now - 6_000, { session_id: 7, chars: 'y\n' }),
+    tool('mixed-fetched', 'WebFetch', now - 6_500, { url: 'https://example.com' }),
+    tool('mixed-searched', 'WebSearch', now - 7_000, { query: 'swift tool verbs' }),
+    {
+        kind: 'user-text', id: 'mixed-user', localId: null, createdAt: now - 9_000,
+        text: 'Check the docs.',
+    },
+];
+
 /** Nothing to fold: plain prose has no trace control. */
 const plainMessages: Message[] = [
     {
@@ -369,7 +386,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                 ? runningMessages
                 : state === 'waiting'
                     ? waitingMessages
-                    : state === 'plain'
+                    : state === 'mixed-summary'
+                        ? mixedSummaryMessages
+                        : state === 'plain'
                     ? plainMessages
                     : state === 'context-failure'
                         ? contextFailureMessages
@@ -391,7 +410,7 @@ export default React.memo(function TurnFoldBaselineDemo() {
         [state],
     );
     const sessionId = useDemoMessages(messages);
-    const running = state === 'running' || state === 'waiting';
+    const running = state === 'running' || state === 'waiting' || state === 'mixed-summary';
 
     const session = React.useMemo<Session>(() => ({
         id: sessionId,

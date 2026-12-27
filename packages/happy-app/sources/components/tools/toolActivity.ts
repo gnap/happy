@@ -492,6 +492,16 @@ export function toolSectionVerbKey(kindName: string): ToolActivityVerbKey | null
             return 'tools.activity.edit';
         case 'Explore':
             return 'tools.activity.explore';
+        case 'Searched':
+            return 'tools.activity.searched';
+        case 'Fetched':
+            return 'tools.activity.fetched';
+        case 'Typed':
+            return 'tools.activity.typed';
+        case 'Waited':
+            return 'tools.activity.waited';
+        case 'Spawned':
+            return 'tools.activity.spawned';
         default:
             return null;
     }

@@ -641,6 +641,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 grouped section kind 命名：`toolSectionKindName` 新增 WebSearch → `Searched`、
+  WebFetch → `Fetched`、terminal input → `Typed`、wait → `Waited`、spawn → `Spawned`，
+  `toolSectionVerbKey` 复用已有本地化 activity key；新增 mixed-summary baseline fixture、
+  helper 单测、Web 与 iOS 断言/截图。
 - 对齐 live turn 的等待/提问相位：新增 `toolActivityLivePhase`（question > wait >
   ordinary tools），`ChatList` live line 在 running wait 时显示 `Waiting`、在 pending
   question 时显示 `Waiting for your answer`（新增 `session.awaitingAnswer` 全 locale 文案），

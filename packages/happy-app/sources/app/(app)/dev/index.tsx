@@ -396,6 +396,13 @@ export default function DevScreen() {
                     testID="dev-turn-fold-waiting"
                 />
                 <Item
+                    title="TurnFold Mixed Summary"
+                    subtitle="Searched / Fetched / Typed / Waited section kinds"
+                    icon={<Ionicons name="git-network-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=mixed-summary')}
+                    testID="dev-turn-fold-mixed-summary"
+                />
+                <Item
                     title="TurnFold Context Failure"
                     subtitle="Context overflow with the New chat action"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}

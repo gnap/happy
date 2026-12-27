@@ -190,6 +190,11 @@ describe('toolActivity', () => {
         expect(toolSectionVerbKey('Read')).toBe('tools.activity.read');
         expect(toolSectionVerbKey('Edit')).toBe('tools.activity.edit');
         expect(toolSectionVerbKey('Explore')).toBe('tools.activity.explore');
+        expect(toolSectionVerbKey('Searched')).toBe('tools.activity.searched');
+        expect(toolSectionVerbKey('Fetched')).toBe('tools.activity.fetched');
+        expect(toolSectionVerbKey('Typed')).toBe('tools.activity.typed');
+        expect(toolSectionVerbKey('Waited')).toBe('tools.activity.waited');
+        expect(toolSectionVerbKey('Spawned')).toBe('tools.activity.spawned');
         expect(toolSectionVerbKey('Create agent')).toBeNull();
     });
 
