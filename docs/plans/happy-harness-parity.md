@@ -641,6 +641,14 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 patch / diff 工具详情：`ApplyPatchFull` 同时解析 `apply_patch` 文本与
+  CodexPatch/GeminiPatch 的 `changes`（add/modify/delete → per-file old/new），新增
+  `parseCodexPatchChanges` 单测；`toolFullViewRegistry` 注册 `CodexPatch` / `GeminiPatch` →
+  `ApplyPatchFull`、`GeminiDiff` → `CodexDiffView`、`write` → `WriteViewFull`、
+  `search_replace` → `EditViewFull`。新增 `/dev/tool-detail?kind=codex-patch` fixture、
+  Web 测试与 iOS `.maestro/tool-detail.yml` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-codex-patch-ios.png` /
+  `tool-detail-codex-patch-web.png`。
 - 对齐 terminal 工具详情：`toolFullViewRegistry` 增加 `CodexBash` / `GeminiBash` /
   `shell` / `run_terminal_command` → `BashViewFull`；`BashViewFull` 用
   `toolActivityTerminalCommand` 解析 `parsed_cmd` / command 数组（含 `bash -lc` 解包）/

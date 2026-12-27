@@ -86,6 +86,38 @@ export function parseApplyPatch(patch: string): ParsedPatchFile[] {
     return files;
 }
 
+/** CodexPatch/GeminiPatch input `changes` -> per-file diff inputs. */
+export function parseCodexPatchChanges(input: unknown): ParsedPatchFile[] {
+    const record = asRecord(input);
+    const changes = asRecord(record?.changes);
+    if (!changes) return [];
+    const files: ParsedPatchFile[] = [];
+    for (const [path, rawChange] of Object.entries(changes)) {
+        const change = asRecord(rawChange);
+        if (!change) continue;
+        const add = asRecord(change.add);
+        if (add && typeof add.content === 'string') {
+            files.push({ path, action: 'add', oldText: '', newText: add.content });
+            continue;
+        }
+        const modify = asRecord(change.modify);
+        if (modify && (typeof modify.old_content === 'string' || typeof modify.new_content === 'string')) {
+            files.push({
+                path,
+                action: 'update',
+                oldText: typeof modify.old_content === 'string' ? modify.old_content : '',
+                newText: typeof modify.new_content === 'string' ? modify.new_content : '',
+            });
+            continue;
+        }
+        const remove = asRecord(change.delete);
+        if (remove && typeof remove.content === 'string') {
+            files.push({ path, action: 'delete', oldText: remove.content, newText: '' });
+        }
+    }
+    return files;
+}
+
 /** Result files from apply_patch's `{ files: [{ path, action }] }` shape. */
 export function applyPatchResultFiles(result: unknown): Array<{ path: string; action: string }> {
     const record = asRecord(result);

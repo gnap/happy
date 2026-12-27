@@ -6,7 +6,7 @@ import { ToolViewProps } from './_all';
 import { toolFullViewStyles } from '../ToolFullView';
 import { ToolDiffView } from '@/components/tools/ToolDiffView';
 import { useLazyToolInput } from './useLazyToolInput';
-import { applyPatchResultFiles, applyPatchText, parseApplyPatch } from './applyPatchParsing';
+import { applyPatchResultFiles, applyPatchText, parseApplyPatch, parseCodexPatchChanges } from './applyPatchParsing';
 import { resolvePath } from '@/utils/pathUtils';
 import { toolErrorMessage } from '../toolErrorText';
 
@@ -16,7 +16,7 @@ export const ApplyPatchFull = React.memo<ToolViewProps>(({ tool, metadata, sessi
     const input = resolvedInput ?? tool.input;
     const result = resolvedResult !== undefined ? resolvedResult : tool.result;
     const patch = applyPatchText(input);
-    const parsedFiles = patch ? parseApplyPatch(patch) : [];
+    const parsedFiles = patch ? parseApplyPatch(patch) : parseCodexPatchChanges(input);
     const resultFiles = applyPatchResultFiles(result);
     const files = parsedFiles.length > 0
         ? parsedFiles

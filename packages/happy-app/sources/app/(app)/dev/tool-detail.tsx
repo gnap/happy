@@ -187,6 +187,22 @@ const fixtures: Record<string, ToolCall> = {
         description: 'List files',
         result: { stdout: 'a.ts', stderr: '' },
     },
+    'codex-patch': {
+        name: 'CodexPatch',
+        callId: 'fixture-codex-patch-1',
+        state: 'completed',
+        input: {
+            changes: {
+                '/demo/a.ts': { modify: { old_content: 'old\nkeep', new_content: 'new\nkeep' } },
+                '/demo/b.ts': { add: { content: '# B\n' } },
+            },
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: { status: 'completed' },
+    },
     'codex-bash': {
         name: 'CodexBash',
         callId: 'fixture-codex-bash-1',

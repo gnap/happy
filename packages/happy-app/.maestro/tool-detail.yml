@@ -162,6 +162,25 @@ appId: ${APP_ID}
 - assertVisible:
     id: "view-image-preview"
 - takeScreenshot: "tool-detail-view-image"
+# CodexPatch shows each modified file with its diff.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-codex-patch"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-codex-patch"
+- extendedWaitUntil:
+    visible:
+      id: "apply-patch-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "apply-patch-file-0"
+- assertVisible:
+    id: "apply-patch-diff-0"
+- takeScreenshot: "tool-detail-codex-patch"
 # CodexBash shows the command with its stdout and stderr.
 - tapOn: "Back|返回"
 - scrollUntilVisible:

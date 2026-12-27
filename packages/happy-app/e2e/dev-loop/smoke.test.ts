@@ -2322,6 +2322,19 @@ test('tool detail headers prefer provider titles and terminal commands', async (
     await screenshot(page, 'tool-detail-web-unknown-header');
 });
 
+test('CodexPatch details show each file as a diff', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=codex-patch');
+    await expect(page.getByTestId('apply-patch-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('apply-patch-file-0')).toContainText('a.ts');
+    await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
+    await expect(page.getByTestId('apply-patch-file-1')).toContainText('b.ts');
+    await expect(page.getByTestId('apply-patch-diff-1')).toContainText('# B');
+    await screenshot(page, 'tool-detail-web-codex-patch');
+});
+
 test('CodexBash details show the command with stdout and stderr', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

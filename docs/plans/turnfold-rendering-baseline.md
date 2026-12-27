@@ -255,6 +255,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | 工具详情标题 | shell control label / terminal 命令 / provider 显式 title / knownTools 回退 | 同左 | `ToolHeader` 按官方优先级显示标题，terminal 与 shell control 不重复显示 subtitle；未知工具用 humanize 名称、MCP 用 `MCP: ...` | 同左 | 已对齐 |
 | shell control 详情 | 终端面板显示 shell 控制 label（Stopping/Reading/Sending/Waiting）与输出，再显示 Input 区块 | 同左 | `write_stdin` / `BashInput` / `BashOutput` / `kill_session` 等详情页渲染本地化控制 label + 输出 + `Input` 代码区块 | 同左 | 已对齐 |
 | terminal 详情 | 命令 + stdout/stderr/error 面板 | 同左 | `Bash` / `exec_command` / `CodexBash` / `GeminiBash` / `shell` / `run_terminal_command` 详情页解析 parsed_cmd / command 数组并展示 stdout + stderr | 同左 | 已对齐 |
+| patch 详情 | 每个文件独立 diff 卡片 + 文件名/增删 | 同左 | `apply_patch` / `CodexPatch` / `GeminiPatch` 解析并逐文件展示 diff；`CodexDiff` / `GeminiDiff` 使用统一 diff 视图 | 同左 | 已对齐 |
 | 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 已实现：点击 trace 控制时记录其屏幕位置，行布局变化后按 measured delta 调整 inverted list offset；长 transcript Web 断言开/关后控制 y 误差 ≤1px | 同左（iOS hierarchy 实测开/关后控制 y 不变） | 已对齐可滚动 transcript 的折叠锚点；短于视口的 transcript 仍保持底部锚定 |
 
 ## 5. 验收结论与后续决策
