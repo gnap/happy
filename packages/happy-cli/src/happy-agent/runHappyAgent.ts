@@ -29,7 +29,7 @@ import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessag
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
-import { listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -69,6 +69,9 @@ import {
 } from './systemPrompt';
 import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
+import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
+import { HappyHarnessAgentApiEventProducer } from './agentApiEvents';
+import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
 import { createForeignHarnesses, type ForeignPermissionAsker } from './foreignHarnesses';
@@ -352,6 +355,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         resolveExit = resolve;
     });
     let userMessageHandler: ((message: UserMessage) => void) | null = null;
+    let agentApiHandler: ((request: AgentApiRequest) => Promise<AgentApiResponse>) | null = null;
+    let agentApiEvents: HappyHarnessAgentApiEventProducer | null = null;
     let vaultProfileSummaries: { id: string; name: string }[] = [];
     const lanSocketRef: { stop: (() => void) | null } = { stop: null };
 
@@ -367,6 +372,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 else if (envelope.ev.t === 'turn-end') session.setThinking(false);
             }
             session.sendSessionProtocolMessage(envelope);
+            agentApiEvents?.onEnvelope(envelope);
         }
         if (envelopes.length > 0) {
             void session.flush().catch((error) => logger.debug('[happy-agent] flush failed:', error));
@@ -408,7 +414,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 method: `${session.sessionId}:${rpc.method}`,
                 params: rpc.params ?? '',
             });
-        }, () => session.getPresence(), refreshVaultProfiles);
+        }, () => session.getPresence(), refreshVaultProfiles,
+        (request) => agentApiHandler
+            ? agentApiHandler(request as AgentApiRequest)
+            : Promise.resolve<AgentApiResponse>({ ok: false, error: 'agent api is not ready', reason: 'error' }));
     };
 
     function handleAbort(): Promise<void> {
@@ -1403,6 +1412,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         const blocks: SessionInputBlock[] = happyUserInputBlocks(message);
         if (blocks.length === 0) return;
+        agentApiEvents?.onUserMessage(message);
 
         let profileChanged = false;
         const profileIdProvided = message.meta !== undefined
@@ -1499,6 +1509,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         currentModelCode = selectedModelCode;
         currentEffort = requestedEffort;
         if (permissionMode) currentPermissionMode = permissionMode;
+        agentApiEvents?.onAgentUpdated({
+            mode: {
+                providerId: HAPPY_AGENT_PROVIDER_ID,
+                modelId: currentModel,
+                effort: currentEffort,
+                serviceTier: null,
+                permissionMode: currentPermissionMode ?? 'auto',
+            },
+        });
         const thoughtLevels = runtime.models[0]?.effortLevels.map((effort) => ({
             code: effort,
             value: effortLabel(effort),
@@ -1541,6 +1560,52 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             .catch((error) => logger.warn(`[happy-agent] message delivery failed: ${errorMessage(error)}`));
     };
     session.onUserMessage(userMessageHandler);
+    agentApiEvents = new HappyHarnessAgentApiEventProducer({
+        sessionId: session.sessionId,
+        emit: (event) => {
+            forwardAgentApiEventToDaemon(event as unknown as Record<string, unknown>);
+        },
+    });
+    const happyHarnessAgentApi = new HappyHarnessAgentApi({
+        sessionId: session.sessionId,
+        workspaceId: metadata.path,
+        getTitle: () => session.getMetadata()?.name ?? null,
+        getMode: () => ({
+            providerId: HAPPY_AGENT_PROVIDER_ID,
+            modelId: currentModel,
+            effort: currentEffort,
+            serviceTier: null,
+            permissionMode: currentPermissionMode ?? 'auto',
+        }),
+        isWorking: () => harnessAgent?.active === true,
+        getSubagents: () => (session.getAgentState()?.subagents ?? []).map((record) => ({
+            id: record.id,
+            workspaceId: metadata.path,
+            parentAgentId: mainAgentId ?? null,
+            title: record.description,
+            status: record.status === 'running' || record.status === 'pending' ? 'working' : 'idle',
+            updatedAt: record.updatedAt,
+        })),
+        getContext: () => null,
+        getSlashCommands: () => [],
+        readEntries: () => readLegacyAgentProjectionEntries({
+            tag: sessionTag,
+            site: settings.machineId,
+            encryptionKey: session.sessionEncryptionKey,
+            encryptionVariant: opts.credentials.encryption.type === 'dataKey' ? 'dataKey' : 'legacy',
+        }),
+        deliverUserMessage: async (message) => {
+            const localId = message.localKey ?? randomUUID();
+            // Route through the session's own incoming-message path so the legacy log mirror,
+            // server outbox and legacy App clients keep seeing messages sent over the new API.
+            const delivered = session.deliverApiUserMessage(message, localId);
+            if (!delivered) {
+                throw new Error('session rejected the Agent API user message');
+            }
+        },
+        abort: handleAbort,
+    });
+    agentApiHandler = (request) => happyHarnessAgentApi.handle(request);
     happyServer = await startHappyServer(() => session, {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => userMessageHandler?.(message),

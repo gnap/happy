@@ -172,25 +172,36 @@ const STRIP_RESPONSE_HEADERS = new Set(['content-length', 'content-encoding', 't
 /** Versioned streaming path for Happy Harness SSE; keeps legacy `/lan/...` on the buffered `http` frame. */
 const AGENTWIRE_PATH_PREFIX = '/agentwire/';
 const AGENTWIRE_SSE_FEATURE = 'agentwire-sse';
+const AGENT_API_SSE_FEATURE = 'agent-api-sse';
+const AGENT_API_STREAM_PATH = '/v0/events/stream';
 /** Must match the relay's window so credit is returned against the same bound. */
 const AGENTWIRE_STREAM_WINDOW_BYTES = 256 * 1024;
 const AGENTWIRE_STREAM_MAX_CHUNK_BYTES = 64 * 1024;
 
-function isAgentWirePath(path: unknown): boolean {
-  if (typeof path !== 'string') return false;
+type AgentStreamKind = 'agentwire' | 'agent-api';
+
+function agentStreamKind(path: unknown): AgentStreamKind | null {
+  if (typeof path !== 'string') return null;
   const pathname = path.split('?')[0];
-  return pathname === '/agentwire' || pathname.startsWith(AGENTWIRE_PATH_PREFIX);
+  if (pathname === '/agentwire' || pathname.startsWith(AGENTWIRE_PATH_PREFIX)) return 'agentwire';
+  if (pathname === AGENT_API_STREAM_PATH) return 'agent-api';
+  return null;
 }
 
-function agentWireUnsupportedResponse(id: number): unknown {
+function agentStreamFeature(kind: AgentStreamKind): string {
+  return kind === 'agentwire' ? AGENTWIRE_SSE_FEATURE : AGENT_API_SSE_FEATURE;
+}
+
+function agentWireUnsupportedResponse(id: number, kind: AgentStreamKind = 'agentwire'): unknown {
+  const feature = agentStreamFeature(kind);
   return {
     t: 'http-res',
     id,
     status: 501,
     headers: { 'content-type': 'application/json' },
     body: Buffer.from(JSON.stringify({
-      error: 'agentwire-sse-unsupported',
-      requiredFeature: AGENTWIRE_SSE_FEATURE,
+      error: `${feature}-unsupported`,
+      requiredFeature: feature,
     })).toString('base64'),
   };
 }
@@ -436,6 +447,8 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
   let nextConnectionId = 0;
   /** Whether the registered relay advertised the independent AgentWire streaming path. */
   let relayAgentWireSse = false;
+  /** Whether the registered relay advertised the official Agent API event-stream path. */
+  let relayAgentApiSse = false;
   const streamingHttp = new Map<string, StreamingHttpEntry>();
 
   /**
@@ -452,7 +465,8 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
   ): Promise<void> => {
     const id = Number(msg.id);
     const path = typeof msg.path === 'string' ? msg.path : '';
-    if (!Number.isInteger(id) || id < 0 || !isAgentWirePath(path)) {
+    const pathKind = agentStreamKind(path);
+    if (!Number.isInteger(id) || id < 0 || !pathKind) {
       if (Number.isInteger(id) && id >= 0) {
         send(agentWireErrorFrame(id, 400, { error: 'bad agentwire request' }));
       }
@@ -596,7 +610,7 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
           pub: Buffer.from(identity.publicKey).toString('base64'),
           sig: signRegistration(identity, msg.nonce),
           ...(vaultKey ? { vaultKey: vaultKey.publicKey, vaultKeyProof: vaultKey.proof } : {}),
-          capabilities: [AGENTWIRE_SSE_FEATURE],
+          capabilities: [AGENTWIRE_SSE_FEATURE, AGENT_API_SSE_FEATURE],
         });
       } else if (msg.t === 'vault-updated') {
         try { options.onVaultUpdated?.(); } catch { /* vault refresh is best-effort */ }
@@ -608,7 +622,8 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
         // and this client would reconnect on a schedule for nothing.
         const features: unknown = (msg as { features?: unknown }).features;
         relayAgentWireSse = Array.isArray(features) && features.includes(AGENTWIRE_SSE_FEATURE);
-        logger.debug(`[relay] registered as ${identity.tag} via ${control} agentwire-sse=${relayAgentWireSse}`);
+        relayAgentApiSse = Array.isArray(features) && features.includes(AGENT_API_SSE_FEATURE);
+        logger.debug(`[relay] registered as ${identity.tag} via ${control} agentwire-sse=${relayAgentWireSse} agent-api-sse=${relayAgentApiSse}`);
         // The directory the relay answers with is built from what daemons publish, so it is sent on
         // registration and again whenever it changes — a session starting or ending is exactly the
         // change an App wants to hear about.
@@ -643,12 +658,13 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
       } else if (msg.t === 'eg-ok' || msg.t === 'eg-err' || msg.t === 'eg-data' || msg.t === 'eg-credit' || msg.t === 'eg-half' || msg.t === 'eg-close') {
         handleEgressFrame(msg);
       } else if (msg.t === 'http') {
-        if (isAgentWirePath(msg.path)) {
+        const bufferedKind = agentStreamKind(msg.path);
+        if (bufferedKind) {
           // An older relay forwards every `/r/<tag>/...` request through its buffered HTTP
-          // frame. The AgentWire SSE route cannot be delivered that way, so answer immediately
-          // with a structured unsupported response instead of hitting the legacy 12s timeout.
-          logger.debug(`[relay] agentwire request on legacy relay: ${msg.method} ${msg.path}`);
-          send(agentWireUnsupportedResponse(msg.id));
+          // frame. Agent SSE routes cannot be delivered that way, so answer immediately with a
+          // structured unsupported response instead of hitting the legacy 12s timeout.
+          logger.debug(`[relay] ${bufferedKind} request on legacy relay: ${msg.method} ${msg.path}`);
+          send(agentWireUnsupportedResponse(msg.id, bufferedKind));
           return;
         }
         // The query is part of the picture for a history read: `since` is what says whether the
@@ -671,10 +687,14 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
           send(res);
         });
       } else if (msg.t === 'shttp-open') {
-        if (!relayAgentWireSse) {
+        const kind = agentStreamKind(msg.path);
+        const negotiated = kind === 'agentwire' ? relayAgentWireSse : kind === 'agent-api' ? relayAgentApiSse : false;
+        if (!kind || !negotiated) {
           const id = Number(msg.id);
           if (Number.isInteger(id) && id >= 0) {
-            send(agentWireErrorFrame(id, 501, { error: 'agentwire-sse-not-negotiated' }));
+            send(agentWireErrorFrame(id, 501, {
+              error: kind === 'agent-api' ? 'agent-api-sse-not-negotiated' : 'agentwire-sse-not-negotiated',
+            }));
           }
           return;
         }

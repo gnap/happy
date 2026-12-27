@@ -27,6 +27,8 @@ interface SessionSocketState {
     onDeliver: ((payload: { sessionId: string; localId: string; content: string }) => void) | null;
     /** A control call forwarded by the daemon for this session to act on. */
     onRpc: ((rpc: { method: string; params?: string }) => unknown | Promise<unknown>) | null;
+    /** A Happy Harness Agent API request forwarded by the daemon. */
+    onAgentApi: ((request: unknown) => unknown | Promise<unknown>) | null;
     /** The current session state, read at every hello so a daemon restart gets a snapshot. */
     getPresence: (() => { thinking: boolean; thinkingAt: number; startedAt: number } | null) | null;
     /** In-flight profile-vault requests to the daemon, keyed by client request id. */
@@ -176,6 +178,30 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
                         );
                     }, 0);
                 }
+                if (msg.type === 'agent-api' && msg.request) {
+                    const requestId = typeof msg.requestId === 'string' ? msg.requestId : undefined;
+                    setTimeout(() => {
+                        let answer: Promise<unknown>;
+                        try {
+                            answer = Promise.resolve(client.onAgentApi?.(msg.request));
+                        } catch (error) {
+                            answer = Promise.reject(error);
+                        }
+                        if (!requestId) {
+                            void answer.catch(() => undefined);
+                            return;
+                        }
+                        void answer.then(
+                            (result) => send(socket, { type: 'agent-api-result', requestId, ok: true, result }),
+                            (error) => send(socket, {
+                                type: 'agent-api-result',
+                                requestId,
+                                ok: false,
+                                error: error instanceof Error ? error.message : String(error),
+                            }),
+                        );
+                    }, 0);
+                }
                 if (msg.type === 'deliver' && msg.deliver) {
                     // A user message the daemon took in over its LAN API. Handled off the socket
                     // callback so a slow handler cannot stall the heartbeat.
@@ -255,6 +281,7 @@ export function startUnixSocketClient(
     onRpc?: (rpc: { method: string; params?: string }) => unknown | Promise<unknown>,
     getPresence?: () => { thinking: boolean; thinkingAt: number; startedAt: number } | null,
     onConnect?: () => void,
+    onAgentApi?: (request: unknown) => unknown | Promise<unknown>,
 ): () => void {
     // Stop a previous client if one is still active: two clients in one process would otherwise
     // fight over the daemon's heartbeat timeout.
@@ -268,6 +295,7 @@ export function startUnixSocketClient(
         onHeartbeatFallback: heartbeatFallback ?? null,
         onDeliver: onDeliver ?? null,
         onRpc: onRpc ?? null,
+        onAgentApi: onAgentApi ?? null,
         getPresence: getPresence ?? null,
         profileRequests: new Map(),
         memoryRequests: new Map(),
@@ -334,6 +362,22 @@ export function forwardSessionEventToDaemon(event: Record<string, unknown>): boo
     // No log on the success path: this runs once per incoming update, and the volume would bury
     // the skips above, which are the ones worth seeing.
     send(socket, { type: 'session-event', event });
+    return true;
+}
+
+/**
+ * Forwards one Happy Harness Agent API event to the daemon's new API SSE fanout.
+ *
+ * Events are live-only and intentionally not buffered across a socket outage: the Agent API's
+ * `/messages` endpoint remains the durable history, and clients resync from it when a stream
+ * reconnects.
+ */
+export function forwardAgentApiEventToDaemon(event: Record<string, unknown>): boolean {
+    const socket = activeClient?.socket ?? null;
+    if (!socket || socket.readyState !== 'open') {
+        return false;
+    }
+    send(socket, { type: 'agent-api-event', event });
     return true;
 }
 

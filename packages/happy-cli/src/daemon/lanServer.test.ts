@@ -225,6 +225,8 @@ let machineInfo: LanServerOptions['getMachine'];
 let machineMetadataHandler: LanServerOptions['onMachineMetadataUpdate'];
 /** Forwarded machine-scoped RPCs; unset by default, like a daemon from before the route. */
 let machineRpcHandler: LanServerOptions['onMachineRpc'];
+/** Happy Harness Agent API requests forwarded to the session process; unset by default. */
+let agentApiHandler: LanServerOptions['onAgentApiRequest'];
 
 async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
     server = await startLanServer({
@@ -235,6 +237,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         ...(machineInfo ? { getMachine: machineInfo } : {}),
         ...(machineMetadataHandler ? { onMachineMetadataUpdate: machineMetadataHandler } : {}),
         ...(machineRpcHandler ? { onMachineRpc: machineRpcHandler } : {}),
+        ...(agentApiHandler ? { onAgentApiRequest: (input) => agentApiHandler!(input) } : {}),
         ...(memoryHandler ? { memory: memoryHandler } : {}),
         getHistory: (address, query) => {
             lastQuery = query;
@@ -2231,6 +2234,199 @@ describe('lanServer agentwire SSE', () => {
             }
         } finally {
             snapshot = [];
+            SESSIONS.pop();
+        }
+    });
+});
+
+
+describe('lanServer Happy Harness Agent API', () => {
+    it('requires a token and only exposes happy-agent sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        agentApiHandler = async () => ({ ok: true, result: { agent: { id: 'happy-1', workspaceId: '/work/happy', status: 'idle' } } });
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/health'))).status).toBe(401);
+            expect((await fetch(url('/v0/health'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/sess-1/bootstrap'), authorized(token))).status).toBe(403);
+            expect((await fetch(url('/v0/agents/missing/bootstrap'), authorized(token))).status).toBe(404);
+            const ok = await fetch(url('/v0/agents/happy-uid/bootstrap'), authorized(token));
+            expect(ok.status).toBe(200);
+            expect(await ok.json()).toMatchObject({ agent: { id: 'happy-1' } });
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('forwards bootstrap, messages, send and abort to the session process', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: unknown }> = [];
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            if (request.op === 'bootstrap') return { ok: true, result: { agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' } } };
+            if (request.op === 'messages') return { ok: true, result: { runs: [], hasMore: false } };
+            if (request.op === 'send') return { ok: true, result: {} };
+            if (request.op === 'abort') return { ok: true, result: {} };
+            return { ok: false, error: 'bad op', reason: 'invalid' };
+        };
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/messages?limit=10'), authorized(token))).status).toBe(200);
+            const send = await fetch(url('/v0/agents/happy-1/send'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ text: 'hello' }),
+            });
+            expect(send.status).toBe(200);
+            const abort = await fetch(url('/v0/agents/happy-1/abort'), {
+                ...authorized(token),
+                method: 'POST',
+            });
+            expect(abort.status).toBe(200);
+            expect(calls.map((call) => call.request)).toEqual([
+                { op: 'bootstrap' },
+                { op: 'messages', limit: 10 },
+                { op: 'send', body: { text: 'hello' } },
+                { op: 'abort' },
+            ]);
+            expect(calls.every((call) => call.sessionId === 'happy-1')).toBe(true);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('maps invalid and unsupported Agent API answers to HTTP failures', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        agentApiHandler = async () => ({ ok: false, error: 'send requires text', reason: 'invalid' });
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/agents/happy-1/send'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({}) ,
+            })).status).toBe(400);
+            agentApiHandler = async () => ({ ok: false, error: 'agent-api-unsupported' });
+            expect((await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).status).toBe(501);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+});
+
+
+describe('lanServer Happy Harness Agent API SSE', () => {
+    it('requires a token and filters a session stream to happy-agent sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/events/stream?agentId=happy-1'))).status).toBe(401);
+            expect((await fetch(url('/v0/events/stream?agentId=sess-1'), authorized(token))).status).toBe(403);
+            expect((await fetch(url('/v0/events/stream?agentId=missing'), authorized(token))).status).toBe(404);
+            const sse = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token);
+            try {
+                expect(sse.res.status).toBe(200);
+                expect(sse.res.headers.get('content-type')).toContain('text/event-stream');
+                expect(sse.res.headers.get('x-accel-buffering')).toBe('no');
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('streams official Agent API events with cursors and skips non-happy sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            const sse = await openAgentWireSse('/v0/events/stream?agentId=happy-tag', token);
+            try {
+                server!.broadcastAgentApiEvent('sess-1', {
+                    type: 'message.created',
+                    payload: { agentId: 'sess-1', runId: 'r1', message: { id: 'm1', role: 'agent', createdAt: 1, metadata: {}, content: [] } },
+                });
+                server!.broadcastAgentApiEvent('happy-1', {
+                    type: 'run.started',
+                    payload: { agentId: 'happy-1', run: { id: 'turn:t1', status: 'running', startedAt: 1 }, acceptedMessageIds: null },
+                });
+                const event = await sse.next();
+                expect(event).toMatchObject({ id: '1', event: 'run.started' });
+                expect(JSON.parse(event.data)).toMatchObject({
+                    type: 'run.started',
+                    cursor: '1',
+                    payload: { agentId: 'happy-1', run: { id: 'turn:t1' } },
+                });
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('returns the daemon event cursor on bootstrap/messages and replays from cursor 0', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        agentApiHandler = async () => ({ ok: true, result: { agent: { id: 'happy-1', workspaceId: '/work/happy', status: 'idle' } } });
+        try {
+            await start();
+            const token = await getToken();
+            server!.broadcastAgentApiEvent('happy-1', {
+                type: 'message.created',
+                payload: { agentId: 'happy-1', runId: 'turn:t1', message: { id: 'm1', role: 'agent', createdAt: 1, metadata: {}, content: [] } },
+            });
+            const bootstrap = await (await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).json() as { cursor?: string };
+            expect(bootstrap.cursor).toBe('1');
+            const messages = await (await fetch(url('/v0/agents/happy-1/messages'), authorized(token))).json() as { cursor?: string };
+            expect(messages.cursor).toBe('1');
+
+            const sse = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token, { 'last-event-id': '0' });
+            try {
+                expect(await sse.next()).toMatchObject({ id: '1', event: 'message.created' });
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('replays from Last-Event-ID and keeps the live sequence', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            const first = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token);
+            server!.broadcastAgentApiEvent('happy-1', {
+                type: 'message.delta',
+                payload: { agentId: 'happy-1', runId: 'turn:t1', messageId: 'a1', blockIndex: 0, offset: 0, append: 'a' },
+            });
+            expect(await first.next()).toMatchObject({ id: '1', event: 'message.delta' });
+            await first.close();
+
+            server!.broadcastAgentApiEvent('happy-1', {
+                type: 'message.delta',
+                payload: { agentId: 'happy-1', runId: 'turn:t1', messageId: 'a1', blockIndex: 0, offset: 1, append: 'b' },
+            });
+            const resumed = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token, { 'last-event-id': '1' });
+            try {
+                expect(await resumed.next()).toMatchObject({ id: '2', event: 'message.delta' });
+                server!.broadcastAgentApiEvent('happy-1', {
+                    type: 'run.finished',
+                    payload: { agentId: 'happy-1', run: { id: 'turn:t1', status: 'completed' } },
+                });
+                expect(await resumed.next()).toMatchObject({ id: '3', event: 'run.finished' });
+            } finally {
+                await resumed.close();
+            }
+        } finally {
             SESSIONS.pop();
         }
     });

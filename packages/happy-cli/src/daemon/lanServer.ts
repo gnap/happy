@@ -26,6 +26,7 @@ import { hostname, platform } from 'node:os';
 import fastify, { type FastifyInstance } from 'fastify';
 import websocket, { type WebSocket } from '@fastify/websocket';
 import { logger } from '@/ui/logger';
+import type { AgentApiRequest, AgentApiResponse } from './agentApiTypes';
 import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
@@ -74,6 +75,8 @@ const CONTROL_BODY_LIMIT_BYTES = 256 * 1024;
  * about size. The caller treats a 413 as this machine refusing the restart, which it is not.
  */
 const RESTART_BODY_LIMIT_BYTES = 256 * 1024;
+/** Happy Harness Agent API sends may carry inline images. */
+const AGENT_API_BODY_LIMIT_BYTES = 20 * 1024 * 1024;
 
 const PROOF_CONTEXT = 'v1.proof';
 const TOKEN_CONTEXT = 'v1.token';
@@ -492,6 +495,14 @@ export type LanServerOptions = {
     params: string;
   }) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>;
   /**
+   * A Happy Harness Agent API operation forwarded to the happy-agent session process.
+   * The daemon only routes by session id; the session process owns the plaintext store.
+   */
+  onAgentApiRequest?: (request: {
+    sessionId: string;
+    request: AgentApiRequest;
+  }) => Promise<AgentApiResponse>;
+  /**
    * A machine-scoped RPC forwarded to the daemon's handler table (bash, stop-daemon, …).
    *
    * `params` is ciphertext the daemon's handler manager opens with the machine key and the answer
@@ -594,6 +605,8 @@ export type LanServerHandle = {
    * the App's existing update handler.
    */
   broadcast: (event: string, payload: unknown) => void;
+  /** Fan out one Happy Harness Agent API event to `/v0/events/stream` subscribers. */
+  broadcastAgentApiEvent: (sessionId: string, event: Record<string, unknown>) => void;
   stop: () => Promise<void>;
 };
 
@@ -607,6 +620,29 @@ const AGENTWIRE_HISTORY_MAX_BYTES = 1024 * 1024;
 const AGENTWIRE_MAX_BUFFERED_BYTES = 1024 * 1024;
 const AGENTWIRE_MAX_SUBSCRIBERS = 64;
 const AGENTWIRE_KEEPALIVE_MS = 15_000;
+
+/** Bounded replay window for the official `/v0/events/stream` Agent API SSE path. */
+const AGENT_API_STREAM_MAX_EVENTS = 512;
+const AGENT_API_STREAM_MAX_BYTES = 1024 * 1024;
+const AGENT_API_MAX_BUFFERED_BYTES = 1024 * 1024;
+const AGENT_API_MAX_SUBSCRIBERS = 64;
+const AGENT_API_KEEPALIVE_MS = 15_000;
+
+type AgentApiBufferedEvent = {
+  readonly seq: number;
+  readonly sessionId: string;
+  readonly type: string;
+  readonly data: string;
+};
+
+type AgentApiSseSubscriber = {
+  readonly sessionKey: string | null;
+  readonly aliases: Set<string>;
+  readonly write: (chunk: string) => void;
+  closed: boolean;
+  readonly close: () => void;
+  readonly heartbeat: ReturnType<typeof setInterval>;
+};
 
 type AgentWireBufferedEvent = {
   readonly seq: number;
@@ -737,6 +773,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   const agentWireSubscribers = new Set<AgentWireSubscriber>();
   /** Per-session event sequence and bounded replay buffer, kept across SSE reconnects. */
   const agentWireStreams = new Map<string, AgentWireStreamState>();
+
+  /** Official Agent API SSE readers (`/v0/events/stream`) and its bounded replay buffer. */
+  const agentApiSseSubscribers = new Set<AgentApiSseSubscriber>();
+  const agentApiEventHistory: AgentApiBufferedEvent[] = [];
+  const agentApiLastSeq = new Map<string, number>();
+  let agentApiEventSeq = 0;
+  let agentApiEventBytes = 0;
+  let agentApiDroppedBefore = 1;
 
   const agentWireStreamFor = (sessionKey: string): AgentWireStreamState => {
     let state = agentWireStreams.get(sessionKey);
@@ -1019,6 +1063,288 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     logger.debug(`[lan] session issued from=${clientAddress(request)}`);
     return reply.send({ token: issueToken(nonce, record.expiresAt), expiresAt: record.expiresAt });
   });
+
+  const resolveAgentApiSession = (agentId: string): { sessionId: string } | { status: number; error: string } => {
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, agentId);
+    if (!summary) {
+      const exists = sessions.some((candidate) => (
+        candidate.happySessionId === agentId
+        || candidate.serverSessionId === agentId
+        || candidate.sessionUid === agentId
+        || candidate.tag === agentId
+      ));
+      return exists
+        ? { status: 403, error: 'agent api is only available for happy-agent sessions' }
+        : { status: 404, error: 'no such session' };
+    }
+    return {
+      sessionId: summary.happySessionId ?? summary.serverSessionId ?? summary.sessionUid ?? summary.tag ?? agentId,
+    };
+  };
+
+  const callAgentApi = async (agentId: string, request: AgentApiRequest): Promise<AgentApiResponse> => {
+    if (!opts.onAgentApiRequest) {
+      return { ok: false, error: 'agent-api-unsupported', reason: 'invalid' };
+    }
+    const resolved = resolveAgentApiSession(agentId);
+    if ('error' in resolved) {
+      return { ok: false, error: resolved.error, reason: resolved.status === 403 ? 'forbidden' : 'absent' };
+    }
+    return await opts.onAgentApiRequest({ sessionId: resolved.sessionId, request });
+  };
+
+  const agentApiCursorFor = (agentId: string): string => {
+    const summary = findAgentWireSummary(opts.getSessions(), agentId);
+    const sessionKey = summary ? agentWireSessionKey(summary, agentId) : agentId;
+    return String(agentApiLastSeq.get(sessionKey) ?? 0);
+  };
+
+  const withAgentApiCursor = (result: unknown, cursor: string): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result ?? {};
+    return { ...(result as Record<string, unknown>), cursor };
+  };
+
+  const sendAgentApiFailure = (reply: any, answer: Extract<AgentApiResponse, { ok: false }>) => {
+    const status = answer.error === 'agent-api-unsupported'
+      ? 501
+      : answer.reason === 'forbidden'
+        ? 403
+        : answer.reason === 'invalid'
+          ? 400
+        : answer.reason === 'absent'
+          ? 404
+          : answer.reason === 'timeout'
+            ? 504
+            : 502;
+    return reply.code(status).send({ error: answer.error });
+  };
+
+  // Official Happy Harness Agent API health/capability probe. Non-happy sessions never reach the
+  // agent routes; the daemon stays a transport for the session process's own store.
+  app.get('/v0/health', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    return reply.send({ ready: true, capabilities: {} });
+  });
+
+  app.get('/v0/agents/:agentId/bootstrap', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    // Snapshot the event cursor before reading: events emitted while the history is being
+    // projected keep a larger cursor and replay on the new stream, closing the read/open gap.
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, { op: 'bootstrap' });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(answer.result, cursor));
+  });
+
+  app.get('/v0/agents/:agentId/messages', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const query = request.query as { before?: string; after?: string; limit?: string; omitToolData?: string };
+    const limit = query.limit !== undefined ? Number.parseInt(query.limit, 10) : undefined;
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'messages',
+      ...(query.before ? { before: query.before } : {}),
+      ...(query.after ? { after: query.after } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+      ...(query.omitToolData === 'true' || query.omitToolData === '1' ? { omitToolData: true } : {}),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(answer.result ?? { runs: [], hasMore: false }, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/send', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'send', body: request.body });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.post('/v0/agents/:agentId/abort', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'abort' });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  const sendAgentApiEventToSubscriber = (
+    subscriber: AgentApiSseSubscriber,
+    event: AgentApiBufferedEvent,
+  ): void => {
+    if (subscriber.closed) return;
+    subscriber.write(`id: ${String(event.seq)}\nevent: ${event.type}\ndata: ${event.data}\n\n`);
+  };
+
+  /**
+   * Official Happy Harness Agent API event stream (`/v0/events/stream`).
+   *
+   * SSE frames carry the shared AgentWire event envelopes with `type`/`cursor`/`payload`; the
+   * `id:` is the same cursor and accepts `Last-Event-ID` for a bounded replay. Optional `agentId`
+   * restricts the stream to one happy-agent session (the App's per-session store uses it), while
+   * an unfiltered stream serves every happy-agent session on the machine like the official API.
+   */
+  app.get('/v0/events/stream', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (agentApiSseSubscribers.size >= AGENT_API_MAX_SUBSCRIBERS) {
+      return reply.code(429).send({ error: 'too many agent api streams' });
+    }
+    const query = request.query as { agentId?: string };
+    const sessions = opts.getSessions();
+    let sessionKey: string | null = null;
+    let aliases = new Set<string>();
+    if (typeof query.agentId === 'string' && query.agentId.length > 0) {
+      const summary = findAgentWireSummary(sessions, query.agentId);
+      if (!summary) {
+        const exists = sessions.some((candidate) => (
+          candidate.happySessionId === query.agentId
+          || candidate.serverSessionId === query.agentId
+          || candidate.sessionUid === query.agentId
+          || candidate.tag === query.agentId
+        ));
+        return reply.code(exists ? 403 : 404).send({
+          error: exists ? 'agent api is only available for happy-agent sessions' : 'no such session',
+        });
+      }
+      sessionKey = agentWireSessionKey(summary, query.agentId);
+      aliases = new Set(agentWireSessionAliases(summary));
+    }
+
+    const lastEventHeader = request.headers['last-event-id'];
+    const lastEventId = typeof lastEventHeader === 'string'
+      && /^\d{1,15}$/.test(lastEventHeader)
+      && Number.isSafeInteger(Number(lastEventHeader))
+      ? Number(lastEventHeader)
+      : null;
+
+    reply.hijack();
+    const raw = reply.raw;
+    const socket = request.raw.socket;
+    raw.writeHead(200, {
+      ...CORS_HEADERS,
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      'connection': 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+
+    let cleaned = false;
+    let subscriber: AgentApiSseSubscriber | undefined;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      if (subscriber) {
+        subscriber.closed = true;
+        clearInterval(subscriber.heartbeat);
+        agentApiSseSubscribers.delete(subscriber);
+      }
+      raw.off('close', cleanup);
+      raw.off('error', cleanup);
+      request.raw.off('aborted', cleanup);
+      socket?.off('close', cleanup);
+      try {
+        if (!raw.destroyed) raw.end();
+      } catch {
+        // The peer is already gone.
+      }
+    };
+    const write = (chunk: string): void => {
+      if (!subscriber || subscriber.closed || cleaned || raw.destroyed) return;
+      if (raw.writableLength > AGENT_API_MAX_BUFFERED_BYTES) {
+        logger.warn('[agent-api] slow sse reader disconnected');
+        cleanup();
+        return;
+      }
+      try {
+        raw.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+    const heartbeat = setInterval(() => write(': keepalive\n\n'), AGENT_API_KEEPALIVE_MS);
+    (heartbeat as unknown as { unref?: () => void }).unref?.();
+    subscriber = { sessionKey, aliases, write, closed: false, close: cleanup, heartbeat };
+    agentApiSseSubscribers.add(subscriber);
+
+    raw.on('close', cleanup);
+    raw.on('error', cleanup);
+    request.raw.on('aborted', cleanup);
+    socket?.once('close', cleanup);
+
+    write('retry: 2000\n\n');
+
+    if (lastEventId !== null && lastEventId >= 0 && lastEventId >= agentApiDroppedBefore - 1) {
+      for (const event of agentApiEventHistory) {
+        if (event.seq <= lastEventId) continue;
+        if (sessionKey !== null && event.sessionId !== sessionKey && !aliases.has(event.sessionId)) continue;
+        sendAgentApiEventToSubscriber(subscriber, event);
+      }
+    }
+    logger.debug(
+      `[agent-api] sse open agent=${query.agentId ?? '*'} resumed=${lastEventId !== null} from=${clientAddress(request)}`,
+    );
+  });
+
+  const broadcastAgentApiEvent = (sessionId: string, event: Record<string, unknown>): void => {
+    const type = typeof event.type === 'string' && event.type.length > 0 && !/[\r\n]/.test(event.type)
+      ? event.type
+      : null;
+    if (!type) return;
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, sessionId);
+    if (!summary) {
+      // The daemon learns the happy-agent flavor from its session summary; events from a process
+      // that is not registered as happy-agent are never exposed on this path.
+      const known = sessions.find((candidate) => (
+        candidate.happySessionId === sessionId
+        || candidate.serverSessionId === sessionId
+        || candidate.sessionUid === sessionId
+        || candidate.tag === sessionId
+      ));
+      if (known) return;
+    }
+    const sessionKey = summary ? agentWireSessionKey(summary, sessionId) : sessionId;
+    const seq = ++agentApiEventSeq;
+    agentApiLastSeq.set(sessionKey, seq);
+    const data = JSON.stringify({ ...event, cursor: String(seq) });
+    const buffered: AgentApiBufferedEvent = { seq, sessionId: sessionKey, type, data };
+    agentApiEventHistory.push(buffered);
+    agentApiEventBytes += data.length;
+    while (
+      agentApiEventHistory.length > AGENT_API_STREAM_MAX_EVENTS
+      || agentApiEventBytes > AGENT_API_STREAM_MAX_BYTES
+    ) {
+      const evicted = agentApiEventHistory.shift();
+      if (!evicted) break;
+      agentApiEventBytes -= evicted.data.length;
+      agentApiDroppedBefore = Math.max(agentApiDroppedBefore, evicted.seq + 1);
+    }
+    for (const subscriber of agentApiSseSubscribers) {
+      if (
+        subscriber.sessionKey !== null
+        && subscriber.sessionKey !== sessionKey
+        && !subscriber.aliases.has(sessionId)
+      ) {
+        continue;
+      }
+      sendAgentApiEventToSubscriber(subscriber, buffered);
+    }
+  };
 
   /**
    * Happy Harness-only AgentWire event stream over SSE.
@@ -2484,6 +2810,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   return {
     port,
     broadcast,
+    broadcastAgentApiEvent,
     stop: async () => {
       // Close readers first: `app.close()` waits for open connections, and a subscriber that
       // never reconnects would hold the port open past the daemon's shutdown.
@@ -2500,6 +2827,10 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         subscriber.close();
       }
       agentWireSubscribers.clear();
+      for (const subscriber of [...agentApiSseSubscribers]) {
+        subscriber.close();
+      }
+      agentApiSseSubscribers.clear();
       await app.close();
     },
   };

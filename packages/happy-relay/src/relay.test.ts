@@ -1001,3 +1001,60 @@ describe('relay agentwire streaming', () => {
         expect(await activeRead).toBe(true);
     });
 });
+
+describe('relay Agent API streaming', () => {
+    it('advertises agent-api-sse and refuses the stream for an older daemon', async () => {
+        relay = startRelay({ port: 0 });
+        const health = await (await fetch(`http://127.0.0.1:${relay.port}/health`)).json() as { features: string[] };
+        expect(health.features).toContain('agent-api-sse');
+
+        const old = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => old.frames.some((f) => f.t === 'ok'));
+        const refused = await fetch(`http://127.0.0.1:${relay.port}/r/${old.tag}/v0/events/stream`);
+        expect(refused.status).toBe(501);
+        expect(await refused.json()).toMatchObject({ error: 'agent-api-sse-unsupported' });
+        await Bun.sleep(30);
+        expect(old.frames.some((f) => f.t === 'http' || f.t === 'shttp-open')).toBe(false);
+    });
+
+    it('streams the official /v0/events/stream path through shttp frames', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agent-api-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const first = 'event: run.started\ndata: {"type":"run.started"}\n\n';
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-head', id: msg.id, status: 200,
+                    headers: { 'content-type': 'text/event-stream; charset=utf-8', 'x-accel-buffering': 'no' },
+                }));
+                d.ws.send(JSON.stringify({ t: 'shttp-data', id: msg.id, d: Buffer.from(first).toString('base64') }));
+            }
+        });
+        const resPromise = fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/v0/events/stream?agentId=agent-1`, {
+            headers: { authorization: 'Bearer test', accept: 'text/event-stream' },
+        });
+        await until(() => d.frames.some((f) => f.t === 'shttp-open'));
+        expect(d.frames.find((f) => f.t === 'shttp-open')).toMatchObject({
+            method: 'GET',
+            path: '/v0/events/stream?agentId=agent-1',
+        });
+        const res = await resPromise;
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toContain('text/event-stream');
+        expect(new TextDecoder().decode((await res.body!.getReader().read()).value)).toBe(first);
+    });
+
+    it('rejects websocket upgrades on the Agent API event stream', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agent-api-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const res = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/v0/events/stream`, {
+            headers: { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' },
+        });
+        expect(res.status).toBe(426);
+        expect(await res.json()).toMatchObject({ error: 'agent-api-sse-only' });
+    });
+});
+

@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { logger } from '@/ui/logger';
+import type { AgentApiRequest, AgentApiResponse } from './agentApiTypes';
 
 export interface DaemonSocketMessage {
-    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'memory-request' | 'memory-response' | 'rpc-result';
+    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'agent-api-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'memory-request' | 'memory-response' | 'rpc-result' | 'agent-api' | 'agent-api-result';
     sessionId?: string;
     pid?: number;
     sessionTag?: string;
@@ -31,7 +32,7 @@ export interface DaemonSocketMessage {
     /** For `lan-delivered`: which message, and whether the session routed it. */
     localId?: string;
     delivered?: boolean;
-    /** For `profile-request` / `profile-response`: one request/answer pair over the session socket. */
+    /** For `profile-request` / `profile-response` and agent-api: one request/answer pair over the session socket. */
     requestId?: string;
     /** For `memory-request`: the operation payload handled by the daemon's memory service. */
     request?: unknown;
@@ -81,6 +82,12 @@ export type LanDeliveryHandler = (
     delivered: boolean,
 ) => void;
 
+/** A Happy Harness session forwarding one new Agent API event for the daemon SSE stream. */
+export type AgentApiEventHandler = (
+    sessionId: string | null,
+    event: Record<string, unknown>,
+) => void;
+
 const SOCKET_BASE = process.env.HAPPY_HOME_DIR || join(homedir(), '.happy');
 const SOCKET_PATH = join(SOCKET_BASE, 'daemon.sock');
 const HEARTBEAT_TIMEOUT_MS = 12_000; // 12s without heartbeat = dead (2x heartbeat interval)
@@ -95,6 +102,8 @@ export function startUnixSocketServer(callbacks: {
     onSessionDisconnect: SessionDisconnectHandler;
     onSessionEvent: SessionEventHandler;
     onLanDelivery: LanDeliveryHandler;
+    /** Happy Harness Agent API live events (only happy-agent sessions send these). */
+    onAgentApiEvent?: AgentApiEventHandler;
     /** Resolve a profile-vault request for a registered session; answer travels back on the socket. */
     onProfileRequest?: (
         address: { sessionId: string | null; sessionTag: string | null },
@@ -123,6 +132,12 @@ export function startUnixSocketServer(callbacks: {
         params: string,
         timeoutMs?: number,
     ) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>;
+    /** Sends one Happy Harness Agent API request to the live session process. */
+    requestAgentApi: (
+        sessionId: string,
+        request: AgentApiRequest,
+        timeoutMs?: number,
+    ) => Promise<AgentApiResponse>;
 } {
     /** Set of session IDs with active socket connections. Survives daemon restart gaps. */
     const connectedSessions = new Set<string>();
@@ -137,10 +152,21 @@ export function startUnixSocketServer(callbacks: {
         resolve: (value: { ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }) => void;
         timer: ReturnType<typeof setTimeout>;
     }>();
+    const pendingAgentApi = new Map<string, {
+        socket: Socket;
+        resolve: (value: AgentApiResponse) => void;
+        timer: ReturnType<typeof setTimeout>;
+    }>();
     const settlePendingForSocket = (socket: Socket, error: string) => {
         for (const [id, pending] of pendingRpc) {
             if (pending.socket !== socket) continue;
             pendingRpc.delete(id);
+            clearTimeout(pending.timer);
+            pending.resolve({ ok: false, error, reason: 'error' });
+        }
+        for (const [id, pending] of pendingAgentApi) {
+            if (pending.socket !== socket) continue;
+            pendingAgentApi.delete(id);
             clearTimeout(pending.timer);
             pending.resolve({ ok: false, error, reason: 'error' });
         }
@@ -229,6 +255,11 @@ export function startUnixSocketServer(callbacks: {
                                 callbacks.onSessionEvent(state.sessionId, msg.event);
                             }
                             break;
+                        case 'agent-api-event':
+                            if (state.sessionId && msg.event && callbacks.onAgentApiEvent) {
+                                callbacks.onAgentApiEvent(state.sessionId, msg.event);
+                            }
+                            break;
                         case 'lan-delivered':
                             if (state.sessionId && typeof msg.localId === 'string') {
                                 callbacks.onLanDelivery(state.sessionId, msg.localId, msg.delivered === true);
@@ -242,6 +273,17 @@ export function startUnixSocketServer(callbacks: {
                             clearTimeout(pending.timer);
                             pending.resolve(msg.ok === false
                                 ? { ok: false, error: typeof msg.error === 'string' ? msg.error : 'session rpc failed', reason: 'error' }
+                                : { ok: true, ...(msg.result !== undefined ? { result: msg.result } : {}) });
+                            break;
+                        }
+                        case 'agent-api-result': {
+                            if (typeof msg.requestId !== 'string') break;
+                            const pending = pendingAgentApi.get(msg.requestId);
+                            if (!pending) break;
+                            pendingAgentApi.delete(msg.requestId);
+                            clearTimeout(pending.timer);
+                            pending.resolve(msg.ok === false
+                                ? { ok: false, error: typeof msg.error === 'string' ? msg.error : 'agent api failed', reason: 'error' }
                                 : { ok: true, ...(msg.result !== undefined ? { result: msg.result } : {}) });
                             break;
                         }
@@ -355,6 +397,28 @@ export function startUnixSocketServer(callbacks: {
                     socket.write(`${JSON.stringify({ type: 'rpc', rpcId, rpc: { method, params } })}\n`);
                 } catch (error) {
                     pendingRpc.delete(rpcId);
+                    clearTimeout(timer);
+                    resolve({ ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' });
+                }
+            });
+        },
+        requestAgentApi: (sessionId, request, timeoutMs = 60_000) => {
+            const socket = liveSocketFor(sessionId);
+            if (!socket) {
+                return Promise.resolve({ ok: false, error: 'no live session by that id on this machine', reason: 'absent' } as AgentApiResponse);
+            }
+            const requestId = randomUUID();
+            return new Promise((resolve) => {
+                const timer = setTimeout(() => {
+                    if (!pendingAgentApi.delete(requestId)) return;
+                    resolve({ ok: false, error: 'agent api request timed out', reason: 'timeout' });
+                }, timeoutMs);
+                timer.unref?.();
+                pendingAgentApi.set(requestId, { socket, resolve, timer });
+                try {
+                    socket.write(`${JSON.stringify({ type: 'agent-api', requestId, request })}\n`);
+                } catch (error) {
+                    pendingAgentApi.delete(requestId);
                     clearTimeout(timer);
                     resolve({ ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' });
                 }

@@ -1,0 +1,162 @@
+import { describe, expect, it, vi } from 'vitest';
+import { HappyHarnessAgentApi } from './agentApi';
+import type { AgentWireMode } from '@slopus/happy-wire';
+
+const mode: AgentWireMode = {
+    providerId: 'happy',
+    modelId: 'deepseek-flash',
+    effort: 'medium',
+    serviceTier: null,
+    permissionMode: 'auto',
+};
+
+function makeApi(overrides: Partial<ConstructorParameters<typeof HappyHarnessAgentApi>[0]> = {}) {
+    const delivered: any[] = [];
+    const abort = vi.fn(async () => {});
+    const api = new HappyHarnessAgentApi({
+        sessionId: 'session-1',
+        workspaceId: '/work/repo',
+        getTitle: () => 'Cache fix',
+        getMode: () => mode,
+        isWorking: () => true,
+        getSubagents: () => [{
+            id: 'child-1',
+            workspaceId: '/work/repo',
+            parentAgentId: 'agent-main',
+            title: 'Explore',
+            status: 'working',
+            updatedAt: 12,
+        }],
+        readEntries: async () => [],
+        deliverUserMessage: async (message) => { delivered.push(message); },
+        abort,
+        now: () => 1234,
+        ...overrides,
+    });
+    return { api, delivered, abort };
+}
+
+describe('HappyHarnessAgentApi', () => {
+    it('serves bootstrap from live Happy Harness state', async () => {
+        const { api } = makeApi();
+        const answer = await api.handle({ op: 'bootstrap' });
+        expect(answer.ok).toBe(true);
+        if (!answer.ok) return;
+        expect(answer.result).toMatchObject({
+            agent: {
+                id: 'session-1',
+                workspaceId: '/work/repo',
+                title: 'Cache fix',
+                status: 'working',
+                canSendMessages: true,
+                updatedAt: 1234,
+            },
+            mode,
+            draft: null,
+            pending: [],
+            subagents: [{ id: 'child-1', title: 'Explore', status: 'working' }],
+            slashCommands: [],
+        });
+    });
+
+    it('projects the legacy session history into runs when serving messages', async () => {
+        const { api } = makeApi({
+            readEntries: async () => [
+                { id: 'u1', at: 100, body: { role: 'user', content: { type: 'text', text: 'Hello' } } },
+                {
+                    id: 'e0', at: 100,
+                    body: { role: 'session', content: { id: 'e0', time: 100, role: 'agent', turn: 't1', ev: { t: 'turn-start' } } },
+                },
+                {
+                    id: 'e1', at: 101,
+                    body: { role: 'session', content: { id: 'e1', time: 101, role: 'agent', turn: 't1', ev: { t: 'text', text: 'Hi' } } },
+                },
+            ],
+        });
+        const answer = await api.handle({ op: 'messages', limit: 10 });
+        expect(answer.ok).toBe(true);
+        if (!answer.ok) return;
+        const result = answer.result as { runs: any[]; hasMore: boolean };
+        expect(result.hasMore).toBe(false);
+        expect(result.runs[0].messages[1].content[0]).toEqual({ type: 'text', text: 'Hi' });
+    });
+
+    it('pages runs by cursor/limit and can omit heavy tool results', async () => {
+        const entries: any[] = [];
+        for (let index = 1; index <= 4; index += 1) {
+            entries.push(
+                { id: `s${index}`, at: index * 10, body: { role: 'session', content: { id: `s${index}`, time: index * 10, role: 'agent', turn: `t${index}`, ev: { t: 'turn-start' } } } },
+                { id: `c${index}`, at: index * 10 + 1, body: { role: 'session', content: { id: `c${index}`, time: index * 10 + 1, role: 'agent', turn: `t${index}`, ev: { t: 'tool-call-start', call: `call${index}`, name: 'read_file', args: {} } } } },
+                { id: `r${index}`, at: index * 10 + 2, body: { role: 'session', content: { id: `r${index}`, time: index * 10 + 2, role: 'agent', turn: `t${index}`, ev: { t: 'tool-call-end', call: `call${index}`, result: 'big result' } } } },
+                { id: `e${index}`, at: index * 10 + 3, body: { role: 'session', content: { id: `e${index}`, time: index * 10 + 3, role: 'agent', turn: `t${index}`, ev: { t: 'turn-end', status: 'completed' } } } },
+            );
+        }
+        const { api } = makeApi({ readEntries: async () => entries });
+
+        const latest = await api.handle({ op: 'messages', limit: 2 });
+        expect(latest.ok).toBe(true);
+        if (!latest.ok) return;
+        expect((latest.result as any).runs.map((run: any) => run.id)).toEqual(['turn:t3', 'turn:t4']);
+        expect((latest.result as any).hasMore).toBe(true);
+
+        const before = await api.handle({ op: 'messages', before: 'turn:t3', limit: 2 });
+        expect((before as any).result.runs.map((run: any) => run.id)).toEqual(['turn:t1', 'turn:t2']);
+        expect((before as any).result.hasMore).toBe(false);
+
+        const after = await api.handle({ op: 'messages', after: 'turn:t2', limit: 1 });
+        expect((after as any).result.runs.map((run: any) => run.id)).toEqual(['turn:t3']);
+        expect((after as any).result.hasMore).toBe(true);
+
+        const light = await api.handle({ op: 'messages', limit: 1, omitToolData: true });
+        expect((light as any).result.runs[0].messages[0].content[0]).toMatchObject({ type: 'tool_call', status: 'completed' });
+        expect((light as any).result.runs[0].messages[0].content[0].result).toBeUndefined();
+    });
+
+    it('maps send text, images and mode into the existing user-message delivery', async () => {
+        const { api, delivered } = makeApi();
+        const answer = await api.handle({
+            op: 'send',
+            body: {
+                id: 'msg-1',
+                text: 'Look at this',
+                delivery: 'steer',
+                content: [
+                    { type: 'image', mimeType: 'image/png', data: 'YWJj' },
+                ],
+                mode: {
+                    providerId: 'happy',
+                    modelId: 'deepseek-flash',
+                    effort: 'high',
+                    serviceTier: null,
+                    permissionMode: 'full_access',
+                },
+            },
+        });
+        expect(answer.ok).toBe(true);
+        expect(delivered).toHaveLength(1);
+        const message = delivered[0];
+        expect(message.localKey).toBe('msg-1');
+        expect(message.content).toMatchObject({
+            type: 'content',
+            blocks: [
+                { type: 'text', text: 'Look at this' },
+                { type: 'file', name: 'image-1.png', mimeType: 'image/png', data: 'YWJj' },
+            ],
+        });
+        expect(message.meta).toMatchObject({
+            model: 'deepseek-flash',
+            effort: 'high',
+            permissionMode: 'bypassPermissions',
+            steering: true,
+        });
+    });
+
+    it('rejects empty sends and forwards abort', async () => {
+        const { api, abort } = makeApi();
+        const empty = await api.handle({ op: 'send', body: {} });
+        expect(empty).toMatchObject({ ok: false, reason: 'invalid' });
+        const aborted = await api.handle({ op: 'abort' });
+        expect(aborted.ok).toBe(true);
+        expect(abort).toHaveBeenCalledTimes(1);
+    });
+});

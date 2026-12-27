@@ -439,18 +439,27 @@ const TAG_RE = /^[0-9a-f]{32}$/;
  */
 const DIRECTORY_BROADCAST_DELAY_MS = 50;
 const HOP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive']);
-const RELAY_FEATURES = ['agentwire-sse'] as const;
+const RELAY_FEATURES = ['agentwire-sse', 'agent-api-sse'] as const;
 
 /** The Happy Harness-only path namespace; legacy `/lan/...` forwarding is untouched. */
 const AGENTWIRE_PATH_PREFIX = '/agentwire/';
+/** Official Happy Harness Agent API event stream path. */
+const AGENT_API_STREAM_PATH = '/v0/events/stream';
+type AgentStreamKind = 'agentwire' | 'agent-api';
 /** Flow-control window for one streamed response; the daemon stops sending past this credit. */
 const AGENTWIRE_STREAM_WINDOW_BYTES = 256 * 1024;
 const AGENTWIRE_STREAM_MAX_CHUNK_BYTES = 128 * 1024;
 const AGENTWIRE_MAX_STREAMS_PER_DAEMON = 32;
 
-function isAgentWirePath(path: string): boolean {
+function agentStreamKind(path: string): AgentStreamKind | null {
     const pathname = path.split('?')[0];
-    return pathname === '/agentwire' || pathname.startsWith(AGENTWIRE_PATH_PREFIX);
+    if (pathname === '/agentwire' || pathname.startsWith(AGENTWIRE_PATH_PREFIX)) return 'agentwire';
+    if (pathname === AGENT_API_STREAM_PATH) return 'agent-api';
+    return null;
+}
+
+function agentStreamFeature(kind: AgentStreamKind): typeof RELAY_FEATURES[number] {
+    return kind === 'agentwire' ? 'agentwire-sse' : 'agent-api-sse';
 }
 
 /**
@@ -1168,18 +1177,22 @@ export function startRelay(options: RelayOptions): RelayHandle {
             if (!daemon) return json(502, { error: 'offline' });
 
             if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-                // The AgentWire namespace is SSE-only; legacy socket proxying stays on `/lan/...`.
-                if (isAgentWirePath(rest)) return json(426, { error: 'agentwire-sse-only' });
+                // The Agent API / AgentWire streams are SSE-only; legacy socket proxying stays on `/lan/...`.
+                const upgradeStreamKind = agentStreamKind(rest);
+                if (upgradeStreamKind === 'agentwire') return json(426, { error: 'agentwire-sse-only' });
+                if (upgradeStreamKind === 'agent-api') return json(426, { error: 'agent-api-sse-only' });
                 const ok = srv.upgrade(req, { data: { kind: 'client', tag, id: 0, path: rest, ip } as SocketData });
                 return ok ? undefined : json(400, { error: 'upgrade' });
             }
 
-            if (isAgentWirePath(rest)) {
+            const streamKind = agentStreamKind(rest);
+            if (streamKind) {
                 // Capability negotiation is explicit: an older daemon that did not advertise the
                 // streaming feature gets a clean unsupported answer instead of the legacy buffered
                 // path, which would sit until its 12s/15s timeout and never deliver SSE chunks.
-                if (!daemon.capabilities.includes('agentwire-sse')) {
-                    return json(501, { error: 'agentwire-sse-unsupported' });
+                const streamFeature = agentStreamFeature(streamKind);
+                if (!daemon.capabilities.includes(streamFeature)) {
+                    return json(501, { error: `${streamFeature}-unsupported` });
                 }
                 const activeStreams = [...daemon.pending.values()].filter((pending) => pending.stream && !pending.stream.closed).length;
                 if (activeStreams >= AGENTWIRE_MAX_STREAMS_PER_DAEMON) {

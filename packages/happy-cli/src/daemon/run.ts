@@ -4216,7 +4216,7 @@ export async function startDaemon(): Promise<void> {
     // Start Unix Domain Socket server for real-time daemon ↔ session IPC.
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
-    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc } = startUnixSocketServer({
+    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc, requestAgentApi } = startUnixSocketServer({
       onMemoryRequest: async (address, request) => {
         const raw = request.request as { op?: unknown; childAgentId?: unknown } | null | undefined;
         const childAgentId = typeof raw?.childAgentId === 'string' && raw.childAgentId.trim()
@@ -4371,6 +4371,13 @@ export async function startDaemon(): Promise<void> {
         lanServer?.broadcast('delivered', { sessionId, localId, delivered });
         if (!delivered) {
           logger.debug(`[DAEMON RUN] LAN user message ${localId} rejected by ${sessionId}`);
+        }
+      },
+      onAgentApiEvent(sessionId, event) {
+        // Live Happy Harness Agent API events are only produced by happy-agent session processes;
+        // the LAN server resolves the session summary and fans out to `/v0/events/stream`.
+        if (sessionId) {
+          lanServer?.broadcastAgentApiEvent(sessionId, event);
         }
       },
       onSessionHello(_sock, msg) {
@@ -5144,6 +5151,13 @@ export async function startDaemon(): Promise<void> {
                 return { ok: false, error: 'no live session by that id on this machine', reason: 'absent' };
               }
               return requestSessionRpc(target, method, params);
+            },
+            onAgentApiRequest: async ({ sessionId, request }) => {
+              const target = namesOfLiveSession(sessionId).find((name) => isSessionConnected(name));
+              if (!target) {
+                return { ok: false, error: 'no live happy-agent session by that id on this machine', reason: 'absent' };
+              }
+              return requestAgentApi(target, request);
             },
             onMachineRpc: async ({ method, params }) => {
               const client = apiMachineRef;

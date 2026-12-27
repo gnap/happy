@@ -238,3 +238,80 @@ describe('unix socket server: adopted identity', () => {
     }
   });
 });
+
+
+describe('unix socket server: Happy Harness Agent API request', () => {
+  let home: string;
+  let stop: (() => Promise<void>) | undefined;
+  const clients: Socket[] = [];
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'happy-usock-agentapi-'));
+    process.env.HAPPY_HOME_DIR = home;
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    clients.splice(0).forEach((client) => client.destroy());
+    await stop?.();
+    rmSync(home, { recursive: true, force: true });
+    delete process.env.HAPPY_HOME_DIR;
+  });
+
+  it('round-trips an agent-api request/response over the session socket', async () => {
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const server = startUnixSocketServer({
+      onSessionHello: () => {},
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+    });
+    stop = server.stop;
+    await wait(50);
+    const client = createConnection(server.socketPath);
+    clients.push(client);
+    await new Promise<void>((resolve) => client.once('connect', () => resolve()));
+    client.write(`${JSON.stringify({ type: 'hello', sessionId: 'happy-1', sessionTag: 'happy-tag', pid: 100 })}\n`);
+    client.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === 'agent-api') {
+          client.write(`${JSON.stringify({ type: 'agent-api-result', requestId: msg.requestId, ok: true, result: { agent: { id: 'happy-1' } } })}\n`);
+        }
+      }
+    });
+    await wait(50);
+    const answer = await server.requestAgentApi('happy-1', { op: 'bootstrap' });
+    expect(answer).toMatchObject({ ok: true, result: { agent: { id: 'happy-1' } } });
+  });
+
+  it('forwards agent-api-event frames from a registered happy-agent process', async () => {
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const events: Array<{ sessionId: string | null; event: Record<string, unknown> }> = [];
+    const server = startUnixSocketServer({
+      onSessionHello: () => {},
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+      onAgentApiEvent: (sessionId, event) => events.push({ sessionId, event }),
+    });
+    stop = server.stop;
+    await wait(50);
+    const client = createConnection(server.socketPath);
+    clients.push(client);
+    await new Promise<void>((resolve) => client.once('connect', () => resolve()));
+    client.write(`${JSON.stringify({ type: 'hello', sessionId: 'happy-1', sessionTag: 'happy-tag', pid: 100 })}\n`);
+    await wait(30);
+    client.write(`${JSON.stringify({
+      type: 'agent-api-event',
+      event: { type: 'run.started', payload: { agentId: 'happy-1', run: { id: 'turn:t1', status: 'running' } } },
+    })}\n`);
+    await wait(50);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      sessionId: 'happy-1',
+      event: { type: 'run.started', payload: { agentId: 'happy-1' } },
+    });
+  });
+});

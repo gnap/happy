@@ -1,0 +1,466 @@
+import {
+  type AgentWireBlock,
+  type AgentWireEventEnvelope,
+  type AgentWireKnownEvent,
+  type AgentWireMessage,
+  type AgentWireRun,
+  type AgentWireToolCallBlock,
+  type SessionEnvelope,
+} from '@slopus/happy-wire';
+import type { UserMessage } from '@/api/types';
+
+type DistributeWithoutCursor<T> = T extends { cursor?: unknown }
+  ? Omit<T, 'cursor'>
+  : never;
+export type HappyHarnessAgentApiOutgoingEvent = DistributeWithoutCursor<AgentWireKnownEvent>;
+
+export type HappyHarnessAgentApiEventProducerOptions = {
+  sessionId: string;
+  emit: (event: AgentWireEventEnvelope) => void;
+  now?: () => number;
+};
+
+type TurnState = {
+  key: string;
+  run: AgentWireRun;
+  assistant: AgentWireMessage | null;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function snapshotMessage(message: AgentWireMessage): AgentWireMessage {
+  return {
+    ...message,
+    metadata: { ...message.metadata },
+    content: message.content.map((block) => ({ ...block })) as AgentWireBlock[],
+  };
+}
+
+function snapshotRun(run: AgentWireRun): AgentWireRun {
+  const { messages: _messages, ...rest } = run;
+  return { ...rest };
+}
+
+function resultIsError(result: unknown): boolean {
+  return asRecord(result)?.isError === true;
+}
+
+function resultValue(result: unknown): unknown {
+  const record = asRecord(result);
+  if (record && record.isError === true && 'result' in record) return record.result;
+  return result;
+}
+
+function userBlocksFromMessage(message: UserMessage): AgentWireBlock[] {
+  const content = message.content;
+  if (content.type === 'text') {
+    return content.text.trim().length > 0 ? [{ type: 'text', text: content.text }] : [];
+  }
+  if (content.type !== 'content') return [];
+  const blocks: AgentWireBlock[] = [];
+  for (const block of content.blocks) {
+    if (block.type === 'text') {
+      if (block.text.trim().length > 0) blocks.push({ type: 'text', text: block.text });
+      continue;
+    }
+    if (block.type === 'file') {
+      if (block.mimeType.toLowerCase().startsWith('image/')) {
+        blocks.push({
+          type: 'image',
+          mimeType: block.mimeType,
+          data: block.data,
+          ...(block.width !== undefined ? { width: block.width } : {}),
+          ...(block.height !== undefined ? { height: block.height } : {}),
+        });
+      } else {
+        blocks.push({
+          type: 'file',
+          attachment: block.name,
+          name: block.name,
+          mimeType: block.mimeType,
+          size: block.size,
+          ...(block.width !== undefined ? { width: block.width } : {}),
+          ...(block.height !== undefined ? { height: block.height } : {}),
+        });
+      }
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Turns the Happy Harness's live session envelopes into Agent API events.
+ *
+ * The legacy log remains the durable history (and `/messages` projects it), while this emits the
+ * same messages/runs as they are produced so new clients can follow a turn without polling. It is
+ * intentionally stateless beyond the current turn: a reconnect resyncs history through `/messages`
+ * and continues from the stream.
+ */
+export class HappyHarnessAgentApiEventProducer {
+  private readonly turns = new Map<string, TurnState>();
+  private readonly compactions = new Map<string, AgentWireMessage>();
+  private readonly pendingUserMessageIds: string[] = [];
+  private readonly now: () => number;
+
+  constructor(private readonly options: HappyHarnessAgentApiEventProducerOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  private emit(event: HappyHarnessAgentApiOutgoingEvent): void {
+    this.options.emit(event as AgentWireEventEnvelope);
+  }
+
+  private turnKey(envelope: SessionEnvelope): string | null {
+    if (!envelope.turn) return null;
+    return envelope.subagent ? `${envelope.subagent}\u0000${envelope.turn}` : envelope.turn;
+  }
+
+  private turnAgentId(envelope: SessionEnvelope): string {
+    return envelope.subagent ?? this.options.sessionId;
+  }
+
+  private ensureTurn(envelope: SessionEnvelope, turnKey: string, emitStarted: boolean): TurnState {
+    const key = `${envelope.subagent ?? ''}\u0000${turnKey}`;
+    const existing = this.turns.get(key);
+    if (existing) return existing;
+    const runId = envelope.subagent
+      ? `turn:${envelope.subagent}:${envelope.turn}`
+      : `turn:${envelope.turn}`;
+    const run: AgentWireRun = {
+      id: runId,
+      status: 'running',
+      startedAt: envelope.time,
+      messages: [],
+    };
+    const state: TurnState = { key, run, assistant: null };
+    this.turns.set(key, state);
+    if (emitStarted) {
+      this.emit({
+        type: 'run.started',
+        payload: {
+          agentId: this.turnAgentId(envelope),
+          run: snapshotRun(run),
+          acceptedMessageIds: this.pendingUserMessageIds.length > 0
+            ? this.pendingUserMessageIds.splice(0)
+            : null,
+        },
+      });
+      if (!envelope.subagent) {
+        this.emitAgentUpdated({ status: 'working' });
+      }
+    }
+    return state;
+  }
+
+  private ensureAssistant(turn: TurnState, envelope: SessionEnvelope): AgentWireMessage {
+    if (turn.assistant) return turn.assistant;
+    const message: AgentWireMessage = {
+      id: `turn:${turn.run.id}:assistant`,
+      role: 'agent',
+      createdAt: envelope.time,
+      metadata: {},
+      content: [],
+      runId: turn.run.id,
+    };
+    turn.assistant = message;
+    turn.run.messages = [...(turn.run.messages ?? []), message];
+    this.emit({
+      type: 'message.created',
+      payload: {
+        agentId: this.turnAgentId(envelope),
+        runId: turn.run.id,
+        message: snapshotMessage(message),
+      },
+    });
+    return message;
+  }
+
+  private updateAssistant(turn: TurnState, envelope: SessionEnvelope): void {
+    if (!turn.assistant) return;
+    this.emit({
+      type: 'message.updated',
+      payload: {
+        agentId: this.turnAgentId(envelope),
+        runId: turn.run.id,
+        message: snapshotMessage(turn.assistant),
+      },
+    });
+  }
+
+  private emitAgentUpdated(changes: Record<string, unknown>): void {
+    this.emit({
+      type: 'agent.updated',
+      payload: { agentId: this.options.sessionId, changes },
+    });
+  }
+
+  /** Public for mode/config updates that do not arrive as a session envelope. */
+  onAgentUpdated(changes: Record<string, unknown>): void {
+    if (Object.keys(changes).length === 0) return;
+    this.emitAgentUpdated(changes);
+  }
+
+  onUserMessage(message: UserMessage): void {
+    const blocks = userBlocksFromMessage(message);
+    if (blocks.length === 0) return;
+    const id = message.localKey ?? `user:${this.now()}`;
+    const agentMessage: AgentWireMessage = {
+      id,
+      role: 'user',
+      createdAt: this.now(),
+      metadata: {},
+      content: blocks,
+      status: 'accepted',
+      delivery: (message.meta as { steering?: boolean } | undefined)?.steering === true ? 'steer' : 'queue',
+      mode: null,
+      runId: null,
+      profile: null,
+    } as AgentWireMessage;
+    this.pendingUserMessageIds.push(id);
+    this.emit({
+      type: 'message.created',
+      payload: {
+        agentId: this.options.sessionId,
+        runId: null,
+        message: snapshotMessage(agentMessage),
+      },
+    });
+  }
+
+  onEnvelope(envelope: SessionEnvelope): void {
+    const ev = asRecord(envelope.ev);
+    if (!ev) return;
+    const agentId = this.turnAgentId(envelope);
+    const turnKey = this.turnKey(envelope);
+
+    if (ev.t === 'turn-start' && turnKey) {
+      this.ensureTurn(envelope, turnKey, true);
+      return;
+    }
+
+    if (ev.t === 'text' && turnKey) {
+      const turn = this.ensureTurn(envelope, turnKey, false);
+      const assistant = this.ensureAssistant(turn, envelope);
+      const type = ev.thinking === true ? 'reasoning' : 'text';
+      if (ev.reset === true) {
+        assistant.content = assistant.content.filter((block) => block.type !== type);
+        this.updateAssistant(turn, envelope);
+        return;
+      }
+      if (typeof ev.text !== 'string' || ev.text.length === 0) return;
+      const lastIndex = assistant.content.length - 1;
+      const last = lastIndex >= 0 ? assistant.content[lastIndex] : undefined;
+      const blockIndex = last && last.type === type ? lastIndex : assistant.content.length;
+      const offset = last && last.type === type && typeof last.text === 'string' ? last.text.length : 0;
+      if (last && last.type === type && typeof last.text === 'string') {
+        assistant.content[blockIndex] = { ...last, text: `${last.text}${ev.text}` } as AgentWireBlock;
+      } else {
+        assistant.content.push({ type, text: ev.text } as AgentWireBlock);
+      }
+      this.emit({
+        type: 'message.delta',
+        payload: {
+          agentId,
+          runId: turn.run.id,
+          messageId: assistant.id,
+          blockIndex,
+          offset,
+          append: ev.text,
+        },
+      });
+      return;
+    }
+
+    if (ev.t === 'tool-call-start' && turnKey) {
+      const turn = this.ensureTurn(envelope, turnKey, false);
+      const assistant = this.ensureAssistant(turn, envelope);
+      const call = typeof ev.call === 'string' ? ev.call : '';
+      const existing = assistant.content.find((block) => block.type === 'tool_call' && block.id === call);
+      if (!existing) {
+        assistant.content.push({
+          type: 'tool_call',
+          id: call,
+          name: typeof ev.name === 'string' ? ev.name : 'tool',
+          status: 'running',
+          arguments: ev.args ?? {},
+        } as AgentWireBlock);
+        this.updateAssistant(turn, envelope);
+      }
+      return;
+    }
+
+    if (ev.t === 'tool-call-end' && turnKey) {
+      const turn = this.ensureTurn(envelope, turnKey, false);
+      const assistant = this.ensureAssistant(turn, envelope);
+      const call = typeof ev.call === 'string' ? ev.call : '';
+      const index = assistant.content.findIndex((block) => block.type === 'tool_call' && block.id === call);
+      const status = resultIsError(ev.result) ? 'failed' : 'completed';
+      const result = resultValue(ev.result);
+      if (index === -1) {
+        assistant.content.push({
+          type: 'tool_call',
+          id: call,
+          name: 'tool',
+          status,
+          arguments: {},
+          ...(result === undefined ? {} : { result }),
+        } as AgentWireBlock);
+      } else {
+        const existing = assistant.content[index] as AgentWireToolCallBlock;
+        assistant.content[index] = {
+          ...existing,
+          status,
+          ...(result === undefined ? {} : { result }),
+        } as AgentWireBlock;
+      }
+      this.updateAssistant(turn, envelope);
+      return;
+    }
+
+    if (ev.t === 'compaction') {
+      const compactionId = typeof ev.compactionId === 'string' ? ev.compactionId : `compaction:${envelope.id}`;
+      const messageId = `compaction:${compactionId}`;
+      const status = ev.status === 'failed'
+        ? 'failed'
+        : ev.status === 'running'
+          ? 'running'
+          : 'completed';
+      const completedAt = status === 'running'
+        ? null
+        : (typeof ev.completedAt === 'number' ? ev.completedAt : envelope.time);
+      const block: AgentWireBlock = {
+        type: 'compaction',
+        trigger: ev.trigger === 'manual' ? 'manual' : 'automatic',
+        tokensBefore: typeof ev.tokensBefore === 'number' ? ev.tokensBefore : null,
+        tokensAfter: status === 'completed' && typeof ev.tokensAfter === 'number' ? ev.tokensAfter : null,
+        failureReason: status === 'failed' ? (typeof ev.failureReason === 'string' ? ev.failureReason : 'Compaction failed') : null,
+        startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : envelope.time,
+        completedAt,
+        status,
+      } as AgentWireBlock;
+      const existing = this.compactions.get(messageId);
+      if (existing) {
+        existing.content = [block];
+        const run = turnKey
+          ? this.ensureTurn(envelope, turnKey, false).run
+          : this.turns.get(`${envelope.subagent ?? ''}\u0000${envelope.turn ?? ''}`)?.run;
+        this.emit({
+          type: 'message.updated',
+          payload: {
+            agentId,
+            runId: run?.id ?? existing.runId ?? null,
+            message: snapshotMessage(existing),
+          },
+        });
+        return;
+      }
+      const turn = turnKey ? this.ensureTurn(envelope, turnKey, false) : null;
+      const run = turn?.run ?? {
+        id: `standalone:${messageId}`,
+        status: 'completed',
+        startedAt: envelope.time,
+        endedAt: envelope.time,
+        kind: 'standalone',
+        messages: [],
+      };
+      const message: AgentWireMessage = {
+        id: messageId,
+        role: 'service',
+        createdAt: envelope.time,
+        metadata: {},
+        content: [block],
+        runId: run.id,
+      } as AgentWireMessage;
+      this.compactions.set(messageId, message);
+      this.emit({
+        type: 'message.created',
+        payload: { agentId, runId: run.id, message: snapshotMessage(message) },
+      });
+      return;
+    }
+
+    if (ev.t === 'service') {
+      const text = typeof ev.text === 'string' ? ev.text : '';
+      if (!text) return;
+      const failure = asRecord(ev.failure);
+      const message: AgentWireMessage = {
+        id: envelope.id,
+        role: 'service',
+        createdAt: envelope.time,
+        metadata: {},
+        content: [{ type: 'text', text }],
+        runId: turnKey ? this.ensureTurn(envelope, turnKey, false).run.id : `standalone:${envelope.id}`,
+        ...(failure ? {
+          failure: {
+            kind: typeof failure.kind === 'string' ? failure.kind : 'unknown',
+            message: text,
+            ...(typeof failure.providerId === 'string' ? { provider: { id: failure.providerId } } : {}),
+          },
+        } : {}),
+      } as AgentWireMessage;
+      this.emit({
+        type: 'message.created',
+        payload: { agentId, runId: message.runId ?? null, message: snapshotMessage(message) },
+      });
+      return;
+    }
+
+    if (ev.t === 'configuration') {
+      if (Array.isArray(ev.changes)) {
+        this.emitAgentUpdated({ configuration: ev.changes });
+      }
+      return;
+    }
+
+    if (ev.t === 'file') {
+      const image = asRecord(ev.image);
+      const block: AgentWireBlock = {
+        type: 'file',
+        attachment: typeof ev.ref === 'string' ? ev.ref : envelope.id,
+        name: typeof ev.name === 'string' ? ev.name : 'file',
+        ...(typeof ev.mimeType === 'string' ? { mimeType: ev.mimeType } : {}),
+        ...(typeof ev.size === 'number' ? { size: ev.size } : {}),
+        ...(image && typeof image.width === 'number' ? { width: image.width } : {}),
+        ...(image && typeof image.height === 'number' ? { height: image.height } : {}),
+        ...(image && typeof image.thumbhash === 'string' ? { thumbhash: image.thumbhash } : {}),
+      };
+      const message: AgentWireMessage = {
+        id: envelope.id,
+        role: 'user',
+        createdAt: envelope.time,
+        metadata: {},
+        content: [block],
+        status: 'accepted',
+        delivery: 'queue',
+        mode: null,
+        runId: null,
+        profile: null,
+      } as AgentWireMessage;
+      this.pendingUserMessageIds.push(message.id);
+      this.emit({
+        type: 'message.created',
+        payload: { agentId, runId: null, message: snapshotMessage(message) },
+      });
+      return;
+    }
+
+    if (ev.t === 'turn-end' && turnKey) {
+      const turn = this.ensureTurn(envelope, turnKey, false);
+      turn.run.status = ev.status === 'failed' ? 'failed' : ev.status === 'cancelled' ? 'settled' : 'completed';
+      turn.run.endedAt = envelope.time;
+      if (typeof ev.reason === 'string') turn.run.reason = ev.reason;
+      if (turn.assistant) this.updateAssistant(turn, envelope);
+      this.emit({
+        type: 'run.finished',
+        payload: { agentId, run: snapshotRun(turn.run) },
+      });
+      if (!envelope.subagent) {
+        this.emitAgentUpdated({ status: 'idle' });
+      }
+    }
+  }
+}

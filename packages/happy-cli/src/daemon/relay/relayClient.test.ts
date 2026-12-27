@@ -149,7 +149,7 @@ describe('startRelayClient agentwire streaming', () => {
       maxBackoffMs: 50,
     });
     const register = await relay.waitFor((frame) => frame.t === 'register');
-    expect(register.capabilities).toEqual(['agentwire-sse']);
+    expect(register.capabilities).toEqual(['agentwire-sse', 'agent-api-sse']);
     await waitFor(() => client!.isConnected());
 
     relay.send({
@@ -182,6 +182,57 @@ describe('startRelayClient agentwire streaming', () => {
       .map((frame) => Buffer.from(frame.d, 'base64').toString())
       .join('');
     expect(chunks).toBe('0123456789ABCDEF');
+  });
+
+  it('advertises agent-api-sse and streams /v0/events/stream local SSE chunks', async () => {
+    relay = await startFakeRelay(['ping', 'agentwire-sse', 'agent-api-sse']);
+    lan = await startLocalLan();
+    client = startRelayClient({
+      relayUrl: relay.relayUrl,
+      machineKey: new Uint8Array(32).fill(9),
+      lanPort: lan.port,
+      minBackoffMs: 20,
+      maxBackoffMs: 50,
+    });
+    await relay.waitFor((frame) => frame.t === 'register');
+    await waitFor(() => client!.isConnected());
+    relay.send({
+      t: 'shttp-open', id: 12, method: 'GET', path: '/v0/events/stream?agentId=a1',
+      headers: { accept: 'text/event-stream' }, ip: '203.0.113.5', body: null, credit: 1024,
+    });
+    const head = await relay.waitFor((frame) => frame.t === 'shttp-head' && frame.id === 12);
+    expect(head.status).toBe(200);
+    expect(head.headers['content-type']).toContain('text/event-stream');
+    const first = await relay.waitFor((frame) => frame.t === 'shttp-data' && frame.id === 12);
+    expect(Buffer.from(first.d, 'base64').toString()).toBe('0123456789ABCDEF');
+  });
+
+  it('answers /v0/events/stream on an old relay or un-negotiated stream with 501', async () => {
+    relay = await startFakeRelay(['ping']);
+    lan = await startLocalLan();
+    client = startRelayClient({
+      relayUrl: relay.relayUrl,
+      machineKey: new Uint8Array(32).fill(9),
+      lanPort: lan.port,
+      minBackoffMs: 20,
+      maxBackoffMs: 50,
+    });
+    await relay.waitFor((frame) => frame.t === 'register');
+    await waitFor(() => client!.isConnected());
+    relay.send({
+      t: 'shttp-open', id: 30, method: 'GET', path: '/v0/events/stream',
+      headers: {}, ip: '203.0.113.5', body: null, credit: 1024,
+    });
+    const refused = await relay.waitFor((frame) => frame.t === 'shttp-error' && frame.id === 30);
+    expect(refused.status).toBe(501);
+    expect(JSON.parse(Buffer.from(refused.body, 'base64').toString())).toMatchObject({ error: 'agent-api-sse-not-negotiated' });
+    relay.send({
+      t: 'http', id: 31, method: 'GET', path: '/v0/events/stream', headers: {}, ip: '203.0.113.5',
+    });
+    const unsupported = await relay.waitFor((frame) => frame.t === 'http-res' && frame.id === 31);
+    expect(unsupported.status).toBe(501);
+    expect(JSON.parse(Buffer.from(unsupported.body, 'base64').toString())).toMatchObject({ error: 'agent-api-sse-unsupported' });
+    expect(lan.requests).toHaveLength(0);
   });
 
   it('keeps legacy http on the old frame and answers agentwire on an old relay with 501', async () => {

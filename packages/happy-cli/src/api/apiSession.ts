@@ -1150,6 +1150,38 @@ export class ApiSessionClient extends EventEmitter {
         return true;
     }
 
+    /**
+     * A user message delivered through the Happy Harness Agent API.
+     *
+     * The Agent API carries plaintext over the authenticated machine channel, while the legacy
+     * session path carries the App's ciphertext. This method closes that gap: it builds the same
+     * encrypted user record the App would have written, routes it through the normal incoming
+     * path (so the session log, legacy log-entry mirror and agent delivery all see it), and
+     * queues the ciphertext for the server so older clients keep receiving the conversation.
+     */
+    deliverApiUserMessage(message: UserMessage, localId: string): boolean {
+        const alreadySeen = this.routedMessageIds.has(`local:${localId}`);
+        const raw: UserMessage = {
+            ...message,
+            role: 'user',
+            localKey: localId,
+        };
+        const ct = encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, raw));
+        this.routeIncomingMessage({
+            body: raw,
+            seq: undefined,
+            ct,
+            id: localId,
+            localId,
+        });
+        if (!alreadySeen) {
+            this.pendingOutbox.push({ content: ct, localId });
+            this.persistOutboxNow();
+            this.sendSync.invalidate();
+        }
+        return true;
+    }
+
     private authHeaders() {
         return {
             'Authorization': `Bearer ${this.token}`,
