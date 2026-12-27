@@ -467,6 +467,18 @@ async function sessionControl<T>(
 }
 
 export async function sessionAbort(sessionId: string): Promise<void> {
+    // Happy Harness sessions use the Agent API abort path when their daemon serves `/v0`.
+    // Legacy sessions never have a controller and keep the original session RPC unchanged.
+    const controller = sync.getAgentApiSession(sessionId);
+    if (controller && controller.store.getState().availability === 'available') {
+        try {
+            await controller.abort();
+            return;
+        } catch {
+            // Fall through to the legacy channel: the stop action must still work if the new
+            // endpoint is temporarily unavailable.
+        }
+    }
     await sessionControl(sessionId, 'abort', {
         reason: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.`
     });

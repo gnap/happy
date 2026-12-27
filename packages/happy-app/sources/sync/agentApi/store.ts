@@ -51,6 +51,12 @@ function cloneAgent(agent: AgentWireAgent): AgentWireAgent {
 }
 
 /** Earliest snapshot cursor so events during the two reads replay rather than disappear. */
+function isMainAgentEvent(state: AgentApiSessionState, agentId: unknown): boolean {
+    const mainId = state.bootstrap?.agent.id;
+    if (!mainId || typeof agentId !== 'string' || agentId.length === 0) return true;
+    return agentId === mainId;
+}
+
 function snapshotCursor(bootstrapCursor: string | null | undefined, messagesCursor: string | null | undefined): string | null {
     if (!bootstrapCursor) return messagesCursor ?? null;
     if (!messagesCursor) return bootstrapCursor;
@@ -187,6 +193,7 @@ function applyKnownEvent(
         case 'message.created':
         case 'message.updated':
         case 'message.partial': {
+            if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             const { message, runId } = event.payload;
             const nextMessage = (message.runId ?? runId) ? { ...message, ...(message.runId ? {} : { runId: runId ?? null }) } : message;
             return { ...state, runs: upsertMessage(state.runs, nextMessage, runId), lastCursor: cursor };
@@ -194,8 +201,10 @@ function applyKnownEvent(
         case 'message.deleted':
             return { ...state, runs: deleteMessage(state.runs, event.payload.messageId), lastCursor: cursor };
         case 'message.delta':
+            if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             return { ...applyDelta(state, event), lastCursor: cursor };
         case 'run.started': {
+            if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             const run = event.payload.run;
             const accepted = event.payload.acceptedMessageIds;
             let runs = upsertRun(state.runs, run);
@@ -227,6 +236,7 @@ function applyKnownEvent(
             return { ...state, runs, lastCursor: cursor };
         }
         case 'run.boundary': {
+            if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             let runs = upsertRun(state.runs, event.payload.startedRun);
             if (event.payload.finishedRun) {
                 runs = upsertRun(runs, event.payload.finishedRun);
@@ -234,6 +244,7 @@ function applyKnownEvent(
             return { ...state, runs, lastCursor: cursor };
         }
         case 'run.finished':
+            if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             return { ...state, runs: upsertRun(state.runs, event.payload.run), lastCursor: cursor };
         case 'agent.created': {
             if (!state.bootstrap) return { ...state, lastCursor: cursor };
@@ -291,12 +302,14 @@ function applyKnownEvent(
                 bootstrap: { ...state.bootstrap, slashCommands: event.payload.slashCommands },
                 lastCursor: cursor,
             };
-        case 'question.created':
+        case 'question.created': {
+            if (!isMainAgentEvent(state, event.payload.question.agentId)) return { ...state, lastCursor: cursor };
             return {
                 ...state,
                 questions: { ...state.questions, [event.payload.question.id]: event.payload.question },
                 lastCursor: cursor,
             };
+        }
         case 'question.updated': {
             const existing = state.questions[event.payload.questionId];
             if (!existing) return { ...state, lastCursor: cursor };

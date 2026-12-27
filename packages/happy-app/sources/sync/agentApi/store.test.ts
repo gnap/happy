@@ -223,6 +223,68 @@ describe('reduceAgentApiEvent', () => {
         expect(state.questions.q1).toMatchObject({ status: 'answered', answers: { q: ['Yes'] } });
     });
 
+
+    it('keeps child-agent events out of the main transcript while preserving subagent updates', () => {
+        let state: AgentApiSessionState = {
+            ...createAgentApiInitialState('agent-1'),
+            bootstrap: {
+                agent: { id: 'agent-1', workspaceId: '/work', status: 'working' },
+                mode,
+                draft: null,
+                pending: [],
+                subagents: [],
+                context: null,
+                slashCommands: [],
+            },
+        };
+        state = reduceAgentApiEvent(state, {
+            type: 'run.started',
+            cursor: '1',
+            payload: { agentId: 'child-1', run: run('turn:child-1:t1'), acceptedMessageIds: null },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '2',
+            payload: {
+                agentId: 'child-1',
+                runId: 'turn:child-1:t1',
+                message: {
+                    id: 'child-message',
+                    role: 'agent',
+                    createdAt: 1,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'child only' }],
+                    runId: 'turn:child-1:t1',
+                },
+            },
+        });
+        expect(state.runs).toEqual([]);
+        expect(state.lastCursor).toBe('2');
+
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.created',
+            cursor: '3',
+            payload: {
+                agent: {
+                    id: 'child-1',
+                    workspaceId: '/work',
+                    parentAgentId: 'agent-1',
+                    title: 'Explore',
+                    status: 'working',
+                },
+            },
+        });
+        expect(state.bootstrap?.subagents).toMatchObject([{ id: 'child-1', title: 'Explore' }]);
+        expect(state.runs).toEqual([]);
+
+        state = reduceAgentApiEvent(state, {
+            type: 'run.started',
+            cursor: '4',
+            payload: { agentId: 'agent-1', run: run('turn:t1'), acceptedMessageIds: null },
+        });
+        expect(state.runs.map((item) => item.id)).toEqual(['turn:t1']);
+    });
+
     it('ignores unknown event types while still advancing the cursor', () => {
         const before = createAgentApiInitialState('agent-1');
         const after = reduceAgentApiEvent(before, { type: 'future.event', cursor: '9', payload: {} });

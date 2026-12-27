@@ -1516,6 +1516,7 @@ test('Happy Harness transcript renders Agent API runs, turn fold, grouped tools 
     await expect(page.getByTestId('happy-harness-tool-section-toggle')).toHaveCount(0);
     await expect(page.getByTestId('turn-summary')).toBeVisible();
     await expect(page.getByTestId('live-turn-summary')).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toContainText('Calling tools');
     await screenshot(page, 'happy-harness-transcript-collapsed');
 
     await traceToggle.click();
@@ -1583,6 +1584,7 @@ test('Happy Harness transcript renders a pending Agent API question card', async
     await page.getByTestId('happy-harness-question-option-reviewer-0').click();
     await expect(page.getByTestId('happy-harness-question-option-reviewer-0')).toContainText('Steve');
     await expect(page.getByTestId('happy-harness-question-submit')).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toContainText('Waiting for your answer');
     await screenshot(page, 'happy-harness-question');
 });
 

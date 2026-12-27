@@ -274,3 +274,14 @@
   - 新增 `?permission=1` fixture、Playwright permission case、`happy-harness-permission.yml`；Web 5 个 Happy
     Harness cases 通过；iOS `happy-harness-permission.yml` 通过（截图
     `.dev-loop/artifacts/ios-happy-harness-permission.png`）。
+
+- 2026-12-27：Phase 3 运行态与基础协作补充：
+  - App store 过滤子代理（agentId 非主 agent）的 run/message/question 事件，避免子代理 live 输出混入主 transcript；
+    `agent.created/updated` 仍维护 subagents 列表。
+  - Happy Harness renderer 的 live turn 标签按 official live phase 计算：pending question → awaiting answer、
+    running wait tool → waiting、running tool → calling tools、fresh text → working、否则 thinking。
+  - `sessionAbort` 在 happy-agent Agent API available 时优先调用 `/v0/agents/:id/abort`，失败/旧 daemon 自动回退 legacy abort RPC。
+  - CLI Agent API bootstrap 增加 slashCommands（`/compact`）与基于最近 inference token 的 approximate context usage；
+    contextWindow 从 curated model 元数据读取。
+  - 验证：App typecheck；full unit suite 1551 passed / 57 skipped；Web Happy Harness 5 cases 通过；CLI 4 个相关
+    测试文件 130 passed / 1 skipped；iOS `happy-harness-transcript.yml` 回归通过。

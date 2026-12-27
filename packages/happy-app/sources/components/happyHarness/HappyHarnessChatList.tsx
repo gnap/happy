@@ -33,7 +33,7 @@ import {
     toolSectionDurationMs,
     toolSectionKinds,
 } from '@/utils/toolSectionSummary';
-import { toolSectionVerbKey } from '@/components/tools/toolActivity';
+import { toolActivityLivePhase, toolSectionVerbKey } from '@/components/tools/toolActivity';
 import {
     HappyHarnessPresentationCard,
     supportsHappyHarnessPresentation,
@@ -86,6 +86,40 @@ export const HappyHarnessChatList = React.memo((props: {
         () => Object.values(props.state.questions).filter((question) => question.status === 'pending'),
         [props.state.questions],
     );
+    const runningTools = React.useMemo(() => {
+        const tools: Array<{ name: string; state: string }> = [];
+        for (const message of liveRun?.messages ?? []) {
+            for (const block of message.content) {
+                if (block.type === 'tool_call' && block.status === 'running') {
+                    tools.push({ name: block.name, state: 'running' });
+                }
+            }
+        }
+        return tools;
+    }, [liveRun]);
+    const livePhase = React.useMemo(() => toolActivityLivePhase(runningTools), [runningTools]);
+    const hasFreshText = React.useMemo(() => {
+        const messages = liveRun?.messages ?? [];
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+            const content = messages[index]!.content;
+            for (let blockIndex = content.length - 1; blockIndex >= 0; blockIndex -= 1) {
+                const block = content[blockIndex]!;
+                if (block.type === 'text' || block.type === 'reasoning') {
+                    return block.type === 'text' && block.text.trim().length > 0;
+                }
+            }
+        }
+        return false;
+    }, [liveRun]);
+    const liveLabel = pendingQuestions.length > 0 || livePhase === 'question'
+        ? t('session.awaitingAnswer')
+        : livePhase === 'wait'
+            ? t('tools.activity.waiting')
+            : livePhase === 'tools'
+                ? t('session.callingTools')
+                : hasFreshText
+                    ? t('session.working')
+                    : t('session.thinking');
     const messagesById = React.useMemo(() => {
         const map = new Map<string, Message>();
         for (const row of rows) {
@@ -303,7 +337,7 @@ export const HappyHarnessChatList = React.memo((props: {
             {liveRun && (
                 <LiveTurnSummary
                     startedAt={liveRun.startedAt ?? props.state.bootstrap?.agent.updatedAt ?? Date.now()}
-                    label={t('session.working')}
+                    label={liveLabel}
                 />
             )}
             {pendingQuestions.map((question) => (
@@ -316,7 +350,7 @@ export const HappyHarnessChatList = React.memo((props: {
             <ChatFooter controlledByUser={props.session.agentState?.controlledByUser || false} />
             <View style={{ height: composerInset }} />
         </>
-    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id]);
+    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id, liveLabel]);
 
     const listFooter = React.useMemo(() => (
         <HappyHarnessListTop topExtra={props.topExtra} />
