@@ -2356,6 +2356,15 @@ test('Task tracking and ScheduleWakeup details show their state', async ({ conte
     await screenshot(page, 'tool-detail-web-wakeup');
 });
 
+test('a failed Task detail shows its error outcome', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=task-error');
+    await expect(page.getByTestId('tool-full-outcome-error')).toContainText('Subagent failed to start');
+    await screenshot(page, 'tool-detail-web-task-error');
+});
+
 test('Gemini execute details show the command, output, stderr and cwd', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

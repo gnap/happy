@@ -604,6 +604,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-task"
                 />
                 <Item
+                    title="Tool Detail: Task error"
+                    subtitle="Failed task shows its error outcome"
+                    icon={<Ionicons name="alert-circle-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=task-error')}
+                    testID="dev-tool-detail-task-error"
+                />
+                <Item
                     title="Tool Detail: ScheduleWakeup"
                     subtitle="Countdown to the scheduled wake"
                     icon={<Ionicons name="time-outline" size={28} color="#007AFF" />}

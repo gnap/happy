@@ -641,6 +641,9 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 Task/Agent 失败详情 outcome：`ToolFullView` 为 Task/Agent/Workflow 在 error 时追加
+  `ToolFullOutcome` 错误框（无 result 时回退通用 Error 文案），completed 时仍由 TaskView 展示
+  结果；新增 `task-error` fixture、Web 断言与 iOS `.maestro/tool-detail.yml` 步骤。
 - 对齐 CodexPatch/GeminiPatch 多形状输入：`parseCodexPatchFiles` 支持 map 与 list
   `changes`，以及 add/modify/delete、`kind.type`/`type` + content、`diff`/`unified_diff`
   （unified diff 与整文件 diff）；`ApplyPatchFull`、`toolActivityStats` 共用并计算新增/删除

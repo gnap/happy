@@ -310,6 +310,17 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: 'ok',
     },
+    'task-error': {
+        name: 'Task',
+        callId: 'fixture-task-error-1',
+        state: 'error',
+        input: { description: 'Explore the cache', subagent_type: 'Explore', prompt: 'Find the bug.' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'Subagent failed to start',
+    },
     wakeup: {
         name: 'ScheduleWakeup',
         callId: 'fixture-wakeup-1',

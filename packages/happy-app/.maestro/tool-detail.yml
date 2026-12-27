@@ -233,6 +233,20 @@ appId: ${APP_ID}
 - tapOn: "Back|返回"
 - scrollUntilVisible:
     element:
+      id: "dev-tool-detail-task-error"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-task-error"
+- extendedWaitUntil:
+    visible:
+      id: "tool-full-outcome-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-task-error"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
       id: "dev-tool-detail-wakeup"
     direction: DOWN
     timeout: 60000
