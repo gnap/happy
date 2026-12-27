@@ -1565,6 +1565,7 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible();
     await page.getByTestId('happy-harness-media-play-audio').click();
     await expect(page.locator('audio')).toBeVisible();
+    await expect(page.getByText(/cannot contain a nested/)).toHaveCount(0);
     await expect(page.getByTestId('happy-harness-diff-file-0')).toContainText('src/a.ts');
     await expect(page.getByTestId('happy-harness-opaque-ui')).toContainText('Legacy ui block');
     await expect(page.getByTestId('happy-harness-opaque-action')).toBeVisible();
@@ -1590,6 +1591,7 @@ test('Happy Harness rich presentation details render diff, audio and Gen UI', as
     await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible({ timeout: 60_000 });
     await page.getByTestId('happy-harness-media-play-audio').click();
     await expect(page.locator('audio')).toBeVisible();
+    await expect(page.getByText(/cannot contain a nested/)).toHaveCount(0);
     await page.goto('/dev/happy-harness-transcript?detail=media_tree');
     await expect(page.getByTestId('happy-harness-media-tree')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('happy-harness-media-tree')).toContainText('Media tree layout');

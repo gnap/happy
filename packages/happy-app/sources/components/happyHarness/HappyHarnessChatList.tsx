@@ -530,6 +530,7 @@ const HappyHarnessToolSection = React.memo((props: {
                 testID="happy-harness-tool-section-toggle"
                 onPress={() => setExpanded((value) => !value)}
                 accessibilityRole="button"
+                accessibilityLabel={summaryLabel}
                 accessibilityState={{ expanded }}
                 style={styles.toolSectionHeader}
             >

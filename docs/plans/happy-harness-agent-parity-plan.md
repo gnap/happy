@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；后续按新需求迭代与 Phase 6 视觉收尾。**
+**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 6 Happy Harness 视觉/无障碍收尾 v1 完成。**
 
 ## 1. 范围与边界
 
@@ -339,3 +339,7 @@
   - runtime tools 增加 goal bridge tools（get_goal/set_goal/complete_goal/clear_goal）、`TodoWrite`（更新 agentState.todos，兼容 App TodoView）与 `create_artifact`（`artifactTools.ts`：生成 per-artifact AES key、`encryptWithDataKey` 加密 header/body、`libsodiumEncryptForPublicKey` 包裹到 account public key、POST `/v1/artifacts`、返回 artifact presentation 数据）；runtime read/write 权限表同步更新；toolPresentations 解析 JSON 文本结果以保留历史 artifact/search presentation。
   - `runHappyAgent` 注册 runtime：todos/artifact bridges、shutdown 清理 MCP；integration 覆盖 /goal arm/model prompt/resolve/clear 与 slash metadata；artifact bridge 单测验证密钥包裹、header/body 解密与 HTTP 请求。
   - 验证：goals 2、artifact 2、runtimeTools 7、toolPolicy 10、agentApiEvents 11、runHappyAgent integration 16 等 CLI 相关测试全通过（详见最终回归）；App 侧沿用既有 artifact 路由与 TodoView，无新增 UI 改动。
+- 2026-12-28：Phase 6 Happy Harness 视觉/无障碍收尾 v1：
+  - 修复 typed presentation card 外层 Pressable 包裹内部媒体播放/打开/操作按钮导致的 Web 嵌套 button 错误：卡片改为 View + header-only Pressable（testID 保持在卡片容器），并补 failed 状态红色边框/图标/标题与 accessibilityLabel/busy 状态。
+  - 媒体卡片 detail 行补充像素尺寸（如 1280×720）；file diff 文件行 accessibilityLabel 带路径；question 选项使用 radio/checkbox role、label 与 selected/disabled 状态；tool section toggle 补 accessibilityLabel；Gen UI plot 补 accessibilityRole/image + summary label。
+  - dev-loop 验证：Web Happy Harness 9 cases 通过（新增断言播放音频后无 nested button warning；截图 `.dev-loop/artifacts/happy-harness-presentations.png` 无红色错误 toast）；iOS `happy-harness-presentations.yml` 与 `happy-harness-question.yml` 通过，截图更新到 `.dev-loop/artifacts/ios-happy-harness-*`；App typecheck 通过；App full unit 150 files passed / 1 skipped，1563 passed / 57 skipped。
