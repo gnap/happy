@@ -5,6 +5,8 @@ import { useMessage, useSession, useSessionMessages } from "@/sync/storage";
 import { useHappyHarnessAgentApiState, useHappyHarnessSubagentAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
 import { findHappyHarnessMessage, type HappyHarnessToolCallMessage } from '@/components/happyHarness/adapter';
 import { HappyHarnessOpaqueBlock, HappyHarnessPresentationDetail, HappyHarnessPresentationHeader, supportsHappyHarnessPresentation } from '@/components/happyHarness/HappyHarnessPresentation';
+import { HappyHarnessToolDetail } from '@/components/happyHarness/HappyHarnessToolDetail';
+import { HappyHarnessToolHeader } from '@/components/happyHarness/HappyHarnessToolHeader';
 import type { Session } from "@/sync/storageTypes";
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/Deferred";
@@ -116,27 +118,34 @@ export default React.memo(() => {
                     }}
                 />
             )}
-            {message && message.kind === 'tool-call' && message.tool && (
-                <Stack.Screen
-                    options={{
-                        headerTitle: () => (
-                            supportsHappyHarnessPresentation((message as HappyHarnessToolCallMessage).presentation)
-                                ? <HappyHarnessPresentationHeader message={message as HappyHarnessToolCallMessage} />
-                                : <ToolHeader tool={message.tool} metadata={session.metadata} />
-                        ),
-                        headerRight: () => (
-                            supportsHappyHarnessPresentation((message as HappyHarnessToolCallMessage).presentation)
-                                ? null
-                                : <ToolHeaderRight tool={message.tool} />
-                        ),
-                        headerStyle: {
-                            backgroundColor: theme.colors.header.background,
-                        },
-                        headerTintColor: theme.colors.header.tint,
-                        headerShadowVisible: false,
-                    }}
-                />
-            )}
+            {message && message.kind === 'tool-call' && message.tool && (() => {
+                const toolMessage = message as HappyHarnessToolCallMessage;
+                const presentation = supportsHappyHarnessPresentation(toolMessage.presentation);
+                const agentApiTool = toolMessage.agentApi === true;
+                return (
+                    <Stack.Screen
+                        options={{
+                            headerTitle: () => (
+                                presentation
+                                    ? <HappyHarnessPresentationHeader message={toolMessage} />
+                                    : agentApiTool
+                                        ? <HappyHarnessToolHeader message={toolMessage} root={session.metadata?.path ?? null} />
+                                        : <ToolHeader tool={message.tool} metadata={session.metadata} />
+                            ),
+                            headerRight: () => (
+                                presentation || agentApiTool
+                                    ? null
+                                    : <ToolHeaderRight tool={message.tool} />
+                            ),
+                            headerStyle: {
+                                backgroundColor: theme.colors.header.background,
+                            },
+                            headerTintColor: theme.colors.header.tint,
+                            headerShadowVisible: false,
+                        }}
+                    />
+                );
+            })()}
             <Deferred>
                 <FullView message={message} sessionId={sessionId!} subagentId={subagent} metadata={session.metadata} />
             </Deferred>
@@ -166,6 +175,15 @@ function FullView(props: { message: Message; sessionId: string; subagentId?: str
                         subagentId={props.subagentId}
                     />
                 </View>
+            );
+        }
+        if (toolMessage.agentApi) {
+            return (
+                <HappyHarnessToolDetail
+                    message={toolMessage}
+                    sessionId={props.sessionId}
+                    subagentId={props.subagentId}
+                />
             );
         }
         return <ToolFullView tool={props.message.tool} metadata={props.metadata} messages={props.message.children} sessionId={props.sessionId} messageId={props.message.id} />

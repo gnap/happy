@@ -3,6 +3,7 @@ import type {
     AgentWireMessage,
     AgentWireMode,
     AgentWirePresentation,
+    AgentWireReview,
     AgentWireRun,
 } from '@slopus/happy-wire';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
@@ -31,6 +32,12 @@ export type HappyHarnessToolCallMessage = ToolCallMessage & {
     presentation?: AgentWirePresentation;
     /** Retired opaque block (`ui` / `action` / `quick_replies`) kept as history. */
     opaqueBlock?: { type: string; raw: Record<string, unknown> };
+    /** This leaf came from the Agent API model rather than the legacy session envelope. */
+    agentApi?: true;
+    /** The call ran outside the sandbox, as the automatic reviewer recorded it. */
+    elevated?: boolean;
+    /** The automatic reviewer's decision for this call. */
+    review?: AgentWireReview;
 };
 
 export type HappyHarnessToolSectionRow = {
@@ -283,7 +290,10 @@ function agentMessageLeaves(message: AgentWireMessage): Message[] {
                     ...(block.result !== undefined ? { result: block.result } : {}),
                 },
                 children: [],
+                agentApi: true,
                 ...(block.presentation ? { presentation: block.presentation } : {}),
+                ...(typeof block.elevated === 'boolean' ? { elevated: block.elevated } : {}),
+                ...(block.review ? { review: block.review } : {}),
             };
             leaves.push(leaf);
             continue;
@@ -304,6 +314,7 @@ function agentMessageLeaves(message: AgentWireMessage): Message[] {
                     completedAt: null,
                 },
                 children: [],
+                agentApi: true,
             };
             leaves.push(leaf);
             continue;
@@ -340,6 +351,7 @@ function agentMessageLeaves(message: AgentWireMessage): Message[] {
                     completedAt: message.createdAt,
                 },
                 children: [],
+                agentApi: true,
                 presentation,
             };
             leaves.push(leaf);
@@ -388,6 +400,7 @@ function agentMessageLeaves(message: AgentWireMessage): Message[] {
                     completedAt: message.createdAt,
                 },
                 children: [],
+                agentApi: true,
                 opaqueBlock: { type: block.type, raw },
             };
             leaves.push(opaqueLeaf);

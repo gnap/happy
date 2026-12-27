@@ -114,6 +114,42 @@ describe('Happy Harness transcript adapter', () => {
         expect(shown.find((row) => row.kind === 'trace-toggle')).toMatchObject({ hidden: false });
     });
 
+    it('marks Agent API tools and carries their review and elevation', () => {
+        const run: AgentWireRun = {
+            id: 'turn:reviewed',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [{
+                        type: 'tool_call',
+                        id: 'c1',
+                        name: 'mcp__docs__lookup',
+                        status: 'completed',
+                        arguments: { title: 'Missing' },
+                        result: 'ok',
+                        elevated: true,
+                        review: { outcome: 'allowed', reason: 'Inside workspace', risk: 'low', userAuthorization: 'high' },
+                    }],
+                    runId: 'turn:reviewed',
+                }),
+            ],
+        };
+        const rows = buildHappyHarnessRows(state([run]), { shownRunIds: new Set(['turn:reviewed']) });
+        const toolSection = rows.find((row) => row.kind === 'tool-section');
+        expect(toolSection?.kind).toBe('tool-section');
+        if (toolSection && toolSection.kind === 'tool-section') {
+            expect(toolSection.messages[0]).toMatchObject({
+                agentApi: true,
+                elevated: true,
+                review: { outcome: 'allowed', reason: 'Inside workspace', risk: 'low', userAuthorization: 'high' },
+            });
+        }
+    });
+
     it('renders tool requests, inline images and keeps question/agent-spawn traces visible', () => {
         const run: AgentWireRun = {
             id: 'turn:t1',

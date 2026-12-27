@@ -1,0 +1,71 @@
+appId: ${APP_ID}
+---
+# Happy Harness untyped tool details: ToolWords rows open the dedicated ToolDetail
+# screen (plan checklist, MCP fields/result, terminal, diff, error + review).
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-happy-harness-tool-detail"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-happy-harness-tool-detail"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-detail"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "happy-harness-tool-detail-checklist-1"
+- takeScreenshot: "happy-harness-tool-detail-plan"
+- tapOn:
+    id: "happy-harness-tool-detail-case-mcp"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-detail-code-1"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "happy-harness-tool-detail-mcp"
+- tapOn:
+    id: "happy-harness-tool-detail-case-terminal"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-detail-terminal-0"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "happy-harness-tool-detail-terminal"
+- tapOn:
+    id: "happy-harness-tool-detail-case-edit"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-detail-diff-file-0-0"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "happy-harness-tool-detail-edit"
+- tapOn:
+    id: "happy-harness-tool-detail-case-review"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-tool-detail-review"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "happy-harness-tool-detail-error-1"
+- takeScreenshot: "happy-harness-tool-detail-review"
+- tapOn: "Back|返回"

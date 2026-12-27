@@ -1528,6 +1528,11 @@ test('Happy Harness transcript renders Agent API runs, turn fold, grouped tools 
     await page.getByTestId('happy-harness-tool-section-toggle').click();
     await expect(page.getByTestId('tool-call-call-1')).toBeVisible();
     await expect(page.getByTestId('tool-call-call-2')).toBeVisible();
+    await expect(page.getByTestId('tool-call-call-1-verb')).toHaveText('Read');
+    await expect(page.getByTestId('tool-call-call-1-subject')).toHaveText('first.ts');
+    await expect(page.getByTestId('tool-call-call-1')).toHaveAttribute('aria-label', 'Read first.ts');
+    await expect(page.getByTestId('tool-call-call-2-verb')).toHaveText('Bash');
+    await expect(page.getByTestId('tool-call-call-2-subject')).toHaveText('npm test');
     await screenshot(page, 'happy-harness-transcript-tools');
 });
 
@@ -1571,6 +1576,61 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await expect(page.getByTestId('happy-harness-opaque-action')).toBeVisible();
     await expect(page.getByTestId('happy-harness-opaque-quick_replies')).toBeVisible();
     await screenshot(page, 'happy-harness-presentations');
+});
+
+test('Happy Harness untyped tool details render official ToolDetail sections', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-tool-detail?case=plan');
+    await expect(page.getByTestId('happy-harness-tool-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-tool-detail-kind')).toHaveText('Plan');
+    await expect(page.getByTestId('happy-harness-tool-detail-name')).toHaveText('Todo Write');
+    await expect(page.getByTestId('happy-harness-tool-detail-status')).toContainText('Completed');
+    const checklist = page.getByTestId(/^happy-harness-tool-detail-checklist-/);
+    await expect(checklist).toContainText('Fix the eviction path');
+    await expect(page.getByTestId(/^happy-harness-tool-detail-todo-1-/).first()).toContainText('Read the cache module');
+    await screenshot(page, 'happy-harness-tool-detail-plan');
+
+    await page.goto('/dev/happy-harness-tool-detail?case=mcp');
+    await expect(page.getByTestId('happy-harness-tool-detail-kind')).toHaveText('Tool call', { timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-tool-detail-name')).toHaveText('linear · create issue');
+    await expect(page.getByTestId('happy-harness-tool-detail')).toContainText('Fix cache eviction');
+    await expect(page.getByTestId(/^happy-harness-tool-detail-code-/)).toContainText('Created ENG-42');
+    await screenshot(page, 'happy-harness-tool-detail-mcp');
+
+    await page.goto('/dev/happy-harness-tool-detail?case=terminal');
+    await expect(page.getByTestId('happy-harness-tool-detail-kind')).toHaveText('Terminal', { timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-tool-detail-name')).toHaveText('Bash');
+    const terminal = page.getByTestId('happy-harness-tool-detail-terminal-0');
+    await expect(terminal).toContainText('npm test');
+    await expect(terminal).toContainText('2 tests passed');
+    await expect(terminal).toContainText('warning: deprecated flag');
+    await screenshot(page, 'happy-harness-tool-detail-terminal');
+
+    await page.goto('/dev/happy-harness-tool-detail?case=edit');
+    await expect(page.getByTestId('happy-harness-tool-detail-kind')).toHaveText('File edit', { timeout: 60_000 });
+    const diffFile = page.getByTestId('happy-harness-tool-detail-diff-file-0-0');
+    await expect(diffFile).toContainText('a.ts');
+    await expect(diffFile).toContainText('const a = 2;');
+    await screenshot(page, 'happy-harness-tool-detail-edit');
+
+    await page.goto('/dev/happy-harness-tool-detail?case=read');
+    await expect(page.getByTestId('happy-harness-tool-detail-kind')).toHaveText('Exploration', { timeout: 60_000 });
+    await expect(page.getByTestId(/^happy-harness-tool-detail-operations-/)).toContainText('/demo/src/first.ts');
+    await expect(page.getByTestId(/^happy-harness-tool-detail-code-/)).toContainText('export const demo = 1;');
+    await screenshot(page, 'happy-harness-tool-detail-read');
+
+    await page.goto('/dev/happy-harness-tool-detail?case=review');
+    await expect(page.getByTestId('happy-harness-tool-detail-kind')).toHaveText('Tool call', { timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-tool-detail-status')).toContainText('Failed');
+    await expect(page.getByTestId(/^happy-harness-tool-detail-error-/)).toContainText('No such document');
+    const review = page.getByTestId('happy-harness-tool-detail-review');
+    await expect(review).toContainText('Denied');
+    await expect(review).toContainText('High');
+    await expect(review).toContainText('Low');
+    await expect(review).toContainText('Stayed in the sandbox');
+    await expect(review).toContainText('Outside the workspace boundary');
+    await expect(page.getByText(/cannot contain a nested/)).toHaveCount(0);
+    await screenshot(page, 'happy-harness-tool-detail-review');
 });
 
 test('Happy Harness rich presentation details render diff, audio and Gen UI', async ({ context, page }) => {
