@@ -144,8 +144,9 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
                                     testID={`happy-harness-question-option-${prompt.id}-${index}`}
                                     onPress={() => toggleOption(prompt.id, option.label, prompt.multiSelect === true)}
                                     disabled={!pending || submitting}
-                                    accessibilityRole="button"
-                                    accessibilityState={{ selected: isSelected }}
+                                    accessibilityRole={prompt.multiSelect ? 'checkbox' : 'radio'}
+                                    accessibilityLabel={questionOptionLabel(option.label, isPermission)}
+                                    accessibilityState={{ selected: isSelected, disabled: !pending || submitting }}
                                     style={[
                                         styles.option,
                                         {

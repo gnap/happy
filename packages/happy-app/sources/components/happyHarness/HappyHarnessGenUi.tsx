@@ -544,7 +544,12 @@ function GenUiPlotView(props: {
     };
 
     return (
-        <View testID={`happy-harness-gen-ui-plot-${node.kind}`} style={{ gap: 6 }}>
+        <View
+            testID={`happy-harness-gen-ui-plot-${node.kind}`}
+            accessibilityRole="image"
+            accessibilityLabel={node.summary || undefined}
+            style={{ gap: 6 }}
+        >
             <View
                 style={[styles.plotFrame, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}
                 onLayout={(event) => setWidth(Math.floor(event.nativeEvent.layout.width))}

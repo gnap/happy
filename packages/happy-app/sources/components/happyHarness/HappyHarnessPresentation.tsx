@@ -291,6 +291,7 @@ function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: 
   const width = asNumber(item.width);
   const height = asNumber(item.height);
   const duration = formatMediaDuration(asNumber(item.durationMs));
+  const dimensions = width !== undefined && height !== undefined ? `${width}×${height}` : undefined;
   const data = asString(item.data);
   const url = asString(item.url) ?? asString(item.uri);
   const uri = data ? `data:${mimeType};base64,${data}` : url;
@@ -373,7 +374,7 @@ function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: 
         ) : null}
       </View>
       <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-        {[mimeType, size !== undefined ? formatAttachmentSize(size) : undefined, duration].filter(Boolean).join(' · ')}
+        {[mimeType, dimensions, size !== undefined ? formatAttachmentSize(size) : undefined, duration].filter(Boolean).join(' · ')}
       </Text>
     </View>
   );
@@ -664,7 +665,7 @@ function DetailBody(props: {
               <Pressable
                 testID={`happy-harness-diff-file-${index}`}
                 accessibilityRole="button"
-                accessibilityLabel={t('session.openFile')}
+                accessibilityLabel={`${t('session.openFile')}: ${path}`}
                 onPress={(event) => openFile(event, path)}
                 style={styles.fileRow}
               >
@@ -897,34 +898,43 @@ export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPres
     const title = presentationTitle(props.message, presentation);
     const subject = presentationSubject(presentation);
     const running = props.message.tool.state === 'running';
+    const failed = props.message.tool.state === 'error';
+    const accent = failed ? theme.colors.textDestructive : theme.colors.textSecondary;
+    const accessibilityLabel = [title, subject].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' · ');
     return (
-        <Pressable
+        <View
             testID={`happy-harness-presentation-${asString(presentation.type) ?? 'unknown'}`}
-            onPress={props.onPress}
-            accessibilityRole="button"
-            style={({ pressed }) => [
+            style={[
                 styles.card,
-                { borderColor: theme.colors.divider, backgroundColor: theme.colors.surfaceHigh, opacity: pressed ? 0.75 : 1 },
+                { borderColor: failed ? theme.colors.textDestructive : theme.colors.divider, backgroundColor: theme.colors.surfaceHigh },
             ]}
         >
-            <View style={styles.header}>
+            <Pressable
+                onPress={props.onPress}
+                accessibilityRole="button"
+                accessibilityLabel={accessibilityLabel || undefined}
+                accessibilityState={{ busy: running }}
+                style={({ pressed }) => [styles.header, { opacity: pressed ? 0.75 : 1 }]}
+            >
                 <View style={[styles.iconCircle, { backgroundColor: theme.colors.surface }]}>
-                    <Ionicons name={presentationIcon(asString(presentation.type))} size={16} color={theme.colors.textSecondary} />
+                    <Ionicons name={presentationIcon(asString(presentation.type))} size={16} color={accent} />
                 </View>
                 <View style={styles.headerText}>
-                    {title && <Text style={[styles.title, { color: theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text>}
+                    {title && <Text style={[styles.title, { color: failed ? theme.colors.textDestructive : theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text>}
                     {subject.length > 0 && <Text style={[styles.subject, { color: theme.colors.text }]} numberOfLines={2}>{subject}</Text>}
                 </View>
                 {running ? (
                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                ) : failed ? (
+                    <Ionicons name="alert-circle-outline" size={16} color={theme.colors.textDestructive} />
                 ) : (
                     <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
                 )}
-            </View>
+            </Pressable>
             {presentation.type !== 'gen_ui' && (
                 <DetailBody presentation={presentation} expanded={false} sessionId={props.sessionId} subagentId={props.subagentId} />
             )}
-        </Pressable>
+        </View>
     );
 });
 
