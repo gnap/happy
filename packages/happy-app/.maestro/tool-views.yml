@@ -102,6 +102,14 @@ appId: ${APP_ID}
 - assertVisible: "Explore the cache"
 - scrollUntilVisible:
     element:
+      id: "tool-call-activity-create-task-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-create-task-verb"
+- scrollUntilVisible:
+    element:
       id: "tool-call-activity-unknown-verb"
     direction: DOWN
     timeout: 60000

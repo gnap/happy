@@ -697,6 +697,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   fixture 与 `read-tool-file` 断言、`tool-header-title` testID，Web 既有 tool-row-detail 测试和
   iOS `.maestro/tool-detail.yml` 覆盖，截图见
   `.dev-loop/artifacts/tool-detail-read-root-ios.png`。
+- 对齐 Happy Harness `create_task` / `create_bot` 行语义：二者不是 subagent spawn，
+  从 spawn 动词族移除；未知工具在 generic verb 情况下统一用 humanize 工具名作 verb，
+  若参数带 description/title 则保留为 subject（`create_task` → `Create task Track the cache fix`，
+  不再显示 `Spawning create_task`）。Activity Verbs fixture 增加 create_task 行，Web/iOS 断言
+  更新，截图已刷新。
 - 对齐 Task/Agent compact 行 subject：Task/Agent 带 `input.model` 时，`extractSubtitle`
   返回模型名，原先 compact 行会把 subject 覆盖成 `Sonnet` 而丢失任务描述；现将
   spawn 工具族的 compact subject 固定优先 `toolTitle`（任务 description），模型只留在详情

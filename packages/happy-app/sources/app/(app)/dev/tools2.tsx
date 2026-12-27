@@ -423,6 +423,18 @@ export function formatTime(date: Date): string {
             result: 'Found it.',
             children: []
         },
+        activityCreateTask: {
+            name: 'create_task',
+            callId: 'activity-create-task',
+            state: 'completed' as const,
+            input: { subject: 'Fix cache', description: 'Track the cache fix' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
         activityUnknown: {
             name: 'send_agent_message',
             callId: 'activity-unknown',
@@ -642,6 +654,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('activityFetched', examples.activityFetched)}
                                 {renderExample('activityStopped', examples.activityStopped)}
                                 {renderExample('activitySpawned', examples.activitySpawned)}
+                                {renderExample('activityCreateTask', examples.activityCreateTask)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
                             </>
                         ) : null}

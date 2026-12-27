@@ -38,6 +38,9 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('Agent', 'error')).toBe('tools.activity.failedToSpawn');
         expect(toolActivityVerbKey('Task', 'error', { stopped: true }))
             .toBe('tools.activity.stoppedSpawning');
+        // Happy Harness task/bot creation tools are not subagent spawns; they humanize instead.
+        expect(toolActivityVerbKey('create_task', 'completed')).toBe('tools.activity.used');
+        expect(toolActivityVerbKey('create_bot', 'completed')).toBe('tools.activity.used');
         expect(toolActivityVerbKey('mystery', 'completed')).toBe('tools.activity.used');
         // Stops describe what happened instead of claiming the tool's action.
         expect(toolActivityVerbKey('Read', 'error', { stopped: true })).toBe('tools.activity.stopped');

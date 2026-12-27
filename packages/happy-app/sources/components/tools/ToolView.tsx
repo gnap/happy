@@ -171,7 +171,6 @@ export const ToolView = ((props: ToolViewProps) => {
         && !knownTool
         && !tool.name.startsWith('mcp__')
         && (verbKey === 'tools.activity.used' || verbKey === 'tools.activity.tool')
-        && !hasExplicitToolLabel
         ? humanizeToolActivityName(tool.name)
         : null;
     const activityVerb = isCompact && !isForeignPermission && verbKey
@@ -181,9 +180,9 @@ export const ToolView = ((props: ToolViewProps) => {
     const activityStats = isCompact ? toolActivityStats(tool) : {};
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
     const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
-    const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask|create_task|create_bot)$/.test(tool.name.toLowerCase());
+    const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask)$/.test(tool.name.toLowerCase());
     const compactSubject = waitSubject ?? (genericToolVerb
-        ? ''
+        ? (hasExplicitToolLabel ? (description ?? toolTitle) : '')
         : spawnTool
             ? (toolTitle || description || '')
             : (description ?? toolTitle));
