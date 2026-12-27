@@ -1579,6 +1579,7 @@ test('Happy Harness transcript renders a pending Agent API question card', async
     await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
     const card = page.getByTestId('happy-harness-question-q1');
     await expect(card).toBeVisible();
+    await expect(card).toContainText('Choose one reviewer for the cache change.');
     await expect(card).toContainText('Who should review this change?');
     await expect(page.getByTestId('happy-harness-question-option-reviewer-0')).toBeVisible();
     await page.getByTestId('happy-harness-question-option-reviewer-0').click();

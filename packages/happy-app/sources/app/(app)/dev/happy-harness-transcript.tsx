@@ -359,6 +359,7 @@ const questionState: AgentApiSessionState = {
             agentId: 'happy-harness-question',
             runId: 'turn:question',
             status: 'pending',
+            context: 'Choose one reviewer for the cache change.',
             questions: [{
                 id: 'reviewer',
                 header: 'Reviewer',
