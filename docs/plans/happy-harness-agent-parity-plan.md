@@ -2,6 +2,11 @@
 
 **状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环完成。**
 
+## 暂缓与明确不做（2026-12-28 用户指示）
+
+- **Claude / Claude Agent SDK 相关扩展能力暂缓**：本轮先完成现有 CLI/daemon 的部署与真实 Happy Harness 会话验证，再继续盘点剩余项；不把 Claude 相关扩展列为当前优先级。
+- **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：分别依赖官方 Happy Agent secret vault、Happy Cloud endpoint/SSH/git/env secret 与插件设置能力；当前 AgentWire 契约不提供 artifact/host/server action，消息内嵌继续禁用。
+
 ## 1. 范围与边界
 
 本轮只对 **Happy Harness** 做新 Agent API、执行能力、渲染和 App 协作对齐：
@@ -380,3 +385,9 @@
   - fixture/tests：新增 `/dev/slash-commands` 与 dev index 入口、`command-suggestion-*` 稳定锚点、`suggestionCommands.test.ts`；扩展 slash/store/CLI 单测与 `runHappyAgent.integration.test.ts`（skill slash 触发 `read_skill` 并读取 SKILL.md）。Web 定向 slash 测试通过（截图 `slash-command-palette.png`、`slash-command-skill-inserted.png`）；iOS `slash-commands-fixture.yml` 通过（截图 `ios-slash-command-palette.png`、`ios-slash-command-compact-ran.png`、`ios-slash-command-skill-inserted.png`）。全 Web 套件在既有非本改动用例（长按 tab 菜单断言）处停止，目标用例与相关核心路径均通过。
   - Gen UI 动作边界补充：官方消息内嵌 Gen UI 的 `secret`/`cluster_secret`/`plugin` 分别对应 Happy Agent 凭证/secret vault 表单、Happy Cloud endpoint/SSH/git/env secret 表单、plugin setup 页面，均依赖当前契约未提供的 artifact/host/server 能力，因此消息嵌入中保持禁用；`message`/`copy`/plain `https` `open` 保持可用。
   - 验证：CLI 全量 vitest 203 files passed / 3 skipped（1750 passed / 15 skipped）；App typecheck 与 full unit 158 files passed / 1 skipped（1623 passed / 57 skipped）；happy-wire 两仓各 36 passed。
+
+- 2026-12-28：本地部署与真实会话验证（skills slash）：
+  - CLI 重新构建为 `0.14.0-cd001af0` 并部署到 `/Users/gnap/Projects/happy-coder/packages/happy-cli/dist/index.bun.mjs`；launchd `system/com.happy-cli.daemon` 运行新构建（pid 97902，control 55672 / LAN 55673，`daemon.state.json` `startedWithCliVersion=0.14.0-cd001af0`）。
+  - 通过 `daemon restart-session` 重启真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw`（tag `73f3482a`，新 PID 98135，session log version `0.14.0-cd001af0`）；LAN Agent API bootstrap 返回 slash 目录 `compact`、`goal`、`dev-loop`（`kind: skill`）。
+  - 通过 LAN Agent API `/v0/agents/:id/send` 发送带 `tool_call_request`（`read_skill`）的 `/dev-loop` 消息并轮询 `/messages`：run completed，tool call `read_skill` completed，assistant 返回 `HAPPY_SKILL_OK`。
+  - 部署排障：发现并清除了因误触发 Homebrew 0.13.0 CLI 产生的临时 daemon；launchd 重新接管并确认旧会话 18384 被新进程 98135 替换。
