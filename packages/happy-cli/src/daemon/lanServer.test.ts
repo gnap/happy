@@ -2259,6 +2259,83 @@ describe('lanServer Happy Harness Agent API', () => {
         }
     });
 
+    it('serves the live Happy Harness model catalog and falls back to a valid empty config', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const config = {
+            config: {
+                defaults: { effort: 'medium', modelId: 'deepseek-flash', permissionMode: 'auto', providerId: 'happy' },
+                models: {
+                    'deepseek-flash': {
+                        autoCompactWindow: 900_000,
+                        contextWindow: 1_000_000,
+                        defaultEffort: 'medium',
+                        efforts: ['low', 'medium', 'high'],
+                        name: 'deepseek-flash[1m]',
+                        serviceTiers: [],
+                        serviceTierOptions: [{ id: null, label: 'Regular' }],
+                    },
+                },
+                providers: {
+                    happy: {
+                        enabled: true,
+                        models: [{ enabled: true, id: 'deepseek-flash' }],
+                        name: 'Happy Agent',
+                        type: 'claude',
+                    },
+                },
+            },
+        };
+        const calls: unknown[] = [];
+        let available = true;
+        agentApiHandler = async ({ request }) => {
+            calls.push(request);
+            if (request.op !== 'config') return { ok: false, error: 'bad op', reason: 'invalid' };
+            return available
+                ? { ok: true, result: config }
+                : { ok: false, error: 'runtime unavailable', reason: 'error' };
+        };
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/config'))).status).toBe(401);
+            expect((await fetch(url('/v0/config?agentId=sess-1'), authorized(token))).status).toBe(403);
+            const live = await fetch(url('/v0/config'), authorized(token));
+            expect(live.status).toBe(200);
+            expect(await live.json()).toEqual(config);
+            expect(calls[0]).toEqual({ op: 'config' });
+
+            const selected = await fetch(url('/v0/config?agentId=happy-uid'), authorized(token));
+            expect(selected.status).toBe(200);
+            expect((calls[1] as { op?: string }).op).toBe('config');
+
+            // An unresponsive runtime keeps serving the last known catalog instead of
+            // flickering the App's model picker while the session process is restarting.
+            available = false;
+            SESSIONS.pop();
+            const cached = await fetch(url('/v0/config'), authorized(token));
+            expect(cached.status).toBe(200);
+            expect(await cached.json()).toEqual(config);
+
+            // A fresh daemon that has never seen a Happy Harness runtime still answers with a
+            // valid disabled catalog.
+            await server!.stop();
+            server = null;
+            await start();
+            const freshToken = await getToken();
+            const empty = await fetch(url('/v0/config'), authorized(freshToken));
+            expect(empty.status).toBe(200);
+            expect(await empty.json()).toMatchObject({
+                config: {
+                    defaults: { providerId: 'happy', modelId: '', permissionMode: 'auto' },
+                    models: {},
+                    providers: { happy: { enabled: false, models: [], type: 'happy' } },
+                },
+            });
+        } finally {
+            if (SESSIONS.at(-1)?.happySessionId === 'happy-1') SESSIONS.pop();
+        }
+    });
+
     it('forwards bootstrap, messages, send and abort to the session process', async () => {
         SESSIONS.push(HAPPY_SESSION);
         const calls: Array<{ sessionId: string; request: unknown }> = [];
@@ -2400,8 +2477,35 @@ describe('lanServer Happy Harness Agent API', () => {
             if (request.op === 'getPendingQuestion') return { ok: true, result: { question: null } };
             if (request.op === 'answerQuestion') return { ok: true, result: { question: { id: 'q1', status: 'answered' } } };
             if (request.op === 'send' || request.op === 'abort' || request.op === 'retryFailedTurn'
-                || request.op === 'switchAndContinue' || request.op === 'compact') {
+                || request.op === 'switchAndContinue') {
                 return { ok: true, result: {} };
+            }
+            if (request.op === 'compact') {
+                return {
+                    ok: true,
+                    result: {
+                        agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' },
+                        profiles: [],
+                        run: {
+                            id: 'standalone:compaction:cmp1',
+                            status: 'running',
+                            startedAt: 200,
+                            endedAt: null,
+                            reason: null,
+                            usage: {},
+                            costUsd: null,
+                        },
+                        message: {
+                            id: 'compaction:cmp1',
+                            role: 'service',
+                            createdAt: 200,
+                            metadata: {},
+                            runId: 'standalone:compaction:cmp1',
+                            content: [{ type: 'compaction', status: 'running', trigger: 'manual' }],
+                        },
+                        slashCommands: [],
+                    },
+                };
             }
             return { ok: true, result: {} };
         };
@@ -2459,10 +2563,19 @@ describe('lanServer Happy Harness Agent API', () => {
                 headers: jsonHeaders(token),
                 body: JSON.stringify({ providerId: 'happy', modelId: 'opus' }),
             })).status).toBe(200);
-            expect((await fetch(url('/v0/agents/happy-1/compact'), {
+            const compacted = await fetch(url('/v0/agents/happy-1/compact'), {
                 ...authorized(token),
                 method: 'POST',
-            })).status).toBe(200);
+            });
+            expect(compacted.status).toBe(200);
+            expect(await compacted.json()).toMatchObject({
+                agent: { id: 'happy-1', status: 'working' },
+                profiles: [],
+                run: { id: 'standalone:compaction:cmp1', status: 'running', reason: null, endedAt: null, usage: {}, costUsd: null },
+                message: { id: 'compaction:cmp1', role: 'service', runId: 'standalone:compaction:cmp1' },
+                slashCommands: [],
+                cursor: expect.any(String),
+            });
 
             expect(calls[1]).toEqual({
                 sessionId: 'happy-1',

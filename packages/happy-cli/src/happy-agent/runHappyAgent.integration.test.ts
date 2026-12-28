@@ -1289,6 +1289,82 @@ describe('runHappyAgent integration', () => {
             event?.type === 'run.finished' && event.payload?.run?.reason === 'compaction')).toBe(true);
     });
 
+    it('serves /v0/config and returns the official compact response through Agent API ops', async () => {
+        vi.mocked(startUnixSocketClient).mockClear();
+        vi.mocked(forwardAgentApiEventToDaemon).mockClear();
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+
+        const config = await agentApi!({ op: 'config' });
+        expect(config).toMatchObject({
+            ok: true,
+            result: {
+                config: {
+                    defaults: {
+                        providerId: 'happy',
+                        modelId: 'model-a',
+                        effort: 'medium',
+                        permissionMode: 'auto',
+                    },
+                    models: {
+                        'model-a': {
+                            contextWindow: 200_000,
+                            autoCompactWindow: 150_000,
+                            defaultEffort: 'medium',
+                            efforts: ['medium'],
+                            name: 'model-a',
+                        },
+                    },
+                    providers: {
+                        happy: {
+                            enabled: true,
+                            type: 'claude',
+                            models: [{ enabled: true, id: 'model-a' }],
+                        },
+                    },
+                },
+            },
+        });
+
+        const compacted = await agentApi!({ op: 'compact' });
+        expect(compacted.ok).toBe(true);
+        const result = compacted.result as any;
+        expect(result.agent).toMatchObject({ id: session.sessionId });
+        expect(result.run).toMatchObject({
+            status: 'running',
+            reason: null,
+            endedAt: null,
+            usage: {},
+            costUsd: null,
+        });
+        expect(result.message).toMatchObject({
+            role: 'service',
+            runId: result.run.id,
+            content: [{
+                type: 'compaction',
+                status: 'running',
+                trigger: 'manual',
+            }],
+        });
+        expect(result.profiles).toEqual([]);
+        expect(result.slashCommands).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: 'compact', kind: 'compaction' }),
+        ]));
+
+        const events = vi.mocked(forwardAgentApiEventToDaemon).mock.calls
+            .map(([event]) => event as any);
+        const created = events.find((event) =>
+            event?.type === 'message.created'
+            && event.payload?.message?.content?.[0]?.type === 'compaction');
+        expect(created?.payload.message.id).toBe(result.message.id);
+        expect(created?.payload.runId).toBe(result.run.id);
+        await waitForCompactionStatus(session, 'completed');
+    });
+
     it('starts local-first when the daemon allows it and answers without waiting for server create', async () => {
         state.api.loadLocalSession = vi.fn(() => ({
             id: 'uid-local-1',

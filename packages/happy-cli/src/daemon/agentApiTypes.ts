@@ -11,6 +11,7 @@ export type AgentApiRequest =
   | { op: 'getPendingQuestion'; subagent?: string }
   | { op: 'retryFailedTurn'; subagent?: string; messageId: string; body?: unknown }
   | { op: 'switchAndContinue'; subagent?: string; messageId: string; body?: unknown }
+  | { op: 'config' }
   | { op: 'compact'; subagent?: string }
   | { op: 'invokeSlashCommand'; name: string; body: unknown; subagent?: string };
 

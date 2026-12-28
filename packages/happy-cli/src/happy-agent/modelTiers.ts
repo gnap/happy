@@ -56,6 +56,8 @@ type HappyModelRuntime = {
     readonly defaultModelCode: string;
     /** Provider-specific tier resolution, when the runtime's kind alone cannot answer it. */
     readonly resolveModel?: (requested?: string | null) => string;
+    /** The profile spelling before provider normalization, used for context resolution. */
+    readonly contextModelFor?: (requested?: string | null) => string;
 };
 
 function nonEmpty(value: string | undefined | null): string | undefined {
@@ -137,19 +139,30 @@ export function grokModelOptions(defaultModel: string): HappyModelOption[] {
 
 /** Pick the model option key for one message, preserving the session's tier when still valid. */
 export function selectHappyModelCode(
-    runtime: Pick<HappyModelRuntime, 'modelOptions' | 'defaultModelCode'>,
+    runtime: HappyModelRuntime,
     requested?: string | null,
     previousCode?: string | null,
 ): string {
     const matches = (code: string | null | undefined): boolean =>
         !!code && runtime.modelOptions.some((option) => option.code === code);
+    const matchesConcrete = (code: string | null | undefined, wanted: string): boolean => {
+        if (!matches(code)) return false;
+        const resolved = resolveHappyHarnessModel(runtime, code);
+        const contextModel = runtime.contextModelFor?.(code)?.trim() || resolved;
+        return resolved.toLowerCase() === wanted || contextModel.toLowerCase() === wanted;
+    };
     const req = nonEmpty(requested);
     if (req && matches(req)) return req;
     if (req) {
+        const wanted = req.toLowerCase();
         const caseInsensitive = runtime.modelOptions.find(
-            (option) => option.code.toLowerCase() === req.toLowerCase(),
+            (option) => option.code.toLowerCase() === wanted,
         );
         if (caseInsensitive) return caseInsensitive.code;
+        // Official clients select the concrete model ID published by GET /v0/config.
+        if (matchesConcrete(previousCode, wanted)) return previousCode!;
+        const concrete = runtime.modelOptions.find((option) => matchesConcrete(option.code, wanted));
+        if (concrete) return concrete.code;
     }
     if (previousCode && matches(previousCode)) return previousCode;
     if (matches(runtime.defaultModelCode)) return runtime.defaultModelCode;

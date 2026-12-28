@@ -27,6 +27,7 @@ import {
     type AgentWireDraftValue,
     type AgentWireMessage,
     type AgentWireMode,
+    type AgentWireRun,
     type AgentWireSlashCommand,
     type SessionEnvelope,
 } from '@slopus/happy-wire';
@@ -86,6 +87,7 @@ import { createHappyHarnessMcpRuntime, type HappyHarnessMcpRuntime } from './mcp
 import { goalPromptFor, goalToActiveGoal, parseHappyGoalCommand, type HappyHarnessGoal, type HappyHarnessGoalStatus } from './goals';
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
+import { buildHappyHarnessDaemonConfig } from './daemonConfig';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
@@ -863,6 +865,63 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const turnAgentState = new Map<string, { hadInference: boolean; compacted: boolean }>();
     const lastAutoCompactionTokens = new Map<string, number>();
     const contextByAgent = new Map<string, { tokens: number; modelId: string; providerId: string }>();
+    const COMPACTION_START_TIMEOUT_MS = 5 * 60_000;
+    type CompactionStartSnapshot = { run: AgentWireRun; message: AgentWireMessage };
+    type CompactionStartWaiter = {
+        resolve: (snapshot: CompactionStartSnapshot) => void;
+        reject: (error: Error) => void;
+    };
+    const activeCompactionSnapshots = new Map<string, CompactionStartSnapshot>();
+    const compactionStartWaiters = new Map<string, CompactionStartWaiter[]>();
+    const removeCompactionWaiter = (agentId: string, waiter: CompactionStartWaiter): void => {
+        const waiters = compactionStartWaiters.get(agentId);
+        if (!waiters) return;
+        const next = waiters.filter((candidate) => candidate !== waiter);
+        if (next.length === 0) compactionStartWaiters.delete(agentId);
+        else compactionStartWaiters.set(agentId, next);
+    };
+    const waitForCompactionStart = (
+        agentId: string,
+        trigger: () => Promise<void>,
+    ): Promise<CompactionStartSnapshot> => {
+        const active = activeCompactionSnapshots.get(agentId);
+        if (active) return Promise.resolve(active);
+        return new Promise<CompactionStartSnapshot>((resolve, reject) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const waiter: CompactionStartWaiter = {
+                resolve: (snapshot) => {
+                    if (timer !== undefined) clearTimeout(timer);
+                    resolve(snapshot);
+                },
+                reject: (error) => {
+                    if (timer !== undefined) clearTimeout(timer);
+                    reject(error);
+                },
+            };
+            const waiters = compactionStartWaiters.get(agentId) ?? [];
+            waiters.push(waiter);
+            compactionStartWaiters.set(agentId, waiters);
+            timer = setTimeout(() => {
+                removeCompactionWaiter(agentId, waiter);
+                reject(new Error(`compaction did not start within ${COMPACTION_START_TIMEOUT_MS / 1000}s`));
+            }, COMPACTION_START_TIMEOUT_MS);
+            (timer as unknown as { unref?: () => void }).unref?.();
+            trigger().catch((error) => {
+                removeCompactionWaiter(agentId, waiter);
+                if (timer !== undefined) clearTimeout(timer);
+                reject(error instanceof Error ? error : new Error(String(error)));
+            });
+        });
+    };
+    const resolveCompactionStart = (agentId: string, compactionId: string): void => {
+        const snapshot = agentApiEvents?.compactionResponse(compactionId);
+        if (!snapshot) return;
+        activeCompactionSnapshots.set(agentId, snapshot);
+        const waiters = compactionStartWaiters.get(agentId);
+        if (!waiters) return;
+        compactionStartWaiters.delete(agentId);
+        for (const waiter of waiters) waiter.resolve(snapshot);
+    };
 
     const memoryInstructions = memoryInstructionsForSession({
         sessionUid: metadata.sessionUid,
@@ -1053,6 +1112,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     startedAt,
                     ...(tokensBefore === undefined ? {} : { tokensBefore }),
                 }));
+                resolveCompactionStart(scope.agent.id, compaction.compactionId);
                 const turn = turnAgentState.get(scope.agent.id) ?? { hadInference: false, compacted: false };
                 turn.compacted = true;
                 turnAgentState.set(scope.agent.id, turn);
@@ -1062,6 +1122,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (!route) return;
                 const active = activeCompactions.get(scope.agent.id);
                 activeCompactions.delete(scope.agent.id);
+                activeCompactionSnapshots.delete(scope.agent.id);
                 const startedAt = active?.startedAt ?? Date.now();
                 const completedAt = Date.now();
                 const tokensBefore = compaction.contextTokens ?? active?.tokensBefore;
@@ -2099,6 +2160,19 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         serviceTier: null,
         permissionMode: entry.permissionMode,
     });
+    const startCompaction = async (subagent?: string): Promise<void> => {
+        if (subagent !== undefined) {
+            const entry = childAgents.get(subagent);
+            if (!entry?.agent) throw new Error(`Sub-agent ${subagent} not found`);
+            pendingCompactionTriggers.set(subagent, 'manual');
+            await entry.agent.compact(agentSystemCtx);
+            return;
+        }
+        if (!harnessAgent) throw new Error('Agent is not ready');
+        if (mainAgentId === undefined) throw new Error('Agent is not ready');
+        pendingCompactionTriggers.set(mainAgentId, 'manual');
+        await harnessAgent.compact(agentSystemCtx);
+    };
     const happyHarnessAgentApi = new HappyHarnessAgentApi({
         sessionId: () => session.sessionId,
         workspaceId: metadata.path,
@@ -2190,17 +2264,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (subagent !== undefined) throw new Error('Sub-agent model switch is not available');
             await switchFailedTurnForMessage(messageId, modelId, modelLabelValue);
         },
+        startCompaction,
         compact: async (subagent) => {
-            if (subagent !== undefined) {
-                const entry = childAgents.get(subagent);
-                if (!entry?.agent) throw new Error(`Sub-agent ${subagent} not found`);
-                await entry.agent.compact(agentSystemCtx);
-                return;
+            if (subagent !== undefined && !childAgents.get(subagent)?.agent) {
+                throw new Error(`Sub-agent ${subagent} not found`);
             }
-            if (!harnessAgent) throw new Error('Agent is not ready');
-            if (mainAgentId !== undefined) pendingCompactionTriggers.set(mainAgentId, 'manual');
-            await harnessAgent.compact(agentSystemCtx);
+            const agentId = subagent ?? mainAgentId;
+            if (agentId === undefined) throw new Error('Agent is not ready');
+            return await waitForCompactionStart(agentId, () => startCompaction(subagent));
         },
+        getConfig: () => buildHappyHarnessDaemonConfig(runtime),
     });
     agentApiHandler = (request) => happyHarnessAgentApi.handle(request);
     happyServer = await startHappyServer(() => session, {

@@ -160,6 +160,43 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     });
   });
 
+  it('captures the official standalone compaction response while the row is running', () => {
+    const { instance } = producer();
+    instance.onEnvelope(envelope('c1', 300, {
+      t: 'compaction', compactionId: 'cmp1', status: 'running', trigger: 'manual',
+      tokensBefore: 950_000, startedAt: 299,
+    }));
+    const captured = instance.compactionResponse('cmp1');
+    expect(captured).toBeDefined();
+    expect(captured!.message).toMatchObject({
+      id: 'compaction:cmp1',
+      role: 'service',
+      createdAt: 300,
+      runId: 'standalone:compaction:cmp1',
+      content: [{
+        type: 'compaction',
+        trigger: 'manual',
+        tokensBefore: 950_000,
+        tokensAfter: null,
+        failureReason: null,
+        startedAt: 299,
+        completedAt: null,
+        status: 'running',
+      }],
+    });
+    expect(captured!.run).toMatchObject({
+      id: 'standalone:compaction:cmp1',
+      status: 'running',
+      startedAt: 300,
+      endedAt: null,
+      reason: null,
+      usage: {},
+      costUsd: null,
+    });
+    expect(captured!.run.messages).toBeUndefined();
+    expect(instance.compactionResponse('missing')).toBeUndefined();
+  });
+
   it('keeps sub-agent events addressed to the child agent', () => {
     const { instance, events } = producer();
     instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1', subagent: 'child-1' }));

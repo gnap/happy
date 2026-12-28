@@ -31,6 +31,7 @@ import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import { legacyLifecycleEnabled } from './legacySurface';
+import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
 import {
   handleMemoryV0Assertion,
   handleMemoryV0Entity,
@@ -780,6 +781,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   const agentApiLastSeq = new Map<string, number>();
   /** Child agent id -> the Happy Harness session process that owns it (learned from reads/events). */
   const agentChildOwners = new Map<string, string>();
+  /** Last model catalog served by a live Happy Harness runtime, for `/v0/config` fallback. */
+  let lastAgentApiConfig: unknown;
   let agentApiEventSeq = 0;
   let agentApiEventBytes = 0;
   let agentApiDroppedBefore = 1;
@@ -1165,6 +1168,39 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     return reply.send({ ready: true, capabilities: { messagePartials: true } });
   });
 
+  // Official daemon model catalog. The CLI daemon derives it from a live Happy Harness runtime's
+  // current profile, so it can answer with the context/auto-compact windows that runtime serves.
+  // Explicit `agentId` selects one session's profile; without it the first live happy-agent is used.
+  app.get('/v0/config', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const query = request.query as { agentId?: unknown };
+    let targetAgentId: string | undefined;
+    if (typeof query.agentId === 'string' && query.agentId.length > 0) {
+      const resolved = resolveAgentApiSession(query.agentId);
+      if ('error' in resolved) {
+        return reply.code(resolved.status).send({ error: resolved.error });
+      }
+      targetAgentId = query.agentId;
+    } else {
+      const live = opts.getSessions().find((candidate) => (
+        candidate.agent === 'happy-agent' && candidate.isAlive
+      ));
+      targetAgentId = live
+        ? (live.happySessionId ?? live.serverSessionId ?? live.sessionUid ?? live.tag)
+        : undefined;
+    }
+    if (targetAgentId) {
+      const answer = await callAgentApi(targetAgentId, { op: 'config' });
+      if (answer.ok && answer.result && typeof answer.result === 'object') {
+        lastAgentApiConfig = answer.result;
+        return reply.send(answer.result);
+      }
+    }
+    return reply.send(lastAgentApiConfig ?? emptyHappyHarnessDaemonConfig());
+  });
+
   app.get('/v0/agents/:agentId/bootstrap', async (request, reply) => {
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });
@@ -1360,9 +1396,10 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
     const answer = await callAgentApi(agentId, { op: 'compact', ...withSubagentQuery(request) });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
-    return reply.send(answer.result ?? {});
+    return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
   });
 
   const sendAgentApiEventToSubscriber = (

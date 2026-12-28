@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HappyHarnessAgentApi } from './agentApi';
-import type { AgentWireMode } from '@slopus/happy-wire';
+import type { AgentWireMessage, AgentWireMode, AgentWireRun } from '@slopus/happy-wire';
 
 const mode: AgentWireMode = {
     providerId: 'happy',
@@ -327,6 +327,84 @@ describe('HappyHarnessAgentApi', () => {
             .toMatchObject({ ok: false, reason: 'invalid' });
         expect(await api.handle({ op: 'invokeSlashCommand', name: 'dev-loop', body: { mode, arguments: 4 } }))
             .toMatchObject({ ok: false, reason: 'invalid' });
+    });
+
+    it('serves the daemon model catalog through the config op', async () => {
+        const config = {
+            config: {
+                defaults: { providerId: 'happy', modelId: 'deepseek-flash', effort: 'medium', permissionMode: 'auto' },
+                models: { 'deepseek-flash': { contextWindow: 1_000_000, autoCompactWindow: 900_000 } },
+            },
+        };
+        const { api } = makeApi({ getConfig: () => config });
+        expect(await api.handle({ op: 'config' })).toEqual({ ok: true, result: config });
+        expect(await makeApi().api.handle({ op: 'config' })).toMatchObject({ ok: false, reason: 'error' });
+    });
+
+    it('returns the official compaction response with a running run and service message', async () => {
+        const slashCommands = [{ name: 'compact', hasArguments: false, description: 'Compact', kind: 'compaction' }];
+        const run: AgentWireRun = {
+            id: 'standalone:compaction:cmp1',
+            status: 'running',
+            startedAt: 200,
+            endedAt: null,
+            reason: null,
+            usage: {},
+            costUsd: null,
+        };
+        const message: AgentWireMessage = {
+            id: 'compaction:cmp1',
+            role: 'service',
+            createdAt: 200,
+            metadata: {},
+            runId: run.id,
+            content: [{
+                type: 'compaction',
+                trigger: 'manual',
+                tokensBefore: 950_000,
+                tokensAfter: null,
+                failureReason: null,
+                startedAt: 199,
+                completedAt: null,
+                status: 'running',
+            }],
+        };
+        const compact = vi.fn(async () => ({ run, message }));
+        const { api } = makeApi({ compact, getSlashCommands: () => slashCommands });
+
+        const answer = await api.handle({ op: 'compact' });
+        expect(answer).toMatchObject({
+            ok: true,
+            result: {
+                agent: { id: 'session-1', workspaceId: '/work/repo' },
+                profiles: [],
+                run,
+                message,
+                slashCommands,
+            },
+        });
+        expect(compact).toHaveBeenCalledWith(undefined);
+    });
+
+    it('lets the slash-command path start compaction with a 202 without waiting for the running row', async () => {
+        const slashCommands = [{ name: 'compact', hasArguments: false, description: 'Compact', kind: 'compaction' }];
+        const compact = vi.fn(async () => {
+            throw new Error('should not await the running row');
+        });
+        const startCompaction = vi.fn(async () => {});
+        const { api } = makeApi({
+            compact,
+            startCompaction,
+            getSlashCommands: () => slashCommands,
+        });
+        const answer = await api.handle({
+            op: 'invokeSlashCommand',
+            name: 'compact',
+            body: { mode },
+        });
+        expect(answer).toMatchObject({ ok: true, result: { command: { name: 'compact' } } });
+        expect(startCompaction).toHaveBeenCalledWith(undefined);
+        expect(compact).not.toHaveBeenCalled();
     });
 
     it('serves pending questions in bootstrap and answers them through the question op', async () => {

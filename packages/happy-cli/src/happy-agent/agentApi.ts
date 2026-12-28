@@ -54,7 +54,11 @@ export type HappyHarnessAgentApiOptions = {
     subagent?: string,
     modelLabel?: string,
   ) => Promise<void>;
-  compact?: (subagent?: string) => Promise<void>;
+  compact?: (subagent?: string) => Promise<{ run: AgentWireRun; message: AgentWireMessage } | void>;
+  /** Begin compaction without waiting for the running message (the 202 slash-command path). */
+  startCompaction?: (subagent?: string) => Promise<void>;
+  /** Official daemon config catalog, built from this focused runtime's active profile. */
+  getConfig?: () => unknown;
   now?: () => number;
 };
 
@@ -532,13 +536,33 @@ export class HappyHarnessAgentApi {
           return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
         }
       }
+      case 'config':
+        try {
+          if (!this.options.getConfig) throw new Error('configuration is unavailable');
+          return { ok: true, result: this.options.getConfig() };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
+        }
       case 'compact':
         try {
           if (!this.options.compact) throw new Error('compaction is unavailable');
-          await this.options.compact(request.subagent);
-          return { ok: true, result: {} };
+          const compacted = await this.options.compact(request.subagent);
+          if (!compacted) throw new Error('compaction did not produce a running message');
+          const snapshot = this.bootstrap(request.subagent);
+          if (!snapshot) return { ok: false, error: 'subagent not found', reason: 'absent' };
+          return {
+            ok: true,
+            result: {
+              agent: snapshot.agent,
+              profiles: [],
+              run: compacted.run,
+              message: compacted.message,
+              slashCommands: this.options.getSlashCommands?.(request.subagent) ?? snapshot.slashCommands,
+            },
+          };
         } catch (error) {
-          return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
+          const text = error instanceof Error ? error.message : String(error);
+          return { ok: false, error: text, reason: /timed out/i.test(text) ? 'timeout' : 'error' };
         }
       case 'invokeSlashCommand':
         return await this.invokeSlashCommand(request);
@@ -582,8 +606,13 @@ export class HappyHarnessAgentApi {
     }
     try {
       if (command.kind === 'compaction') {
-        if (!this.options.compact) throw new Error('compaction is unavailable');
-        await this.options.compact(request.subagent);
+        if (this.options.startCompaction) {
+          await this.options.startCompaction(request.subagent);
+        } else if (this.options.compact) {
+          await this.options.compact(request.subagent);
+        } else {
+          throw new Error('compaction is unavailable');
+        }
       } else {
         const trimmedArgs = args?.trim();
         const text = trimmedArgs ? `/${command.name} ${trimmedArgs}` : `/${command.name}`;

@@ -311,6 +311,37 @@ export class HappyHarnessAgentApiEventProducer {
     });
   }
 
+  /**
+   * The durable run and service message for one compaction attempt, in the official
+   * `AgentCompactResponse` shape. The response is captured after the running event was emitted so
+   * clients adopt the exact identities the live stream will continue to update.
+   */
+  compactionResponse(compactionId: string): { run: AgentWireRun; message: AgentWireMessage } | undefined {
+    const key = compactionId.startsWith('compaction:') ? compactionId : `compaction:${compactionId}`;
+    const message = this.compactions.get(key);
+    if (!message) return undefined;
+    const turnRun = message.runId === undefined || message.runId === null
+      ? undefined
+      : [...this.turns.values()].map((turn) => turn.run).find((run) => run.id === message.runId);
+    const run = turnRun
+      ? snapshotRun(turnRun)
+      : {
+          id: message.runId ?? `turn:${compactionId}`,
+          status: 'running',
+          startedAt: message.createdAt,
+        };
+    return {
+      run: {
+        reason: null,
+        endedAt: null,
+        usage: {},
+        costUsd: null,
+        ...run,
+      } as AgentWireRun,
+      message: snapshotMessage(message),
+    };
+  }
+
   /** Public for mode/config updates that do not arrive as a session envelope. */
   onAgentUpdated(changes: Record<string, unknown>, agentId?: string): void {
     if (Object.keys(changes).length === 0) return;
