@@ -805,6 +805,59 @@ describe('AgentApiSessionStore', () => {
         expect(store.getState().availability).toBe('available');
     });
 
+    it('keeps an optimistic pending bubble across a snapshot that has not seen it yet', async () => {
+        let latestRuns: AgentWireRun[] = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: latestRuns, hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.endsWith('/send')) {
+                return new Response(JSON.stringify({
+                    message: {
+                        id: body.id,
+                        role: 'user',
+                        createdAt: Date.now(),
+                        metadata: {},
+                        content: [{ type: 'text', text: 'hello' }],
+                        status: 'pending',
+                        delivery: 'steer',
+                        mode,
+                        runId: null,
+                    },
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        await store.send({ id: 'local-live', text: 'hello', delivery: 'steer', mode });
+        expect(store.getState().pending.map((message) => message.id)).toEqual(['local-live']);
+
+        // A route change can recreate the controller before the legacy log projection catches up.
+        await store.initialize();
+        expect(store.getState().pending.map((message) => message.id)).toEqual(['local-live']);
+
+        // Once the message appears in a run, the pending copy is no longer rendered.
+        latestRuns = [{
+            ...run('turn:t1', { status: 'completed', endedAt: 101 }),
+            messages: [{
+                id: 'local-live',
+                role: 'user',
+                createdAt: 100,
+                metadata: {},
+                content: [{ type: 'text', text: 'hello' }],
+                status: 'accepted',
+                delivery: 'steer',
+                mode,
+                runId: 'turn:t1',
+            }],
+        }];
+        await store.initialize();
+        expect(store.getState().pending).toEqual([]);
+        expect(store.getState().runs[0]?.messages?.[0]?.id).toBe('local-live');
+    });
+
     it('keeps a skill tool_call_request in the optimistic pending message', async () => {
         const calls: Array<{ url: string; body: unknown }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {

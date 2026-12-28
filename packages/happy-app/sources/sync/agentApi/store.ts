@@ -322,6 +322,52 @@ function removePending(pending: AgentWireMessage[], ids: ReadonlySet<string>): A
     return next.length === pending.length ? pending : next;
 }
 
+/** A freshly sent optimistic bubble can outlive the controller that was streaming for it. */
+const PENDING_SNAPSHOT_GRACE_MS = 15 * 60_000;
+
+function messageIdsInRuns(runs: readonly AgentWireRun[]): Set<string> {
+    const ids = new Set<string>();
+    for (const run of runs) {
+        for (const message of run.messages ?? []) ids.add(message.id);
+    }
+    return ids;
+}
+
+/**
+ * Reconcile pending user bubbles when a bootstrap snapshot lands.
+ *
+ * The snapshot often lags an in-flight send (the legacy log projection only gains the message a
+ * moment later) and older daemons do not report queued messages in bootstrap at all. Replacing
+ * `pending` outright made the bubble disappear between controller recreation on a route change
+ * and the next snapshot. Keep recent optimistic sends until a run/snapshot actually adopts them;
+ * anything already present in a run is removed so it is not drawn twice.
+ */
+function reconcilePendingSnapshot(
+    previous: readonly AgentWireMessage[],
+    snapshot: readonly AgentWireMessage[] | null | undefined,
+    runs: readonly AgentWireRun[],
+    now: number,
+): AgentWireMessage[] {
+    const inRuns = messageIdsInRuns(runs);
+    const seen = new Set<string>();
+    const next: AgentWireMessage[] = [];
+    for (const message of previous) {
+        if (!message || typeof message.id !== 'string' || seen.has(message.id) || inRuns.has(message.id)) continue;
+        const createdAt = typeof message.createdAt === 'number' && Number.isFinite(message.createdAt)
+            ? message.createdAt
+            : now;
+        if (now - createdAt > PENDING_SNAPSHOT_GRACE_MS) continue;
+        seen.add(message.id);
+        next.push(normalizeMessageContent(message));
+    }
+    for (const message of snapshot ?? []) {
+        if (!message || typeof message.id !== 'string' || seen.has(message.id) || inRuns.has(message.id)) continue;
+        seen.add(message.id);
+        next.push(normalizeMessageContent(message));
+    }
+    return next;
+}
+
 function acceptPendingMessages(
     state: AgentApiSessionState,
     run: AgentWireRun,
@@ -552,7 +598,15 @@ export function reduceAgentApiEvent(
 }
 
 export type AgentApiSessionStoreOptions = {
+    /** The App's own row key; state stays addressed by this even when the daemon name is aliased. */
     sessionId: string;
+    /**
+     * The identity the daemon's `/v0/agents/:id` routes resolve for this session. A row that was
+     * created before a server delete/recreate can keep an older row id while its current server id,
+     * daemon tag and lineage uid have all moved on; the daemon resolves those aliases but not the
+     * stale row key, so wire calls use this while state lookup keeps `sessionId`.
+     */
+    agentId?: string;
     client: HappyAgentApiClient;
     now?: () => number;
     /** Last rendered snapshot for this session, restored while a fresh snapshot loads. */
@@ -568,10 +622,12 @@ export class AgentApiSessionStore {
     private state: AgentApiSessionState;
     private readonly listeners = new Set<() => void>();
     private readonly now: () => number;
+    private readonly agentId: string;
     private draftRevision = 0;
     private localDraftAt = 0;
 
     constructor(private readonly options: AgentApiSessionStoreOptions) {
+        this.agentId = options.agentId ?? options.sessionId;
         const base = createAgentApiInitialState(options.sessionId);
         this.state = options.initialState
             ? {
@@ -629,19 +685,20 @@ export class AgentApiSessionStore {
         try {
             await this.options.client.health();
             const [bootstrap, messages] = await Promise.all([
-                this.options.client.bootstrap(this.options.sessionId),
-                this.options.client.messages(this.options.sessionId, { limit: 50 }),
+                this.options.client.bootstrap(this.agentId),
+                this.options.client.messages(this.agentId, { limit: 50 }),
             ]);
             const questions: Record<string, AgentWireQuestion> = {};
             for (const question of bootstrap.questions ?? []) {
                 questions[question.id] = question;
             }
+            const snapshotPending = (bootstrap.pending ?? []).filter((message) => message.status === 'pending');
             this.setState({
                 ...this.state,
                 availability: 'available',
                 bootstrap,
                 runs: messages.runs,
-                pending: (bootstrap.pending ?? []).filter((message) => message.status === 'pending'),
+                pending: reconcilePendingSnapshot(this.state.pending, snapshotPending, messages.runs, this.now()),
                 questions,
                 loading: false,
                 error: null,
@@ -661,11 +718,12 @@ export class AgentApiSessionStore {
     async refreshMessages(limit = 50): Promise<void> {
         if (this.state.availability !== 'available') return;
         try {
-            const messages = await this.options.client.messages(this.options.sessionId, { limit });
+            const messages = await this.options.client.messages(this.agentId, { limit });
             const merged = mergeLatestRuns(this.state.runs, messages.runs);
             this.setState({
                 ...this.state,
                 runs: merged.runs,
+                pending: removePending(this.state.pending, messageIdsInRuns(merged.runs)),
                 lastCursor: messages.cursor ?? this.state.lastCursor,
                 lastSyncedAt: this.now(),
                 hasMore: merged.preservedOlder ? this.state.hasMore : messages.hasMore,
@@ -691,7 +749,7 @@ export class AgentApiSessionStore {
         }
         this.setState({ ...initial, loadingOlder: true, olderError: null });
         try {
-            const page = await this.options.client.messages(this.options.sessionId, { before: oldest, limit });
+            const page = await this.options.client.messages(this.agentId, { before: oldest, limit });
             const current = this.state;
             if (current.availability !== 'available') return;
             this.setState({
@@ -735,7 +793,7 @@ export class AgentApiSessionStore {
         const previousPending = this.state.pending;
         this.setState({ ...this.state, pending: upsertPending(previousPending, optimistic) });
         try {
-            const response = await this.options.client.send(this.options.sessionId, { ...body, id: optimisticId });
+            const response = await this.options.client.send(this.agentId, { ...body, id: optimisticId });
             const accepted = response.message && response.message.role === 'user'
                 ? response.message
                 : optimistic;
@@ -802,7 +860,7 @@ export class AgentApiSessionStore {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
-        const response = await this.options.client.answerQuestion(this.options.sessionId, questionId, answers);
+        const response = await this.options.client.answerQuestion(this.agentId, questionId, answers);
         const existing = this.state.questions[questionId];
         if (!existing) return;
         const updated = response.question ?? {
@@ -833,7 +891,7 @@ export class AgentApiSessionStore {
             bootstrap: { ...this.state.bootstrap, draft: optimistic },
         });
         try {
-            const response = await this.options.client.saveDraft(this.options.sessionId, draft, at);
+            const response = await this.options.client.saveDraft(this.agentId, draft, at);
             if (revision === this.draftRevision && response.draft && this.state.bootstrap) {
                 const currentDraft = this.state.bootstrap.draft ?? null;
                 const responseAt = response.draft.updatedAt ?? at;
@@ -862,7 +920,7 @@ export class AgentApiSessionStore {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
         await this.options.client.abort(
-            this.options.sessionId,
+            this.agentId,
             expectedRunId !== undefined ? { expectedRunId } : {},
         );
     }
@@ -871,14 +929,14 @@ export class AgentApiSessionStore {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
-        await this.options.client.retryFailedTurn(this.options.sessionId, messageId);
+        await this.options.client.retryFailedTurn(this.agentId, messageId);
     }
 
     async switchAndContinue(messageId: string, providerId: string, modelId: string, modelLabel?: string): Promise<void> {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
-        await this.options.client.switchAndContinue(this.options.sessionId, messageId, {
+        await this.options.client.switchAndContinue(this.agentId, messageId, {
             providerId,
             modelId,
             ...(modelLabel ? { model: modelLabel } : {}),
@@ -889,7 +947,7 @@ export class AgentApiSessionStore {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
-        await this.options.client.compact(this.options.sessionId);
+        await this.options.client.compact(this.agentId);
     }
 
     applyEvent(envelope: AgentWireEventEnvelope): void {

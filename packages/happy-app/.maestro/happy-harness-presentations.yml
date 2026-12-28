@@ -31,10 +31,22 @@ appId: ${APP_ID}
       id: "happy-harness-transcript"
     timeout: 30000
 - waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "agent-turn-traces-tokens"
+    direction: UP
+    timeout: 60000
+    centerElement: true
 - assertVisible:
     id: "agent-turn-traces-tokens"
 - tapOn:
     id: "agent-turn-traces"
+- scrollUntilVisible:
+    element:
+      id: "happy-harness-presentation-user_input"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - extendedWaitUntil:
     visible:
       id: "happy-harness-presentation-user_input"

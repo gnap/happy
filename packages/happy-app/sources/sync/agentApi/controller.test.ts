@@ -3,6 +3,8 @@ import { AgentApiSessionController, AgentApiSessions } from './controller';
 import type { AgentApiFetch } from './client';
 import { createAgentApiInitialState, type AgentApiSessionState } from './store';
 import type { AgentApiEventStreamOptions } from './stream';
+import { clearAllAgentApiCache, saveAgentApiCachedState } from './cache';
+import { overrideHotWindowStore, type HotWindowStore } from '../cache/hotWindow';
 
 const mode = {
     providerId: 'happy',
@@ -50,9 +52,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1000): Promise<void
     }
 }
 
-function target(fetchImpl: AgentApiFetch) {
+function target(fetchImpl: AgentApiFetch, agentId?: string) {
     return {
         sessionId: 'agent-1',
+        ...(agentId ? { agentId } : {}),
         baseUrl: 'http://10.0.0.2:55673',
         machineKey: new Uint8Array(32),
         fetchImpl,
@@ -93,6 +96,34 @@ describe('AgentApiSessionController', () => {
             expect(controller.store.getState().runs[0]!.id).toBe('turn:t1');
             expect(controller.store.getState().lastCursor).toBe('5');
             await waitFor(() => controller.getStreamState() === 'live');
+        } finally {
+            controller.stop();
+        }
+    });
+
+    it('addresses the daemon by its agent alias while keeping the App row key for state', async () => {
+        const stream = streamResponse();
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            calls.push(url);
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.includes('/bootstrap')) return new Response(JSON.stringify(bootstrap), { status: 200 });
+            if (url.includes('/messages')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            return stream.response;
+        }) as unknown as AgentApiFetch;
+        const controller = new AgentApiSessionController(target(fetchImpl, 'daemon-session-tag'), {
+            streamOptions: { reconnectMinMs: 5, reconnectMaxMs: 10, connectTimeoutMs: 200, idleTimeoutMs: 200 },
+        });
+        try {
+            expect(await controller.start()).toBe('available');
+            await waitFor(() => calls.some((call) => call.includes('/v0/events/stream')));
+            expect(controller.getSessionId()).toBe('agent-1');
+            expect(controller.store.getState().sessionId).toBe('agent-1');
+            expect(calls).toContain('http://10.0.0.2:55673/v0/agents/daemon-session-tag/bootstrap');
+            expect(calls.some((call) => call.includes('/v0/agents/daemon-session-tag/messages'))).toBe(true);
+            expect(calls.some((call) => call.includes('/v0/agents/agent-1/'))).toBe(false);
+            expect(calls.find((call) => call.includes('/v0/events/stream')))
+                .toContain('agentId=daemon-session-tag');
         } finally {
             controller.stop();
         }
@@ -189,6 +220,57 @@ describe('AgentApiSessions', () => {
         expect(retryWanted).toBe(1);
         await waitFor(() => sessions.activeSessionIds().length === 1);
         sessions.closeAll('done');
+    });
+
+    it('seeds a cold-start controller from the persisted snapshot without waiting for a fetch', async () => {
+        class MemoryStore implements HotWindowStore {
+            readonly data = new Map<string, string>();
+            getString(key: string): string | undefined { return this.data.get(key); }
+            set(key: string, value: string): void { this.data.set(key, value); }
+            delete(key: string): void { this.data.delete(key); }
+            getAllKeys(): string[] { return [...this.data.keys()]; }
+        }
+        overrideHotWindowStore(new MemoryStore());
+        const persisted: AgentApiSessionState = {
+            ...createAgentApiInitialState('agent-1'),
+            availability: 'available',
+            bootstrap: bootstrap as AgentApiSessionState['bootstrap'],
+            runs: [{ id: 'turn:p1', status: 'completed', startedAt: 1, endedAt: 2, messages: [] }],
+        };
+        saveAgentApiCachedState('agent-1', persisted);
+        const initialStates: Array<AgentApiSessionState | undefined> = [];
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            createController: ((_input: unknown, options?: { initialState?: AgentApiSessionState }) => {
+                initialStates.push(options?.initialState);
+                const state = options?.initialState ?? createAgentApiInitialState('agent-1');
+                return {
+                    store: {
+                        getState: () => state,
+                        subscribe: vi.fn(() => () => {}),
+                    },
+                    start: vi.fn(async () => 'available' as const),
+                    stop: vi.fn(),
+                };
+            }) as never,
+        });
+        const sessionTarget = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: 'http://10.0.0.2:55673',
+            machineKey: new Uint8Array(32),
+        };
+        // Reading before the target starts is the first frame of a cold session open.
+        expect(sessions.getState('agent-1')?.runs.map((run) => run.id)).toEqual(['turn:p1']);
+        sessions.wantOnly([sessionTarget]);
+        await waitFor(() => sessions.activeSessionIds().length === 1);
+        expect(initialStates[0]?.runs.map((run) => run.id)).toEqual(['turn:p1']);
+        sessions.closeAll('done');
+        clearAllAgentApiCache();
+        overrideHotWindowStore(null);
     });
 
     it('retains the last snapshot across a visibility switch and seeds the next controller', async () => {

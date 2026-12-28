@@ -75,6 +75,8 @@ import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
 import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
+import { agentApiAgentIdForSession } from './agentApi/identity';
+import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
@@ -3865,7 +3867,7 @@ class Sync {
                 channel: this.preferredChannel(sessionId),
                 daemon: this.daemonSendTarget(sessionId)?.handle ?? null,
                 server: apiSocket,
-                sessionId,
+                sessionId: this.daemonSessionIdForRow(sessionId),
                 // The server channel uses its own name for a local-first row; the daemon path
                 // keeps the uid the machine's roster and log are addressed by.
                 serverSessionId: this.serverIdForRow(sessionId),
@@ -5349,7 +5351,7 @@ class Sync {
                 // Paging back stays on the route the window was read over — that is the address
                 // this session is known to answer at — and the candidate list puts it first.
                 const attempt = await readSessionOverLan({
-                    sessionId,
+                    sessionId: this.daemonSessionIdForRow(sessionId),
                     machineId: link.machineId,
                     accountPublicKey: this.encryption.contentDataKey,
                     machineKey,
@@ -6608,10 +6610,11 @@ class Sync {
      * rather than an error, because there is nothing the person could do about either.
      */
     async listSessionSubagents(sessionId: string): Promise<LanSubagentSummary[] | null> {
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const outcome = await this.carryChannelAction<LanSubagentSummary[]>(sessionId, {
             operation: 'read',
-            path: `/lan/sessions/${encodeURIComponent(sessionId)}/subagents`,
-            run: (baseUrl, token) => fetchSessionSubagents(baseUrl, token, sessionId),
+            path: `/lan/sessions/${encodeURIComponent(daemonSessionId)}/subagents`,
+            run: (baseUrl, token) => fetchSessionSubagents(baseUrl, token, daemonSessionId),
         });
         return outcome.kind === 'done' ? outcome.value : null;
     }
@@ -6754,7 +6757,7 @@ class Sync {
         }
         const link = this.daemonLinks.get(sessionId);
         const attempt = await readSessionOverLan({
-            sessionId,
+            sessionId: this.daemonSessionIdForRow(sessionId),
             machineId,
             accountPublicKey: this.encryption.contentDataKey,
             machineKey,
@@ -6838,9 +6841,10 @@ class Sync {
                 knownIdentities.add(localId);
             }
         }
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const readPage = async (page: Parameters<typeof readSessionOverLan>[0]['page'], connection: LanConnection | null | undefined) => {
             const attempt = await readSessionOverLan({
-                sessionId,
+                sessionId: daemonSessionId,
                 machineId,
                 accountPublicKey,
                 machineKey,
@@ -7094,11 +7098,12 @@ class Sync {
             throw new Error(`Session encryption not found for ${sessionId}`);
         }
         const encrypted = await encryption.encryptRaw(params);
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const outcome = await this.carryChannelAction<T>(sessionId, {
             operation: 'rpc',
-            proof: { operation: 'rpc', target: sessionId },
+            proof: { operation: 'rpc', target: daemonSessionId },
             run: async (baseUrl, token, proof) => {
-                const result = await sessionRpcAt(baseUrl, token, sessionId, method, encrypted, proof);
+                const result = await sessionRpcAt(baseUrl, token, daemonSessionId, method, encrypted, proof);
                 if (result === null) return null;
                 if (typeof result !== 'string') return undefined as T;
                 return await encryption.decryptRaw(result) as T;
@@ -7135,13 +7140,14 @@ class Sync {
      * is down, which is the case the LAN channel exists for.
      */
     async getToolCallFullContent(sessionId: string, callId: string): Promise<GetToolCallFullContentResponse> {
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const outcome = await this.carryChannelAction<GetToolCallFullContentResponse>(sessionId, {
             operation: 'read',
             // The daemon serves this one only to the account: the payload is plaintext, unlike
             // the ciphertext every other route carries.
-            proof: { operation: 'tool-content', target: `${sessionId}:${callId}` },
+            proof: { operation: 'tool-content', target: `${daemonSessionId}:${callId}` },
             run: async (baseUrl, token, proof) => {
-                const carried = await fetchToolContent(baseUrl, token, sessionId, callId, proof);
+                const carried = await fetchToolContent(baseUrl, token, daemonSessionId, callId, proof);
                 if (!carried) return null;
                 return {
                     success: true,
@@ -7200,17 +7206,18 @@ class Sync {
         if (!this.getMachineKey(machineId)) {
             return { ok: false, error: 'This device holds no key for that machine' };
         }
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const carried = await this.carryChannelAction<{ uri?: string; bytes?: Uint8Array; size: number }>(sessionId, {
             machineId,
             operation: 'read',
             // Plaintext file contents: the account signs for this, exactly as it does for a tool
             // call's full payload.
-            proof: { operation: 'file', target: `${sessionId}:${path}` },
+            proof: { operation: 'file', target: `${daemonSessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
                 const result = await downloadSessionFileFromDaemon({
                     baseUrl,
                     token,
-                    sessionId,
+                    sessionId: daemonSessionId,
                     path,
                     proof,
                     onProgress: options?.onProgress,
@@ -7268,16 +7275,17 @@ class Sync {
         if (!this.getMachineKey(machineId)) {
             return { ok: false, error: 'This device holds no key for that machine' };
         }
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const carried = await this.carryChannelAction<{ uri?: string; bytes?: Uint8Array; name: string }>(sessionId, {
             machineId,
             operation: 'read',
             // A directory's contents are as plaintext as the files in it, so the account signs.
-            proof: { operation: 'folder', target: `${sessionId}:${path}` },
+            proof: { operation: 'folder', target: `${daemonSessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
                 const result = await downloadSessionFolderFromDaemon({
                     baseUrl,
                     token,
-                    sessionId,
+                    sessionId: daemonSessionId,
                     path,
                     proof,
                 });
@@ -7327,13 +7335,14 @@ class Sync {
         if (!machineId || !this.getMachineKey(machineId)) {
             return null;
         }
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const carried = await this.carryChannelAction<{ url: string }>(sessionId, {
             machineId,
             operation: 'read',
             // The account signs for reading the tree; the token it mints is scoped and short-lived.
-            proof: { operation: 'preview', target: `${sessionId}:${path}` },
+            proof: { operation: 'preview', target: `${daemonSessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
-                const grant = await fetchPreviewGrant(baseUrl, token, sessionId, path, proof);
+                const grant = await fetchPreviewGrant(baseUrl, token, daemonSessionId, path, proof);
                 return grant ? { url: previewUrlFor(baseUrl, grant.token, path) } : null;
             },
         });
@@ -7361,13 +7370,14 @@ class Sync {
         const machineId = getSession(sessionId)?.metadata?.machineId;
         let value: SessionListing | null = null;
         if (machineId && this.getMachineKey(machineId)) {
+            const daemonSessionId = this.daemonSessionIdForRow(sessionId);
             const carried = await this.carryChannelAction<SessionListing>(sessionId, {
                 machineId,
                 operation: 'read',
                 // File names and the branch are plaintext; the account signs for them exactly as
                 // it signs for the file bytes themselves.
-                proof: { operation: 'listing', target: sessionId },
-                run: (baseUrl, token, proof) => fetchSessionListing(baseUrl, token, sessionId, proof),
+                proof: { operation: 'listing', target: daemonSessionId },
+                run: (baseUrl, token, proof) => fetchSessionListing(baseUrl, token, daemonSessionId, proof),
             });
             if (carried.kind === 'done') {
                 value = carried.value;
@@ -7402,11 +7412,12 @@ class Sync {
      * remains for daemons that predate the route.
      */
     async getFileDiff(sessionId: string, path: string): Promise<string | null> {
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const outcome = await this.carryChannelAction<{ diff: string }>(sessionId, {
             operation: 'read',
-            proof: { operation: 'diff', target: `${sessionId}:${path}` },
+            proof: { operation: 'diff', target: `${daemonSessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
-                const diff = await fetchSessionDiff(baseUrl, token, sessionId, path, proof);
+                const diff = await fetchSessionDiff(baseUrl, token, daemonSessionId, path, proof);
                 return diff === null ? null : { diff };
             },
             // Same carry, server channel as a peer: an older daemon without the diff route asks
@@ -7456,11 +7467,12 @@ class Sync {
         // itself on the way out. One carry, one driver order: server is a peer channel here too,
         // not a second attempt written outside the channel layer.
         const encrypted = await encryption.encryptRaw(params);
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         const outcome = await this.carryChannelAction<boolean>(sessionId, {
             operation: 'send',
-            path: `/lan/sessions/${encodeURIComponent(sessionId)}/control`,
-            proof: { operation: 'control', target: sessionId },
-            run: (baseUrl, token, proof) => sessionControlAt(baseUrl, token, sessionId, method, encrypted, proof).then((ok) => (ok ? true : null)),
+            path: `/lan/sessions/${encodeURIComponent(daemonSessionId)}/control`,
+            proof: { operation: 'control', target: daemonSessionId },
+            run: (baseUrl, token, proof) => sessionControlAt(baseUrl, token, daemonSessionId, method, encrypted, proof).then((ok) => (ok ? true : null)),
             onServer: async () => {
                 await apiSocket.sessionRPC<void, unknown>(this.serverIdForRow(sessionId), method, params);
                 return true;
@@ -7521,20 +7533,22 @@ class Sync {
      * transaction in every case — the server only carries the request.
      */
     private async deleteSessionOnMachine(sessionId: string, machineId: string): Promise<SessionActionOutcome> {
-        const path = `/lan/v2/sessions/${encodeURIComponent(sessionId)}/delete`;
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
+        const serverSessionId = this.serverIdForRow(sessionId);
+        const path = `/lan/v2/sessions/${encodeURIComponent(daemonSessionId)}/delete`;
         const outcome = await this.carryChannelAction<MachineLifecycleVerdict>(sessionId, {
             machineId,
             operation: 'delete',
             path,
-            proof: { operation: 'delete', target: sessionId },
-            run: (baseUrl, token, proof) => deleteSessionAt(baseUrl, token, sessionId, proof ?? undefined)
+            proof: { operation: 'delete', target: daemonSessionId },
+            run: (baseUrl, token, proof) => deleteSessionAt(baseUrl, token, daemonSessionId, proof ?? undefined)
                 .then((ok) => (ok ? { applied: true as const } : null)),
             onServer: async () => {
                 try {
                     const verdict = await apiSocket.machineRPC<MachineLifecycleVerdict | undefined, { sessionId: string }>(
                         machineId,
                         'deleteSession',
-                        { sessionId },
+                        { sessionId: serverSessionId },
                     );
                     return await this.readVerdict(verdict);
                 } catch (error) {
@@ -7565,7 +7579,7 @@ class Sync {
             onServer: async () => this.readVerdict(await apiSocket.machineRPC<MachineLifecycleVerdict | undefined, { sessionId: string }>(
                 machineId,
                 'killSession',
-                { sessionId },
+                { sessionId: serverSessionId },
             )),
         });
         return this.lifecycleOutcome(legacy);
@@ -7600,12 +7614,14 @@ class Sync {
         if (!owner) {
             return { kind: 'unavailable' };
         }
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
+        const serverSessionId = this.serverIdForRow(sessionId);
         const outcome = await this.carryChannelAction<MachineLifecycleVerdict>(sessionId, {
             machineId: owner,
             operation: 'archive',
-            path: `/lan/v2/sessions/${encodeURIComponent(sessionId)}/archive`,
-            proof: { operation: 'archive', target: sessionId },
-            run: (baseUrl, token, proof) => archiveSessionAt(baseUrl, token, sessionId, proof ?? undefined)
+            path: `/lan/v2/sessions/${encodeURIComponent(daemonSessionId)}/archive`,
+            proof: { operation: 'archive', target: daemonSessionId },
+            run: (baseUrl, token, proof) => archiveSessionAt(baseUrl, token, daemonSessionId, proof ?? undefined)
                 .then((ok) => (ok ? { applied: true as const } : null)),
             onServer: async () => {
                 try {
@@ -7613,7 +7629,7 @@ class Sync {
                         await apiSocket.machineRPC<MachineLifecycleVerdict | undefined, { sessionId: string }>(
                             owner,
                             'archiveSession',
-                            { sessionId },
+                            { sessionId: serverSessionId },
                         ),
                     );
                 } catch (error) {
@@ -8241,11 +8257,13 @@ class Sync {
         // pinned to one channel is restarted on it, and one the App is reading over the LAN is
         // restarted there. The server carries it too, when no machine channel answered first — an
         // answer from the machine ends the carry and is reported, not routed around.
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
+        const serverSessionId = this.serverIdForRow(sessionId);
         const outcome = await this.carryChannelAction<LanRestartVerdict>(sessionId, {
             operation: 'restart',
-            path: `/lan/sessions/${encodeURIComponent(sessionId)}/restart`,
-            proof: { operation: 'restart', target: sessionId },
-            run: (baseUrl, token, proof) => restartSessionAt(baseUrl, token, sessionId, proof ?? undefined, ask),
+            path: `/lan/sessions/${encodeURIComponent(daemonSessionId)}/restart`,
+            proof: { operation: 'restart', target: daemonSessionId },
+            run: (baseUrl, token, proof) => restartSessionAt(baseUrl, token, daemonSessionId, proof ?? undefined, ask),
             // The server carries the same action by asking the daemon on this App's behalf. It is a
             // channel like the others: tried when its turn comes, and skipped when it cannot. The
             // daemon reads the same fields from this path as from its own route, so the ask is
@@ -8261,7 +8279,7 @@ class Sync {
                     proxyViaRelay?: boolean;
                 }
             >(
-                machineId, 'restartSession', { sessionId, ...(restartAskBody(ask) ?? {}) },
+                machineId, 'restartSession', { sessionId: serverSessionId, ...(restartAskBody(ask) ?? {}) },
             ),
         });
         if (outcome.kind === 'done') {
@@ -8643,6 +8661,19 @@ class Sync {
     /** The server's name for a row, for server-channel calls only. */
     private serverIdForRow(rowId: string): string {
         return getSession(rowId)?.serverSessionId ?? rowId;
+    }
+
+    /**
+     * The name a daemon's own routes resolve for a row, for daemon-channel calls only.
+     *
+     * A normal row's id is already a daemon name; a local-first row is named by its uid, with the
+     * server id only an attribute. A row that survived a server delete/recreate can keep an older
+     * id while the daemon roster has moved on to the new server id — the daemon resolves the new
+     * id, the uid and the tag, never the retired id. App stores, route params and message keys
+     * stay on the row id; only the bytes sent to a daemon use this name.
+     */
+    private daemonSessionIdForRow(rowId: string): string {
+        return daemonSessionIdForRow(rowId, getSession(rowId));
     }
 
     private async applyDaemonSessionRecords(
@@ -10716,9 +10747,15 @@ class Sync {
         this.agentApi.wantOnly(this.agentApiTargets());
     }
 
+    /**
+     * The daemon's name for a session's Agent API. A row can keep an older id after a server
+     * delete/recreate while the daemon's roster has moved to the new server id, tag and lineage uid;
+     * those are the names its `/v0/agents/:id` routes resolve, not the stale App row key.
+     */
     private agentApiTargets(): AgentApiTarget[] {
         return this.agentWireTargets().map((target) => ({
             sessionId: target.sessionId,
+            agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
             machineId: target.machineId,
             route: target.route,
             baseUrl: target.baseUrl,
@@ -10753,6 +10790,7 @@ class Sync {
         if (!target) return null;
         return new AgentApiSessionController({
             sessionId: target.sessionId,
+            agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
             subagentId,
             baseUrl: target.baseUrl,
             machineKey: target.machineKey,
@@ -10964,6 +11002,9 @@ class Sync {
 
     /** The session's verdict on a message sent over its connection. */
     private async onLanDelivered(result: { sessionId: string; localId: string; delivered: boolean }): Promise<void> {
+        // The daemon may echo the alias it was addressed by (uid / current server id) while the
+        // App's outbox and stores are keyed by the row id.
+        const sessionId = this.rowIdForServerId(result.sessionId);
         const timer = this.lanSendTimeouts.get(result.localId);
         if (timer) {
             clearTimeout(timer);
@@ -10980,17 +11021,17 @@ class Sync {
         if (result.delivered) {
             // The session is up: the next time it dies, a wake must be allowed again, and this
             // message no longer needs its one retry.
-            this.wakingUntil.delete(result.sessionId);
+            this.wakingUntil.delete(sessionId);
             this.deliveryWakeAttempts.delete(result.localId);
             storage.getState().markOutboxMessageDelivered(result.localId);
-            this.pruneSettledOutbox(result.sessionId);
+            this.pruneSettledOutbox(sessionId);
             this.afterOutboxSettlement();
             return;
         }
         // The process may simply not be registered yet. A wake was accepted moments ago; failing
         // the message here is how a healthy restart produced "could not read" on the second try.
-        if (this.isWaking(result.sessionId)) {
-            this.scheduleSendRetry(result.sessionId);
+        if (this.isWaking(sessionId)) {
+            this.scheduleSendRetry(sessionId);
             return;
         }
         // "No process" is not a failed message. The daemon is up — it is who answered — and starting
@@ -10999,9 +11040,9 @@ class Sync {
         const attempts = this.deliveryWakeAttempts.get(result.localId) ?? 0;
         if (attempts < 1) {
             this.deliveryWakeAttempts.set(result.localId, attempts + 1);
-            const wake = await this.wakeSession(result.sessionId);
+            const wake = await this.wakeSession(sessionId);
             if (wake !== 'failed') {
-                this.getSendSync(result.sessionId).invalidate();
+                this.getSendSync(sessionId).invalidate();
                 return;
             }
         }
@@ -11010,7 +11051,7 @@ class Sync {
             'The session could not read this message.',
         );
         this.deliveryWakeAttempts.delete(result.localId);
-        this.pruneSettledOutbox(result.sessionId);
+        this.pruneSettledOutbox(sessionId);
         this.afterOutboxSettlement();
     }
 
@@ -11022,7 +11063,10 @@ class Sync {
      */
     private sessionReportedDown(sessionId: string): boolean {
         const state = storage.getState();
-        const listed = state.daemonSessionList[sessionId];
+        const session = getSession(sessionId);
+        const names = session ? this.sessionAliases(session) : new Set([sessionId]);
+        const listed = state.daemonSessionList[sessionId]
+            ?? Object.entries(state.daemonSessionList).find(([key]) => names.has(key))?.[1];
         if (listed) {
             // A roster row this App holds may come from a machine that merely catalogues the
             // session — every daemon folds the server's list in, and its copy says `origin:
@@ -11031,9 +11075,12 @@ class Sync {
             // restarted live sessions whenever a message was sent into one of those gaps.
             return listed.origin !== 'server' && listed.isAlive === false;
         }
-        const machineId = getSession(sessionId)?.metadata?.machineId;
+        const machineId = session?.metadata?.machineId;
         const published = machineId
-            ? state.relayDirectory[machineId]?.sessions.find((session) => session.happySessionId === sessionId)
+            ? state.relayDirectory[machineId]?.sessions.find((entry) =>
+                (entry.happySessionId !== undefined && names.has(entry.happySessionId))
+                || (entry.sessionUid !== undefined && names.has(entry.sessionUid))
+                || (entry.tag !== undefined && names.has(entry.tag)))
             : undefined;
         return published?.isAlive === false;
     }
@@ -11302,8 +11349,9 @@ class Sync {
         if (!daemon) {
             return;
         }
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
         for (const msg of pending) {
-            daemon.handle.send({ sessionId, localId: msg.localId, content: msg.content });
+            daemon.handle.send({ sessionId: daemonSessionId, localId: msg.localId, content: msg.content });
         }
     }
 

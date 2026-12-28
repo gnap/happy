@@ -8,8 +8,10 @@ import { MessageView } from '@/components/MessageView';
 import { TurnSummary } from '@/components/TurnSummary';
 import { LiveTurnSummary } from '@/components/LiveTurnSummary';
 import { TraceToggle } from '@/components/TraceToggle';
+import { AgentTurnRow } from '@/components/AgentTurnRow';
 import { HappyHarnessQuestionCard } from './HappyHarnessQuestionCard';
 import { HappyHarnessToolRow } from './HappyHarnessToolRow';
+import { HappyHarnessDelegatedRow } from './HappyHarnessDelegatedRow';
 import { ChatFooter } from '@/components/ChatFooter';
 import { ComposerInsetContext } from '@/components/ComposerInsetContext';
 import { useHeaderHeight } from '@/utils/responsive';
@@ -26,20 +28,14 @@ import {
     shareFailureResolution,
     type FailureActionContext,
 } from '@/utils/failureActions';
-import type { Session } from '@/sync/storageTypes';
+import type { AgentState, Session } from '@/sync/storageTypes';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
 import type { AgentApiSessionController } from '@/sync/agentApi/controller';
 import type { Message, UserTextMessage } from '@/sync/typesMessage';
-import {
-    formatToolSectionDuration,
-    toolSectionDurationMs,
-    toolSectionKinds,
-} from '@/utils/toolSectionSummary';
-import { toolActivityLivePhase, toolSectionVerbKey } from '@/components/tools/toolActivity';
+import { toolActivityLivePhase } from '@/components/tools/toolActivity';
 import {
     HappyHarnessOpaqueBlock,
     HappyHarnessPresentationCard,
-    supportsHappyHarnessPresentation,
 } from './HappyHarnessPresentation';
 import {
     buildHappyHarnessRows,
@@ -86,7 +82,7 @@ export const HappyHarnessChatList = React.memo((props: {
         });
     }, []);
     const rows = React.useMemo(
-        () => buildHappyHarnessRows(props.state, { shownRunIds: shownTurns, isIOS: Platform.OS === 'ios' }),
+        () => buildHappyHarnessRows(props.state, { shownRunIds: shownTurns }),
         [props.state, shownTurns],
     );
     const displayRows = React.useMemo(() => [...rows].reverse(), [rows]);
@@ -308,6 +304,20 @@ export const HappyHarnessChatList = React.memo((props: {
                 />
             );
         }
+        if (item.kind === 'agent-turn') {
+            return (
+                <AgentTurnRow
+                    flavor={props.session.metadata?.flavor}
+                    createdAt={item.createdAt}
+                    traces={item.traces
+                        ? {
+                            ...item.traces,
+                            onToggle: () => toggleRunTraces(item.runId),
+                        }
+                        : undefined}
+                />
+            );
+        }
         if (item.kind === 'trace-toggle') {
             return (
                 <TraceToggle
@@ -323,6 +333,7 @@ export const HappyHarnessChatList = React.memo((props: {
                 <HappyHarnessToolSection
                     row={item}
                     metadata={props.session.metadata}
+                    subagents={props.session.agentState?.subagents}
                     sessionId={props.session.id}
                     subagentId={props.subagentId}
                 />
@@ -386,6 +397,7 @@ export const HappyHarnessChatList = React.memo((props: {
         );
     }, [
         props.session.metadata,
+        props.session.agentState?.subagents,
         props.session.id,
         getMessageById,
         toggleRunTraces,
@@ -502,10 +514,10 @@ const HappyHarnessListTop = React.memo((props: { topExtra?: number }) => {
 const HappyHarnessToolSection = React.memo((props: {
     row: HappyHarnessToolSectionRow;
     metadata: Session['metadata'];
+    subagents?: AgentState['subagents'];
     sessionId: string;
     subagentId?: string;
 }) => {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const openTool = React.useCallback((message: HappyHarnessToolSectionRow['messages'][number]) => {
         const presentation = message.presentation as Record<string, unknown> | undefined;
@@ -517,7 +529,26 @@ const HappyHarnessToolSection = React.memo((props: {
     }, [props.sessionId, props.subagentId, router]);
     const renderTool = (message: HappyHarnessToolSectionRow['messages'][number]) => {
         if (message.opaqueBlock) return <HappyHarnessOpaqueBlock message={message} />;
-        if (supportsHappyHarnessPresentation(message.presentation)) {
+        const presentationType = message.presentation?.type;
+        const presentation = message.presentation as Record<string, unknown> | undefined;
+        if (presentationType === 'agent_spawn' || message.tool.name.toLowerCase() === 'create_agent') {
+            const agentId = typeof presentation?.agentId === 'string' ? presentation.agentId : undefined;
+            const row = (
+                <HappyHarnessDelegatedRow
+                    message={message}
+                    info={agentId ? (props.subagents ?? []).find((item) => item.id === agentId) : undefined}
+                    onPress={() => openTool(message)}
+                />
+            );
+            return presentationType === 'agent_spawn'
+                ? <View testID={`happy-harness-presentation-${presentationType}`}>{row}</View>
+                : row;
+        }
+        if (presentationType === 'media'
+            || presentationType === 'gen_ui'
+            || presentationType === 'artifact'
+            || presentationType === 'page'
+            || presentationType === 'user_input') {
             return (
                 <HappyHarnessPresentationCard
                     message={message}
@@ -527,73 +558,22 @@ const HappyHarnessToolSection = React.memo((props: {
                 />
             );
         }
-        if (message.agentApi && message.tool.name !== 'file') {
-            return (
+        const row = message.tool.name === 'file'
+            ? <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />
+            : (
                 <HappyHarnessToolRow
                     message={message}
                     sessionId={props.sessionId}
                     subagentId={props.subagentId}
                 />
             );
-        }
-        return <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />;
+        return presentationType
+            ? <View testID={`happy-harness-presentation-${presentationType}`}>{row}</View>
+            : row;
     };
-    const [expanded, setExpanded] = React.useState(false);
-    const ordered = props.row.messages;
-    const latest = ordered[ordered.length - 1]!;
-    const summary = React.useMemo(() => {
-        if (ordered.length < 2) return null;
-        const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
-        const kindLabel = (name: string) => {
-            const key = toolSectionVerbKey(name);
-            return key ? t(key) : name;
-        };
-        const parts = kinds.map(({ name, count }) => count > 1 ? `${kindLabel(name)} ${count}` : kindLabel(name));
-        if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
-        const duration = formatToolSectionDuration(toolSectionDurationMs(ordered.map((message) => ({
-            createdAt: message.createdAt,
-            startedAt: message.tool.startedAt,
-            completedAt: message.tool.completedAt,
-        }))));
-        if (duration) parts.push(duration);
-        return parts.length > 0 ? parts.join(' · ') : null;
-    }, [ordered]);
-
-    if (ordered.length === 1) {
-        return (
-            <View testID="happy-harness-tool-section">
-                {renderTool(latest)}
-            </View>
-        );
-    }
-    // Live grouped semantics match the legacy renderer: the running section is its latest call.
-    if (props.row.runLive) {
-        return (
-            <View testID="happy-harness-tool-section">
-                {renderTool(latest)}
-            </View>
-        );
-    }
-    const summaryLabel = summary ?? t('session.toolSectionMore', { count: ordered.length });
     return (
         <View testID="happy-harness-tool-section">
-            <Pressable
-                testID="happy-harness-tool-section-toggle"
-                onPress={() => setExpanded((value) => !value)}
-                accessibilityRole="button"
-                accessibilityLabel={summaryLabel}
-                accessibilityState={{ expanded }}
-                style={styles.toolSectionHeader}
-            >
-                <View style={styles.toolSectionSummaryIcon}>
-                    <Ionicons name="flash-outline" size={13} color={theme.colors.textSecondary} />
-                </View>
-                <Text style={[styles.toolSectionSummaryText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-                    {summaryLabel}
-                </Text>
-                <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={14} color={theme.colors.textSecondary} />
-            </Pressable>
-            {expanded && ordered.map((message) => (
+            {props.row.messages.map((message) => (
                 <React.Fragment key={message.id}>
                     {renderTool(message)}
                 </React.Fragment>
@@ -606,24 +586,6 @@ const styles = StyleSheet.create((theme) => ({
     root: {
         flex: 1,
         position: 'relative',
-    },
-    toolSectionHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        minHeight: 30,
-        marginHorizontal: 8,
-        paddingHorizontal: 8,
-    },
-    toolSectionSummaryIcon: {
-        width: 18,
-        alignItems: 'center',
-    },
-    toolSectionSummaryText: {
-        flex: 1,
-        fontSize: 14,
-        lineHeight: 20,
-        ...Typography.ui('regular'),
     },
     olderLoading: {
         paddingVertical: 16,
