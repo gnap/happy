@@ -241,6 +241,7 @@ export class AgentApiSessions {
      */
     private retainedStates = new Map<string, { key: string; state: AgentApiSessionState }>();
     private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private readonly persistMaxTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly listeners = new Set<() => void>();
     private version = 0;
 
@@ -268,7 +269,7 @@ export class AgentApiSessions {
     private rememberState(sessionId: string, key: string, controller: AgentApiSessionController): void {
         const state = this.readControllerState(controller);
         if (!state) return;
-        this.clearPersistTimer(sessionId);
+        this.clearPersistTimers(sessionId);
         saveAgentApiCachedState(sessionId, state);
         this.retainedStates.delete(sessionId);
         this.retainedStates.set(sessionId, { key, state });
@@ -279,34 +280,63 @@ export class AgentApiSessions {
         }
     }
 
-    private clearPersistTimer(sessionId: string): void {
+    private clearPersistTimers(sessionId: string): void {
         const timer = this.persistTimers.get(sessionId);
         if (timer !== undefined) {
             clearTimeout(timer);
             this.persistTimers.delete(sessionId);
         }
+        const maxTimer = this.persistMaxTimers.get(sessionId);
+        if (maxTimer !== undefined) {
+            clearTimeout(maxTimer);
+            this.persistMaxTimers.delete(sessionId);
+        }
+    }
+
+    private saveActiveState(sessionId: string, controller?: AgentApiSessionController): void {
+        const active = this.active.get(sessionId);
+        if (controller && active?.controller !== controller) return;
+        if (!active) return;
+        const state = this.readControllerState(active.controller);
+        if (state) saveAgentApiCachedState(sessionId, state);
     }
 
     /**
-     * Write the snapshot once the stream has been quiet for a moment.
+     * Write the snapshot once the stream has been quiet for a moment, with a hard cap so a
+     * session that streams for a long time never leaves hours-old data on disk.
      *
      * Debounced rather than throttled: serializing a large transcript on the JS thread every
-     * fraction of a second while tokens stream made live updates stall. Switching away or losing
-     * the controller still saves immediately in `rememberState`; this timer only covers a session
-     * left open after it settles.
+     * fraction of a second while tokens stream made live updates stall. The max-wait timer keeps
+     * the persisted snapshot fresh within a bounded interval even while updates stay continuous.
+     * Switching away, losing the controller, or going to the background still saves immediately.
      */
     private schedulePersist(sessionId: string, controller: AgentApiSessionController): void {
         const existing = this.persistTimers.get(sessionId);
         if (existing !== undefined) clearTimeout(existing);
         const timer = setTimeout(() => {
             this.persistTimers.delete(sessionId);
-            const active = this.active.get(sessionId);
-            if (active?.controller !== controller) return;
-            const state = this.readControllerState(controller);
-            if (state) saveAgentApiCachedState(sessionId, state);
+            this.clearPersistTimers(sessionId);
+            this.saveActiveState(sessionId, controller);
         }, 1200);
         (timer as unknown as { unref?: () => void }).unref?.();
         this.persistTimers.set(sessionId, timer);
+        if (!this.persistMaxTimers.has(sessionId)) {
+            const maxTimer = setTimeout(() => {
+                this.persistMaxTimers.delete(sessionId);
+                this.clearPersistTimers(sessionId);
+                this.saveActiveState(sessionId, controller);
+            }, 15_000);
+            (maxTimer as unknown as { unref?: () => void }).unref?.();
+            this.persistMaxTimers.set(sessionId, maxTimer);
+        }
+    }
+
+    /** Write every active snapshot now — the App is about to suspend or be killed. */
+    flushPendingPersists(): void {
+        for (const [sessionId, active] of this.active) {
+            this.clearPersistTimers(sessionId);
+            this.saveActiveState(sessionId, active.controller);
+        }
     }
 
     private removeActive(sessionId: string, controller: AgentApiSessionController): boolean {
@@ -450,6 +480,20 @@ export class AgentApiSessions {
         }
     }
 
+    /** Pull a fresh snapshot for an active session even if its SSE connection looked alive. */
+    refresh(sessionId: string): void {
+        const controller = this.active.get(sessionId)?.controller;
+        if (!controller) return;
+        void controller.refresh();
+    }
+
+    /** Pull fresh snapshots for every active session, e.g. on returning from suspension. */
+    refreshActive(): void {
+        for (const active of this.active.values()) {
+            void active.controller.refresh();
+        }
+    }
+
     private block(sessionId: string, key: string): void {
         const delay = this.deps.cooldownMs ?? DEFAULT_COOLDOWN_MS;
         const timer = setTimeout(() => {
@@ -470,7 +514,7 @@ export class AgentApiSessions {
     }
 
     forget(sessionId: string): void {
-        this.clearPersistTimer(sessionId);
+        this.clearPersistTimers(sessionId);
         const current = this.active.get(sessionId);
         if (current) {
             current.unsubscribeStore();
@@ -485,8 +529,11 @@ export class AgentApiSessions {
 
     closeAll(reason: string): void {
         const hadActive = this.active.size > 0;
+        this.flushPendingPersists();
         for (const timer of this.persistTimers.values()) clearTimeout(timer);
         this.persistTimers.clear();
+        for (const timer of this.persistMaxTimers.values()) clearTimeout(timer);
+        this.persistMaxTimers.clear();
         for (const entry of this.active.values()) {
             entry.unsubscribeStore();
             entry.controller.stop();

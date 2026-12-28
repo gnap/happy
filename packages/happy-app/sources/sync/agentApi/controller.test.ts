@@ -3,7 +3,7 @@ import { AgentApiSessionController, AgentApiSessions } from './controller';
 import type { AgentApiFetch } from './client';
 import { createAgentApiInitialState, type AgentApiSessionState } from './store';
 import type { AgentApiEventStreamOptions } from './stream';
-import { clearAllAgentApiCache, saveAgentApiCachedState } from './cache';
+import { clearAllAgentApiCache, loadAgentApiCachedState, saveAgentApiCachedState } from './cache';
 import { overrideHotWindowStore, type HotWindowStore } from '../cache/hotWindow';
 
 const mode = {
@@ -316,5 +316,53 @@ describe('AgentApiSessions', () => {
         sessions.wantOnly([sessionTarget]);
         expect(initialStates[1]).toBe(cached);
         sessions.closeAll('done');
+    });
+
+    it('flushes the newest active snapshot when the manager stops', async () => {
+        class MemoryStore implements HotWindowStore {
+            readonly data = new Map<string, string>();
+            getString(key: string): string | undefined { return this.data.get(key); }
+            set(key: string, value: string): void { this.data.set(key, value); }
+            delete(key: string): void { this.data.delete(key); }
+            getAllKeys(): string[] { return [...this.data.keys()]; }
+        }
+        overrideHotWindowStore(new MemoryStore());
+        let current: AgentApiSessionState = {
+            ...createAgentApiInitialState('agent-1'),
+            availability: 'available',
+            bootstrap: bootstrap as AgentApiSessionState['bootstrap'],
+            runs: [{ id: 'turn:old', status: 'completed', startedAt: 1, endedAt: 2, messages: [] }],
+        };
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            createController: (() => ({
+                store: {
+                    getState: () => current,
+                    subscribe: vi.fn(() => () => {}),
+                },
+                start: vi.fn(async () => 'available' as const),
+                stop: vi.fn(),
+            })) as never,
+        });
+        const sessionTarget = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: 'http://10.0.0.2:55673',
+            machineKey: new Uint8Array(32),
+        };
+        sessions.wantOnly([sessionTarget]);
+        await waitFor(() => sessions.activeSessionIds().length === 1);
+        current = {
+            ...current,
+            runs: [{ id: 'turn:new', status: 'completed', startedAt: 10, endedAt: 20, messages: [] }],
+        };
+        sessions.flushPendingPersists();
+        expect(loadAgentApiCachedState('agent-1')?.runs.map((run) => run.id)).toEqual(['turn:new']);
+        sessions.closeAll('done');
+        clearAllAgentApiCache();
+        overrideHotWindowStore(null);
     });
 });
