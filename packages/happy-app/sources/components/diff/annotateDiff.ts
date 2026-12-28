@@ -133,3 +133,39 @@ export function annotateUnifiedDiff(diffContent: string): AnnotatedDiffLine[] {
 
     return lines;
 }
+
+/** How far past the collapse limit a change block may run so a cut never splits it. */
+export const DIFF_COLLAPSE_MAX_SNAP = 200;
+
+/**
+ * The rows a diff shows before "show more", keeping removals and the additions
+ * that replaced them together (official `DiffRowSelection.select`). Hunk and
+ * file headers may be filtered by the caller before this, matching the chat
+ * diff's single-hunk rule.
+ */
+export function selectVisibleDiffLines(
+    lines: readonly AnnotatedDiffLine[],
+    options: { expanded: boolean; collapseAfter?: number | null },
+): { lines: AnnotatedDiffLine[]; hiddenCount: number } {
+    const collapseAfter = options.collapseAfter;
+    if (
+        options.expanded
+        || collapseAfter === undefined
+        || collapseAfter === null
+        || collapseAfter <= 0
+        || lines.length <= collapseAfter
+    ) {
+        return { lines: [...lines], hiddenCount: 0 };
+    }
+    const isChange = (line: AnnotatedDiffLine | undefined): boolean =>
+        line !== undefined && (line.kind === 'added' || line.kind === 'removed');
+    let end = collapseAfter;
+    if (isChange(lines[end - 1]) && isChange(lines[end])) {
+        const limit = Math.min(lines.length, end + DIFF_COLLAPSE_MAX_SNAP);
+        while (end < limit && isChange(lines[end])) end += 1;
+    }
+    return {
+        lines: lines.slice(0, end),
+        hiddenCount: lines.length - end,
+    };
+}

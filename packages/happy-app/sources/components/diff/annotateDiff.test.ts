@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { annotateUnifiedDiff, diffChangeState, diffChangeStateLetter, diffStats } from './annotateDiff';
+import { annotateUnifiedDiff, diffChangeState, diffChangeStateLetter, diffStats, DIFF_COLLAPSE_MAX_SNAP, selectVisibleDiffLines, type AnnotatedDiffLine } from './annotateDiff';
 
 const diff = [
     'diff --git a/src/app.tsx b/src/app.tsx',
@@ -85,5 +85,45 @@ describe('annotateUnifiedDiff', () => {
         ].join('\n') + '\n');
         expect(lines).toHaveLength(3);
         expect(lines[2]).toMatchObject({ kind: 'context', oldLine: 2, newLine: 2 });
+    });
+});
+
+describe('selectVisibleDiffLines', () => {
+    const line = (kind: AnnotatedDiffLine['kind'], content: string, oldLine: number | null, newLine: number | null): AnnotatedDiffLine => ({
+        kind, content, oldLine, newLine,
+    });
+
+    it('shows every row when within the limit or expanded', () => {
+        const rows = [
+            line('context', ' a', 1, 1),
+            line('removed', '-b', 2, null),
+            line('added', '+c', null, 2),
+        ];
+        expect(selectVisibleDiffLines(rows, { expanded: false, collapseAfter: 3 })).toEqual({ lines: rows, hiddenCount: 0 });
+        expect(selectVisibleDiffLines(rows, { expanded: true, collapseAfter: 1 })).toEqual({ lines: rows, hiddenCount: 0 });
+        expect(selectVisibleDiffLines(rows, { expanded: false, collapseAfter: undefined })).toEqual({ lines: rows, hiddenCount: 0 });
+    });
+
+    it('extends the cut to finish a change block and reports the hidden count', () => {
+        const rows = [
+            line('context', ' a', 1, 1),
+            line('removed', '-b', 2, null),
+            line('added', '+c', null, 2),
+            line('added', '+d', null, 3),
+            line('context', ' e', 3, 4),
+        ];
+        const result = selectVisibleDiffLines(rows, { expanded: false, collapseAfter: 2 });
+        expect(result.lines).toEqual(rows.slice(0, 4));
+        expect(result.hiddenCount).toBe(1);
+    });
+
+    it('bounds the snap so a huge change block still has a show-more bar', () => {
+        const rows = [
+            line('context', ' a', 1, 1),
+            ...Array.from({ length: DIFF_COLLAPSE_MAX_SNAP + 5 }, (_, index) => line('added', `+${index}`, null, index + 2)),
+        ];
+        const result = selectVisibleDiffLines(rows, { expanded: false, collapseAfter: 2 });
+        expect(result.lines.length).toBe(2 + DIFF_COLLAPSE_MAX_SNAP);
+        expect(result.hiddenCount).toBe(4);
     });
 });

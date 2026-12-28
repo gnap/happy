@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 import { sync } from '@/sync/sync';
+import { genUiActionEnabled } from './genUiActions';
 
 /**
  * Renderer for Happy Harness `gen_ui` presentation documents.
@@ -610,8 +611,11 @@ function GenUiNodeView(props: {
     const child = (item: Node, index: number) => (
         <GenUiNodeView key={`${item.key}:${index}`} node={item} expanded={props.expanded} sessionId={props.sessionId} depth={props.depth + 1} />
     );
+    const actionAllowed = (action: Action | undefined): boolean => (
+        genUiActionEnabled(action, { sessionId: props.sessionId })
+    );
     const act = async (action: Action | undefined): Promise<void> => {
-        if (!action) return;
+        if (!action || !actionAllowed(action)) return;
         if (action.type === 'message' && 'text' in action && props.sessionId) {
             await sync.sendMessage(props.sessionId, action.text);
             return;
@@ -768,7 +772,7 @@ function GenUiNodeView(props: {
             const primary = node.variant === 'primary';
             const plain = node.variant === 'plain';
             const chip = node.variant === 'chip';
-            const disabled = !node.action || node.action.type === 'tool';
+            const disabled = !actionAllowed(node.action);
             const tint = primary
                 ? theme.colors.button.primary.tint
                 : node.tone && node.tone !== 'neutral'
@@ -778,6 +782,7 @@ function GenUiNodeView(props: {
                 <Pressable
                     testID={`happy-harness-gen-ui-button-${node.key}`}
                     accessibilityRole="button"
+                    accessibilityState={{ disabled }}
                     disabled={disabled}
                     onPress={() => { void act(node.action); }}
                     style={({ pressed }) => [
@@ -798,7 +803,7 @@ function GenUiNodeView(props: {
             );
         }
         case 'press': {
-            const disabled = !node.action || node.action.type === 'tool';
+            const disabled = !actionAllowed(node.action);
             const pressStyle = node.role === 'tile'
                 ? { gap: 4, padding: 8, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.divider, backgroundColor: theme.colors.surface }
                 : node.role === 'item'
@@ -806,7 +811,12 @@ function GenUiNodeView(props: {
                     : { gap: 4 };
             if (disabled) return <View style={pressStyle}>{node.children.map(child)}</View>;
             return (
-                <Pressable onPress={() => { void act(node.action); }} style={({ pressed }) => [pressStyle, { opacity: pressed ? 0.7 : 1 }]}>
+                <Pressable
+                    accessibilityState={{ disabled: !actionAllowed(node.action) }}
+                    disabled={!actionAllowed(node.action)}
+                    onPress={() => { void act(node.action); }}
+                    style={({ pressed }) => [pressStyle, { opacity: pressed ? 0.7 : 1 }]}
+                >
                     {node.children.map(child)}
                 </Pressable>
             );

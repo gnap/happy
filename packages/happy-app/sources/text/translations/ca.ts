@@ -390,6 +390,7 @@ export const ca: TranslationStructure = {
         openLink: "Obre l'enllaç",
         omittedFiles: ({ count }: { count: number }) => `… ${count} fitxers més`,
         omittedLines: ({ count }: { count: number }) => `… ${count} línies més`,
+        showMoreLines: ({ count }: { count: number }) => `Mostra'n ${count} línies més`,
         legacyBlock: ({ type }: { type: string }) => `Bloc ${type} antic`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Reserva: ${from} → ${to}`,
         subagentModelFallbackShort: 'Reserva',

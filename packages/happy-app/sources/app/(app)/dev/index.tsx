@@ -795,6 +795,13 @@ export default function DevScreen() {
                     testID="dev-file-viewer-line"
                 />
                 <Item
+                    title="Diff Text Fixture"
+                    subtitle="Syntax colours, collapse show-more and new-file listing"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/diff-text')}
+                    testID="dev-diff-text-fixture"
+                />
+                <Item
                     title="Diff View Fixture"
                     subtitle="Fixed old/new gutters and the wrap switch"
                     icon={<Ionicons name="git-compare-outline" size={28} color="#5856D6" />}

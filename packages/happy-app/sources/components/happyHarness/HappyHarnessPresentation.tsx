@@ -12,6 +12,7 @@ import { buildHappyHarnessToolWords, formatToolWordCount } from './toolWords';
 import { toolTranslate } from './toolTranslate';
 import { formatAttachmentSize } from '@/components/AttachmentPreviewModal';
 import { DiffText } from '@/components/diff/DiffText';
+import { diffLanguageForPath } from '@/components/diff/diffLanguage';
 import { storage } from '@/sync/storage';
 import { sessionFileHref } from '@/utils/filePathParam';
 import { parseSessionFileReference } from '@/utils/sessionFileLinks';
@@ -642,7 +643,14 @@ function DetailBody(props: {
               {props.expanded ? (
                 <View style={[styles.diffScroll, { borderColor: theme.colors.divider }]}>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                    <DiffText diffContent={diffFileText(file)} />
+                    <DiffText
+                      diffContent={diffFileText(file)}
+                      language={asString(file.language) ?? diffLanguageForPath(path)}
+                      hideFileHeaders
+                      newFile={kind === 'add'}
+                      showHunkHeaders={arrayOf(file.hunks).length > 1}
+                      collapseAfter={400}
+                    />
                   </ScrollView>
                   {omittedLines > 0 ? (
                     <Text testID="happy-harness-diff-omitted-lines" style={[styles.detailLine, { color: theme.colors.textSecondary }]}>

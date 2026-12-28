@@ -390,6 +390,7 @@ export const es: TranslationStructure = {
         openLink: "Abrir enlace",
         omittedFiles: ({ count }: { count: number }) => `… ${count} archivos más`,
         omittedLines: ({ count }: { count: number }) => `… ${count} líneas más`,
+        showMoreLines: ({ count }: { count: number }) => `Mostrar ${count} líneas más`,
         legacyBlock: ({ type }: { type: string }) => `Bloque ${type} heredado`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Respaldo: ${from} → ${to}`,
         subagentModelFallbackShort: 'Respaldo',

@@ -57,3 +57,23 @@ appId: ${APP_ID}
 - assertVisible: "demo.ts:750:12"
 - waitForAnimationToEnd
 - takeScreenshot: "file-viewer-line-focus"
+- tapOn: "Back|返回"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-diff-text-fixture"
+    direction: DOWN
+    timeout: 120000
+    visibilityPercentage: 50
+- tapOn:
+    id: "dev-diff-text-fixture"
+- extendedWaitUntil:
+    visible:
+      id: "diff-text-demo"
+    timeout: 30000
+- assertVisible:
+    id: "diff-text-long"
+- tapOn:
+    id: "diff-show-more"
+- waitForAnimationToEnd
+- takeScreenshot: "diff-text-fixture"

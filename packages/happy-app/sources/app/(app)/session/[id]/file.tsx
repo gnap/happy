@@ -810,10 +810,10 @@ export default function FileScreen() {
                 >
                     {displayMode === 'diff' && diffContent ? (
                         wrapLines ? (
-                            <DiffText diffContent={diffContent} wrapLines />
+                            <DiffText diffContent={diffContent} wrapLines language={language} collapseAfter={600} />
                         ) : (
                             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                                <DiffText diffContent={diffContent} />
+                                <DiffText diffContent={diffContent} language={language} collapseAfter={600} />
                             </ScrollView>
                         )
                     ) : displayMode === 'file' && displayedText !== null ? (
