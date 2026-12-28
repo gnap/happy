@@ -376,9 +376,20 @@ function AgentTextBlock(props: {
 }) {
   const { theme } = useUnistyles();
   const onFilePress = useFilePress(props.sessionId);
+  const blockRef = React.useRef<View>(null);
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title);
   }, [props.sessionId]);
+  const handleLongPress = React.useCallback((event: any) => {
+    const node = blockRef.current;
+    if (!node) {
+      props.onLongPressCopy(props.message.text, event);
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      props.onLongPressCopy(props.message.text, { x, y, width, height });
+    });
+  }, [props.message.text, props.onLongPressCopy]);
 
   // Thinking is private model state. The desktop client does not draw it, and a mobile client
   // must not spend a reader's screen or bandwidth on it; the transcript's status line already
@@ -400,17 +411,6 @@ function AgentTextBlock(props: {
     );
   }
 
-  const blockRef = React.useRef<View>(null);
-  const handleLongPress = React.useCallback((event: any) => {
-    const node = blockRef.current;
-    if (!node) {
-      props.onLongPressCopy(props.message.text, event);
-      return;
-    }
-    node.measureInWindow((x, y, width, height) => {
-      props.onLongPressCopy(props.message.text, { x, y, width, height });
-    });
-  }, [props.message.text, props.onLongPressCopy]);
   return (
     <Pressable
       ref={blockRef}
