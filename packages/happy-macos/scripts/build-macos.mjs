@@ -73,6 +73,29 @@ const buildEnv = {
 delete buildEnv.SKIP_BUNDLING;
 delete buildEnv.FORCE_BUNDLING;
 
+// Metro and the Release bundle resolve @slopus/happy-wire through its built dist/
+// (package exports), not the TypeScript sources. A worktree whose dist/ predates a
+// merged wire change keeps exporting the old surface and crashes at runtime, so
+// rebuild it before any native build can package or serve the app.
+function buildHappyWire(env) {
+    const wireRoot = path.resolve(root, '..', 'happy-wire');
+    if (!fs.existsSync(path.join(wireRoot, 'package.json'))) {
+        return;
+    }
+    const repoNodeModules = path.resolve(root, '..', '..', 'node_modules');
+    const typescript = path.join(repoNodeModules, 'typescript', 'bin', 'tsc');
+    const pkgroll = path.join(repoNodeModules, 'pkgroll', 'dist', 'cli.mjs');
+    if (!fs.existsSync(typescript) || !fs.existsSync(pkgroll)) {
+        throw new Error('Cannot rebuild @slopus/happy-wire: workspace dependencies are missing');
+    }
+    console.log('==> Rebuilding @slopus/happy-wire');
+    fs.rmSync(path.join(wireRoot, 'dist'), { recursive: true, force: true });
+    run(process.execPath, [typescript, '--noEmit'], { cwd: wireRoot, env });
+    run(process.execPath, [pkgroll], { cwd: wireRoot, env });
+}
+
+buildHappyWire(buildEnv);
+
 const xcodeArgs = [
     '-workspace', 'HappyMac.xcworkspace',
     '-scheme', 'HappyMac-macOS',
