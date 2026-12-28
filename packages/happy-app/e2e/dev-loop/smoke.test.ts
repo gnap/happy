@@ -2330,8 +2330,8 @@ test('a profile can be changed to the Antigravity type', async ({ context, page 
     await expect(picker).toBeVisible({ timeout: 60_000 });
     await expect(picker).toContainText('Gemini');
     await picker.click();
-    await expect(page.getByTestId('profile-agent-agy')).toBeVisible();
-    await page.getByTestId('profile-agent-agy').click();
+    await expect(page.getByTestId('profile-choice-menu-agy')).toBeVisible();
+    await page.getByTestId('profile-choice-menu-agy').click();
     await expect(picker).toContainText('Antigravity');
     await screenshot(page, 'profile-antigravity-type');
 });

@@ -343,6 +343,16 @@ export const WorktreeTabStrip = React.memo(({
     // Long press also cues a release on some platforms; swallow that one onPress.
     const longPressed = React.useRef(false);
     const longPressedTab = React.useRef<string | null>(null);
+    const handleTabPressIn = React.useCallback((sessionId: string) => {
+        // A fresh press is a new gesture: an earlier long-press release guard — kept for the
+        // short window after pointer-up — must not swallow the click that follows it.
+        if (longPressedTab.current === sessionId) {
+            longPressedTab.current = null;
+        }
+    }, []);
+    const handleAddPressIn = React.useCallback(() => {
+        longPressed.current = false;
+    }, []);
     const handleTabPress = React.useCallback((sessionId: string) => {
         if (longPressedTab.current === sessionId) {
             longPressedTab.current = null;
@@ -507,6 +517,7 @@ export const WorktreeTabStrip = React.memo(({
                                         ref={(node) => { tabRefs.current[chat.session.id] = node; }}
                                         testID={`worktree-tab-${chat.session.id}`}
                                         onPress={() => handleTabPress(chat.session.id)}
+                                        onPressIn={() => handleTabPressIn(chat.session.id)}
                                         onLongPress={onTabLongPress ? (event) => handleTabLongPress(chat.session.id, event) : undefined}
                                         onPressOut={() => handleTabPressOut(chat.session.id)}
                                         delayLongPress={400}
@@ -626,6 +637,7 @@ export const WorktreeTabStrip = React.memo(({
                                 ref={addButtonRef}
                                 testID="worktree-new-chat"
                                 onPress={handleAddPress}
+                                onPressIn={handleAddPressIn}
                                 onLongPress={handleAddLongPress}
                                 onPressOut={handleAddPressOut}
                                 delayLongPress={420}
