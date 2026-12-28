@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环完成；本地 daemon 部署与真实 Happy Harness 会话 Agent API 验证通过；真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并；剩余项与暂缓项见下方盘点。**
+**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环完成；官方 `/v0/config` 模型目录与 `POST /v0/agents/:id/compact` 完整响应完成；本地 daemon 部署与真实 Happy Harness 会话 Agent API 验证通过；真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并；剩余项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
@@ -21,8 +21,8 @@
 | macOS 右栏 Activity sidebar 底部被裁切 | 已完成 | 根因 `SessionInspector` 的 `flexBasis: width` 在 macOS 右栏外层卡片默认 column 容器中被当作高度 302pt，底部露出卡片背景、看起来像遮罩；外层卡片改 `flexDirection: row` 后列表铺满并可滚到卡片底部（App `901d1a94f`）；App typecheck 通过。 |
 | Web 全量 dev-loop 套件的 diff 行高断言波动 | 已完成 | 非 wrap 模式下 `DiffText`/`DiffView` 的代码行显式锁定 `DIFF_LINE_HEIGHT`（20），避免浏览器字体度量把单行取整为 21px；inspector/diff 相关定向用例重复 3 轮通过，全量 Web 套件 109 passed / 17 skipped，App typecheck 通过。 |
 | Happy Harness Compact / 自动 Compact / 上下文窗口 | 已完成（已部署复验） | `modelContext` 解析 `[1m]`/env/目录/75% fallback；metadata、turn-end usage、Agent API context 发布 1M 窗口；App 走 `/slash-commands/compact` 直达路由、回显 running/completed compaction row 并消除重复 pending 气泡；真实会话部署验证回复 `COMPACT_DEPLOY_OK`、usage/context 均为 `1000000`。 |
-| 官方 `GET/PATCH /v0/config` 模型与配置目录 | 未实现（新盘点） | 官方 Desktop 从 `/v0/config` 读取模型 `contextWindow` / `autoCompactWindow`、provider 登录与 onboarding/instructions 配置；当前 App 通过 session metadata + Agent API context 事件取得窗口，但完整官方 client 对接仍缺该路由。需先确认是否在本项目范围内，再实现模型目录子集或完整配置契约。 |
-| 官方 `POST /v0/agents/:id/compact` 完整响应 | 未实现（新盘点） | 当前路由成功返回 `{}`；官方客户端契约要求 `AgentCompactResponse`（`agent`、`run`、`message`、`cursor` 及目录）。App 已改走 `/slash-commands/compact` 所以不阻塞当前 UI；如要兼容官方 Desktop 直接调用 compact mutation，需要把 compaction 启动结果事件同步聚合进响应。 |
+| 官方 `GET /v0/config` 模型目录 | 已完成（模型目录子集） | daemon LAN 新增需 token 的 `GET /v0/config`：显式 `?agentId=` 或首个 live `happy-agent` session 调 session 进程 `config` op，从当前 profile runtime 生成官方 `DaemonConfig`（`defaults`、`models[resolvedModelId].{contextWindow,autoCompactWindow,efforts,defaultEffort,serviceTierOptions}` 与 `providers.happy`）；缓存最后一次成功目录，运行时不响应或尚无 Happy Harness runtime 时返回合法空目录/缓存。`selectHappyModelCode` 支持官方 client 提交的 concrete model ID 与原始 context 拼写（如 `deepseek-flash` / `deepseek-flash[1m]`）。官方 `PATCH /v0/config`、provider 登录/onboarding/instructions 配置不在本模型目录子集内。 |
+| 官方 `POST /v0/agents/:id/compact` 完整响应 | 已完成 | session 进程在 `beforeCompaction` 发出 running row 后聚合真实 run/message 快照，`compact` op 返回官方 `AgentCompactResponse`（`agent`、`run`、`message`、`profiles`、`slashCommands`），daemon 追加事件 `cursor`；响应与 SSE 使用同一 message id / run id。slash-command compaction 仍走非等待 202 启动路径；direct compact 等待到启动（5 分钟超时映射 504），并复用进行中的快照。 |
 | 官方 daemon 其他完整 client 路由（read/archive/unarchive/reorder/activity/processes 等） | 范围待确认（新盘点） | Happy Harness App 当前用 legacy LAN session 管理与 bootstrap/messages/sse 已覆盖主流程，未实现官方 Desktop 的完整 daemon API surface；不属于本轮既有 Phase 0–5 契约，需按“是否接入官方 Desktop”单独评估。 |
 | iOS `turn-fold-baseline.yml` tool-only failure action 断言 | 测试债（新盘点） | 该长 flow 在既有 `agent-failure-action-tool-only-error` 断言处失败；fixture 的 `tool-only-error` 事件本身不带 failure 元数据，疑似旧断言未同步。定向 `compaction-detail.yml` / `compaction-row.yml` 已通过；后续清理长 flow 断言。 |
 | image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
@@ -34,7 +34,7 @@
 
 ### 下一步建议顺序
 
-1. 评估官方 client 接入缺口：优先确认 `/v0/config` 模型目录（`contextWindow` / `autoCompactWindow`）与 `POST /v0/agents/:id/compact` 完整响应是否进入范围；其余官方 daemon 路由（read/archive/reorder/activity/processes 等）单独列为范围候选。
+1. 范围确认：官方 daemon 其他路由（read/archive/unarchive/reorder/subtask-reorder/activity/processes 等）及 `PATCH /v0/config`、provider 登录/onboarding 配置是否纳入下一轮；本轮只补齐模型目录 `GET /v0/config` 与 compact 完整响应。
 2. 修复 iOS `turn-fold-baseline.yml` 的 tool-only failure action 旧断言，让全量 Happy Harness Maestro 回归可一次跑完。
 3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
@@ -116,7 +116,7 @@
 | 优先级 | 领域 | 当前差距 | 目标阶段 | 状态 |
 |---|---|---|---|---|
 | P0 | 协议契约 | 官方 AgentWire MessageSchema / presentations / block 约束未共享建模 | Phase 0 | 已完成（`agentWire.ts` + 官方 fixtures） |
-| P0 | 协议通道 | 现有 `/agentwire/v1/sessions/:id/events` 只转发 legacy `update`/`ephemeral`，没有官方 `/v0/agents` bootstrap/messages/send/abort/question/draft/slash/context 与 run/message/block/delta 事件 | Phase 1/3 | 已完成：`/v0/health`、`/v0/agents/:id/{bootstrap,messages,send,abort,question,question/:qid/answer,draft,mode,compact,messages/:mid/retry,messages/:mid/switch}`、`/v0/events/stream`、daemon/relay 转发、App client/store/controller 与 Happy Harness 写入切换（legacy fallback 保留） |
+| P0 | 协议通道 | 现有 `/agentwire/v1/sessions/:id/events` 只转发 legacy `update`/`ephemeral`，没有官方 `/v0/agents` bootstrap/messages/send/abort/question/draft/slash/context 与 run/message/block/delta 事件 | Phase 1/3 | 已完成：`/v0/health`、`GET /v0/config` 模型目录、`/v0/agents/:id/{bootstrap,messages,send,abort,question,question/:qid/answer,draft,mode,compact 完整响应,slash-commands/:name,messages/:mid/retry,messages/:mid/switch}`、`/v0/events/stream`、daemon/relay 转发、App client/store/controller 与 Happy Harness 写入切换（legacy fallback 保留） |
 | P0 | 协议模型 | 官方 Agent API 实体与事件共享契约（Agent/Run/Bootstrap/MessagesResponse/Question/Draft/SlashCommand/Context/Event） | Phase 1 | 已完成共享契约（`agentWire.ts`） |
 | P0 | 协议模型 | 客户端/daemon 实际消费这些实体与事件；runs/delta/partial/subagent/question 流 | Phase 1–4 | 已完成（当前契约）：CLI 从 legacy envelope 产生 run/message/delta/partial/tool/compaction/failure/subagent/context/draft 事件，`/v0/health` 声明 `messagePartials`；partial 为带 seq 的节流全量快照，run 携带 usage/cost/duration/contextUsage，子代理发 `agent.created` 与父级 subagents 计数；历史投影保留 usage 与附件 bytes；App store 以 seq 去重并幂等应用 partial/delta |
 | P0 | 渲染 | Happy Harness 没有专用 renderer；当前共享 `ToolView`/`ChatList` 用 tool name + raw input 近似 | Phase 2 | 已完成 v1：Agent API adapter + 专用 `HappyHarnessChatList`，SessionView 按 happy-agent/API 可用性切换，旧 renderer fallback |
@@ -489,3 +489,9 @@
   - 通过终止旧 daemon 进程让 launchd `com.happy-cli.daemon` 自动拉起新构建，`daemon.state.json` 记录 `startedWithCliVersion=0.14.0-324d9172`（pid 13782，control 55672 / LAN 55673）。
   - `daemon restart-session cmxrkc7a0j4d8012ab3mh5fdw` 重启真实 Happy Harness 会话（新 pid 13938，tag `73f3482a-a40f-490b-b3b3-eded1e89bc4b`）；日志确认 CLI/daemon 均为 `0.14.0-324d9172`。
   - 通过 LAN Agent API 验证 restarted 会话：bootstrap 返回 `compact:compaction`/`goal`/`dev-loop`，发送验证 prompt 后 run completed、回复 `COMPACT_DEPLOY_OK`，usage `context_window_tokens=1000000`、`contextWindow=1000000`、`model=deepseek-flash`，证明 `deepseek-flash[1m]` 窗口在新会话进程正确解析并发布。
+
+- 2026-12-28：`GET /v0/config` 模型目录与 `POST /v0/agents/:id/compact` 官方响应：
+  - CLI 新增 `happy-agent/daemonConfig.ts`：`emptyHappyHarnessDaemonConfig()` 与 `buildHappyHarnessDaemonConfig(runtime)` 按官方 `DaemonConfig` 形状发布当前 profile 的 `defaults`、`models`（resolved concrete model id 为 key，含 `contextWindow`/`autoCompactWindow`/`efforts`/`defaultEffort`/`serviceTierOptions`）和 `providers.happy`；`runHappyAgent` 将 `getConfig` 接到 Agent API `config` op。`modelTiers.selectHappyModelCode` 能识别官方 client 从目录选择的 concrete model id 以及 `deepseek-flash[1m]` 等 context 拼写。
+  - daemon `lanServer.ts` 新增需 bearer token 的 `GET /v0/config`（支持 `?agentId=` 选中 happy-agent profile；无参数选首个 live happy-agent；失败时回退最后成功目录，冷启动回退合法 disabled 空目录）；`daemon/agentApiTypes.ts` 增加 `config` op。
+  - CLI `runHappyAgent.ts` 在 `beforeCompaction` 发出 running envelope 后取出 `HappyHarnessAgentApiEventProducer.compactionResponse(compactionId)` 快照，通过 waiter/active snapshot 解析 `compact` op；slash-command `/compact` 走 `startCompaction` 保持 202 非等待语义。`agentApi.ts` 的 `compact` op 返回官方 `AgentCompactResponse`（`agent`/`run`/`message`/`profiles`/`slashCommands`），daemon `/compact` 追加事件 `cursor`，响应与 SSE 共用同一 message id/run id；超时映射 `504`。
+  - 测试：CLI build/typecheck 通过；Happy Harness 全量测试 31 files / 199 passed（1 skipped），另跑 `lanServer` 等定向 5 files / 156 passed；`runHappyAgent.integration` 24 passed（覆盖 `config` 200k 默认窗口与 150k 自动 compact 阈值映射、direct `compact` 响应与 SSE id 一致）。未部署/重启本地 daemon（未变更线上运行中的 daemon）。
