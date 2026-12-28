@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import type { AgentWireReview } from '@slopus/happy-wire';
 import { CommandView } from '@/components/CommandView';
 import { DiffText } from '@/components/diff/DiffText';
+import { diffLanguageForPath } from '@/components/diff/diffLanguage';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ToolDiffView } from '@/components/tools/ToolDiffView';
 import { useLazyToolInput } from '@/components/tools/views/useLazyToolInput';
@@ -398,7 +399,14 @@ export const HappyHarnessToolDetail = React.memo(function HappyHarnessToolDetail
                                     )}
                                     {file.source?.type === 'patch' ? (
                                         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                                            <DiffText diffContent={file.source.patch} />
+                                            <DiffText
+                                                diffContent={file.source.patch}
+                                                language={diffLanguageForPath(file.path)}
+                                                hideFileHeaders
+                                                newFile={file.kind === 'add'}
+                                                showHunkHeaders={file.source.patch.split('\n').filter((line) => line.startsWith('@@')).length > 1}
+                                                collapseAfter={400}
+                                            />
                                         </ScrollView>
                                     ) : file.source?.type === 'pair' ? (
                                         <ToolDiffView

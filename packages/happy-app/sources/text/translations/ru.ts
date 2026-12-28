@@ -528,6 +528,7 @@ export const ru: TranslationStructure = {
         openLink: "Открыть ссылку",
         omittedFiles: ({ count }: { count: number }) => `… ещё ${count} файлов`,
         omittedLines: ({ count }: { count: number }) => `… ещё ${count} строк`,
+        showMoreLines: ({ count }: { count: number }) => `Показать ещё ${count} строк`,
         legacyBlock: ({ type }: { type: string }) => `Устаревший блок ${type}`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Резервная модель: ${from} → ${to}`,
         subagentModelFallbackShort: 'Резервная модель',

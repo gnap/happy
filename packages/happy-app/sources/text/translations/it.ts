@@ -523,6 +523,7 @@ export const it: TranslationStructure = {
         openLink: "Apri link",
         omittedFiles: ({ count }: { count: number }) => `… altri ${count} file`,
         omittedLines: ({ count }: { count: number }) => `… altre ${count} righe`,
+        showMoreLines: ({ count }: { count: number }) => `Mostra altre ${count} righe`,
         legacyBlock: ({ type }: { type: string }) => `Blocco ${type} legacy`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Fallback: ${from} → ${to}`,
         subagentModelFallbackShort: 'Fallback',

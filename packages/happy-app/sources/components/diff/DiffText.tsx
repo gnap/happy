@@ -1,35 +1,109 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useUnistyles } from 'react-native-unistyles';
-import { annotateUnifiedDiff, type AnnotatedDiffLine } from './annotateDiff';
+import { annotateUnifiedDiff, selectVisibleDiffLines, type AnnotatedDiffLine } from './annotateDiff';
 import { DIFF_FONT_SIZE, DIFF_LINE_HEIGHT, DIFF_LINE_NUMBER_WIDTH } from './diffMetrics';
+import { diffLanguageForPath } from './diffLanguage';
+import { getSyntaxColors, syntaxColorForType, tokenizeCode } from '@/components/SimpleSyntaxHighlighter';
+import { t } from '@/text';
+
+type SyntaxToken = { text: string; type: string; nestLevel?: number };
+
+const SYNTAX_COLORED_TYPES = new Set([
+    'keyword', 'controlFlow', 'type', 'modifier', 'string', 'regex', 'number', 'boolean',
+    'function', 'method', 'comment', 'docstring', 'decorator', 'import', 'bracket',
+]);
+
+function isCodeLine(line: AnnotatedDiffLine): boolean {
+    return line.kind === 'added' || line.kind === 'removed' || line.kind === 'context';
+}
 
 /**
  * A unified diff drawn line by line, with the palette the file viewer uses.
  *
- * Shared by the full file screen and the session inspector's Diff tab: both are showing the same
- * machine diff, and a second renderer would drift from the first. The old/new line numbers live in
- * a fixed gutter rather than inside the text, so a proportional change in the code font cannot
- * misalign them. The hit's own hunks are the source of the numbers (`annotateDiff.ts`).
+ * Shared by the full file screen, tool details and the session inspector: all
+ * frames showing the same machine diff use the same gutter rhythm and line
+ * numbers. Optional live-diff parity adds syntax colour, a show-more collapse
+ * after a bounded row count (never splitting a change block), single-hunk
+ * header suppression and new-file listings.
  */
-export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = false }: {
+export const DiffText = React.memo(function DiffText({
+    diffContent,
+    wrapLines = false,
+    language,
+    fileName,
+    collapseAfter,
+    showHunkHeaders = true,
+    hideFileHeaders = false,
+    newFile = false,
+    testID = 'diff-text',
+}: {
     diffContent: string;
     /** Wrap the code instead of letting it extend for a horizontal scroll. */
     wrapLines?: boolean;
+    /** Highlighter language; when omitted it is derived from `fileName`. */
+    language?: string | null;
+    fileName?: string | null;
+    /** Show this many rows first and a "Show N more lines" bar; undefined shows all. */
+    collapseAfter?: number;
+    /** A single-hunk chat diff hides its `@@` bar; pass false to match. */
+    showHunkHeaders?: boolean;
+    /** Tool detail/card headers already name the file; omit repeated git header rows. */
+    hideFileHeaders?: boolean;
+    /** A newly created file reads as its content, without +/- markers or hunk bars. */
+    newFile?: boolean;
+    /** Stable anchor for fixtures/tests; defaults to the shared `diff-text`. */
+    testID?: string;
 }) {
     const { theme } = useUnistyles();
-    const lines = React.useMemo(() => annotateUnifiedDiff(diffContent), [diffContent]);
+    const syntaxColors = React.useMemo(() => getSyntaxColors(theme), [theme]);
+    const annotated = React.useMemo(() => annotateUnifiedDiff(diffContent), [diffContent]);
+    const prepared = React.useMemo(() => {
+        let lines = annotated;
+        if (newFile) {
+            return annotated
+                .filter((line) => line.kind === 'added' || line.kind === 'context')
+                .map((line) => (line.kind === 'added' ? { ...line, kind: 'context' as const } : line));
+        }
+        if (hideFileHeaders) {
+            lines = lines.filter((line) => line.kind !== 'header' && line.kind !== 'meta');
+        }
+        if (!showHunkHeaders) {
+            lines = lines.filter((line) => line.kind !== 'hunk');
+        }
+        return lines;
+    }, [annotated, newFile, hideFileHeaders, showHunkHeaders]);
+    const [expanded, setExpanded] = React.useState(false);
+    React.useEffect(() => {
+        setExpanded(false);
+    }, [diffContent]);
+    const { lines, hiddenCount } = React.useMemo(
+        () => selectVisibleDiffLines(prepared, { expanded, collapseAfter }),
+        [prepared, expanded, collapseAfter],
+    );
+    const syntaxLanguage = language !== undefined ? language : diffLanguageForPath(fileName);
+    const tokensByLine = React.useMemo(() => {
+        if (!syntaxLanguage || syntaxLanguage === 'plain') return lines.map(() => null);
+        return lines.map((line) => (
+            isCodeLine(line)
+                ? tokenizeCode(line.content.slice(1), syntaxLanguage) as SyntaxToken[]
+                : null
+        ));
+    }, [lines, syntaxLanguage]);
+
     const baseStyle = { ...Typography.mono(), fontSize: DIFF_FONT_SIZE, lineHeight: DIFF_LINE_HEIGHT };
 
     return (
-        <View testID="diff-text">
+        <View testID={testID}>
             {lines.map((line, index) => {
                 let lineStyle: any = baseStyle;
                 let backgroundColor = 'transparent';
 
-                if (line.kind === 'added') {
+                if (newFile && isCodeLine(line)) {
+                    lineStyle = { ...baseStyle, color: theme.colors.diff.contextText };
+                } else if (line.kind === 'added') {
                     lineStyle = { ...baseStyle, color: theme.colors.diff.addedText };
                     backgroundColor = theme.colors.diff.addedBg;
                 } else if (line.kind === 'removed') {
@@ -45,6 +119,11 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                 } else {
                     lineStyle = { ...baseStyle, color: theme.colors.diff.contextText };
                 }
+
+                const codeLine = isCodeLine(line);
+                const marker = codeLine && !newFile ? line.content.slice(0, 1) : '';
+                const code = codeLine ? line.content.slice(1) : line.content;
+                const tokens = tokensByLine[index];
 
                 return (
                     <View
@@ -102,11 +181,56 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                             selectable
                             style={[lineStyle, wrapLines ? { flex: 1 } : { flexShrink: 0 }]}
                         >
-                            {line.content || ' '}
+                            {!codeLine ? (
+                                line.content || ' '
+                            ) : (
+                                <>
+                                    {marker ? <Text style={{ color: lineStyle.color }}>{marker}</Text> : null}
+                                    {tokens ? tokens.map((token, tokenIndex) => (
+                                        <Text
+                                            key={tokenIndex}
+                                            style={{
+                                                color: SYNTAX_COLORED_TYPES.has(token.type)
+                                                    ? syntaxColorForType(syntaxColors, token.type, token.nestLevel)
+                                                    : lineStyle.color,
+                                                fontWeight: ['keyword', 'controlFlow', 'type', 'function'].includes(token.type)
+                                                    ? '600'
+                                                    : undefined,
+                                            }}
+                                        >
+                                            {token.text}
+                                        </Text>
+                                    )) : (code || ' ')}
+                                </>
+                            )}
                         </Text>
                     </View>
                 );
             })}
+            {hiddenCount > 0 ? (
+                <Pressable
+                    testID="diff-show-more"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('session.showMoreLines', { count: hiddenCount })}
+                    onPress={() => setExpanded(true)}
+                    style={({ pressed }) => ({
+                        paddingVertical: 8,
+                        paddingHorizontal: 12,
+                        backgroundColor: theme.colors.diff.hunkHeaderBg,
+                        borderTopWidth: 1,
+                        borderTopColor: theme.colors.divider,
+                        opacity: pressed ? 0.65 : 1,
+                    })}
+                >
+                    <Text style={{
+                        fontFamily: Typography.mono().fontFamily,
+                        fontSize: 12,
+                        color: theme.colors.diff.hunkHeaderText,
+                    }}>
+                        {t('session.showMoreLines', { count: hiddenCount })}
+                    </Text>
+                </Pressable>
+            ) : null}
         </View>
     );
 });

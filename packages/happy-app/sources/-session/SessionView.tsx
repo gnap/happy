@@ -993,8 +993,12 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         }, [sessionId])
     );
 
+    const hasHappyHarnessPendingQuestion = useHappyHarnessTranscript
+        && Object.values(happyHarnessAgentApi?.questions ?? {}).some((question) => question.status === 'pending');
     const hasTranscriptContent = useHappyHarnessTranscript
-        ? happyHarnessMessageCount > 0 || (happyHarnessAgentApi?.pending?.length ?? 0) > 0
+        ? happyHarnessMessageCount > 0
+            || (happyHarnessAgentApi?.pending?.length ?? 0) > 0
+            || hasHappyHarnessPendingQuestion
         : messages.length > 0;
     let content = (
         <>

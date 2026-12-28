@@ -2373,6 +2373,31 @@ test('the file viewer keeps a line gutter and a wrap switch', async ({ context, 
     await screenshot(page, 'file-viewer-fixture');
 });
 
+test('diff text syntax-highlights, collapses long diffs and lists new files', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/diff-text');
+
+    await expect(page.getByTestId('diff-text-demo')).toBeVisible({ timeout: 60_000 });
+    const long = page.getByTestId('diff-text-long');
+    await expect(long.locator('[data-testid^="diff-row-"]')).toHaveCount(5);
+    await expect(long.getByTestId('diff-show-more')).toContainText('Show 7 more lines');
+    await long.getByTestId('diff-show-more').click();
+    await expect(long.locator('[data-testid^="diff-row-"]')).toHaveCount(12);
+    await expect(long.getByTestId('diff-show-more')).toHaveCount(0);
+
+    const single = page.getByTestId('diff-text-single-hunk');
+    await expect(single).not.toContainText('@@');
+    await page.getByTestId('diff-text-demo-toggle').click();
+    await expect(single).toContainText('@@');
+
+    const newFile = page.getByTestId('diff-text-new-file');
+    await expect(newFile.locator('[data-testid^="diff-row-"]')).toHaveCount(2);
+    await expect(newFile).toContainText('const first = 1;');
+    await expect(newFile).not.toContainText('+const first');
+    await expect(newFile).not.toContainText('@@');
+    await screenshot(page, 'diff-text-fixture');
+});
+
 test('a requested file line shows in the header and scrolls the source to it', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/file-viewer?line=750&column=12');

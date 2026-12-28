@@ -401,6 +401,7 @@ export const pl: TranslationStructure = {
         openLink: "Otwórz link",
         omittedFiles: ({ count }: { count: number }) => `… jeszcze ${count} plików`,
         omittedLines: ({ count }: { count: number }) => `… jeszcze ${count} linii`,
+        showMoreLines: ({ count }: { count: number }) => `Pokaż jeszcze ${count} wierszy`,
         legacyBlock: ({ type }: { type: string }) => `Starszy blok ${type}`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Model zapasowy: ${from} → ${to}`,
         subagentModelFallbackShort: 'Model zapasowy',

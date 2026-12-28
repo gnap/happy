@@ -526,6 +526,7 @@ export const ja: TranslationStructure = {
         openLink: "リンクを開く",
         omittedFiles: ({ count }: { count: number }) => `他 ${count} ファイル`,
         omittedLines: ({ count }: { count: number }) => `他 ${count} 行`,
+        showMoreLines: ({ count }: { count: number }) => `${count} 行をさらに表示`,
         legacyBlock: ({ type }: { type: string }) => `旧 ${type} ブロック`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `フォールバック: ${from} → ${to}`,
         subagentModelFallbackShort: 'フォールバック',

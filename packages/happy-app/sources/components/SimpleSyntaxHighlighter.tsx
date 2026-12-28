@@ -10,7 +10,7 @@ interface SimpleSyntaxHighlighterProps {
 }
 
 // Get theme-aware colors
-const getColors = (theme: any) => ({
+export const getSyntaxColors = (theme: any) => ({
   // Use theme colors directly for syntax highlighting
   keyword: theme.colors.syntaxKeyword,
   controlFlow: theme.colors.syntaxKeyword,
@@ -93,7 +93,7 @@ function splitLongTokens(tokens: Array<{ text: string; type: string; nestLevel?:
   return out;
 }
 
-const tokenizeCode = (code: string, language: string | null) => {
+export const tokenizeCode = (code: string, language: string | null) => {
   const tokens: Array<{ text: string; type: string; nestLevel?: number }> = [];
   
   if (!language) {
@@ -279,19 +279,7 @@ const tokenizeCode = (code: string, language: string | null) => {
   return splitLongTokens(tokens);
 };
 
-export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = React.memo(({
-  code,
-  language,
-  selectable
-}) => {
-  const { theme } = useUnistyles();
-  const colors = getColors(theme);
-  // Tokenizing walks the whole snippet character by character, and this component re-renders
-  // whenever its message does — during streaming, that is once per batch. The code text is what
-  // the work depends on, so it is worth not repeating while that text is unchanged.
-  const tokens = React.useMemo(() => tokenizeCode(code, language), [code, language]);
-
-  const getColorForType = (type: string, nestLevel?: number): string => {
+export function syntaxColorForType(colors: ReturnType<typeof getSyntaxColors>, type: string, nestLevel?: number): string {
     switch (type) {
       case 'keyword': return colors.keyword;
       case 'controlFlow': return colors.controlFlow;
@@ -326,7 +314,19 @@ export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = R
         }
       default: return colors.default;
     }
-  };
+}
+
+export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = React.memo(({
+  code,
+  language,
+  selectable
+}) => {
+  const { theme } = useUnistyles();
+  const colors = getSyntaxColors(theme);
+  // Tokenizing walks the whole snippet character by character, and this component re-renders
+  // whenever its message does — during streaming, that is once per batch. The code text is what
+  // the work depends on, so it is worth not repeating while that text is unchanged.
+  const tokens = React.useMemo(() => tokenizeCode(code, language), [code, language]);
 
   return (
     <View>
@@ -343,7 +343,7 @@ export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = R
             key={index}
             selectable={selectable}
             style={{
-              color: getColorForType(token.type, token.nestLevel),
+              color: syntaxColorForType(colors, token.type, token.nestLevel),
               fontFamily: Typography.mono().fontFamily,
               fontWeight: ['keyword', 'controlFlow', 'type', 'function'].includes(token.type) ? '600' : '400',
             }}

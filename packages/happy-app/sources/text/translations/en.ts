@@ -405,6 +405,7 @@ export const en: TranslationStructure = {
         openLink: "Open link",
         omittedFiles: ({ count }: { count: number }) => `… ${count} more files`,
         omittedLines: ({ count }: { count: number }) => `… ${count} more lines`,
+        showMoreLines: ({ count }: { count: number }) => `Show ${count} more line${count === 1 ? '' : 's'}`,
         legacyBlock: ({ type }: { type: string }) => `Legacy ${type} block`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Fallback: ${from} → ${to}`,
         subagentModelFallbackShort: 'Fallback',
