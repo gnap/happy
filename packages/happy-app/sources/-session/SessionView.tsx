@@ -752,6 +752,9 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         hasTarget: flavor === 'happy-agent' && sync.hasAgentApiTarget(sessionId),
     });
     const useHappyHarnessTranscript = happyHarnessMode === 'happy' && happyHarnessAgentApi !== null;
+    const happyHarnessAgentApiContext = useHappyHarnessTranscript
+        ? happyHarnessAgentApi?.bootstrap?.context ?? null
+        : null;
     const happyHarnessTranscriptLoading = happyHarnessMode === 'loading';
     const happyHarnessMessageCount = useHappyHarnessTranscript
         ? (happyHarnessAgentApi?.runs ?? []).reduce((count, run) => count + (run.messages?.length ?? 0), 0)
@@ -853,6 +856,10 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const sessionChannel = useSessionChannel(sessionId);
     const sessionUsage = useSessionUsage(sessionId);
     const maxContextSize = React.useMemo(() => {
+        const fromAgentApi = happyHarnessAgentApiContext?.contextWindow;
+        if (fromAgentApi) {
+            return fromAgentApi;
+        }
         const fromUsage = sessionUsage?.contextWindowTokens ?? session.latestUsage?.contextWindowTokens;
         if (fromUsage) {
             return fromUsage;
@@ -861,6 +868,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         if (!code || !session.metadata?.models) return undefined;
         return session.metadata.models.find(m => m.code === code)?.contextTokens;
     }, [
+        happyHarnessAgentApiContext?.contextWindow,
         sessionUsage?.contextWindowTokens,
         session.latestUsage?.contextWindowTokens,
         session.metadata,
@@ -940,6 +948,27 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         const invocation = useHappyHarnessTranscript && sentAttachments.length === 0
             ? parseHappyHarnessSlashInvocation(sentText, slashCatalog)
             : null;
+        const directSlashCommand = invocation && invocation.command.kind !== 'skill'
+            ? invocation
+            : null;
+        if (directSlashCommand && happyHarnessAgentApiController) {
+            if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+            setMessage('');
+            setAttachments([]);
+            clearDraft();
+            void happyHarnessAgentApiController.invokeSlashCommand(directSlashCommand.command.name, {
+                ...(directSlashCommand.arguments !== undefined
+                    ? { arguments: directSlashCommand.arguments }
+                    : {}),
+                mode: happyHarnessDraftMode,
+            }).catch((error) => {
+                log.log(`slash command failed: ${error instanceof Error ? error.message : String(error)}`);
+                if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+                setMessage((current) => current.length === 0 ? sentText : current);
+                setAttachments((current) => current.length === 0 ? sentAttachments : current);
+            });
+            return;
+        }
         const toolRequest = invocation ? happyHarnessSlashToolRequest(invocation.command) : null;
         const outgoingText = invocation?.command.kind === 'skill'
             ? happyHarnessSlashText(invocation.command, invocation.arguments)
@@ -984,6 +1013,8 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         sessionId,
         useHappyHarnessTranscript,
         happyHarnessAgentApi?.bootstrap?.slashCommands,
+        happyHarnessAgentApiController,
+        happyHarnessDraftMode,
         markHappyHarnessDraftEdit,
         clearDraft,
     ]);
@@ -1211,18 +1242,20 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             autocompleteSuggestions={(query) => getSuggestions(sessionId, query)}
             usageData={(() => {
                 const base = sessionUsage ?? session.latestUsage;
-                if (!base) return undefined;
+                const contextSize = happyHarnessAgentApiContext?.contextTokens ?? base?.contextSize;
+                const contextWindowTokens = happyHarnessAgentApiContext?.contextWindow ?? base?.contextWindowTokens;
+                if (!base && contextSize === undefined && contextWindowTokens === undefined) return undefined;
                 return {
-                    inputTokens: base.inputTokens,
-                    outputTokens: base.outputTokens,
-                    cacheCreation: base.cacheCreation,
-                    cacheRead: base.cacheRead,
-                    cacheCreationBreakdown: base.cacheCreationBreakdown,
-                    contextSize: base.contextSize,
-                    contextWindowTokens: base.contextWindowTokens,
-                    contextPct: base.contextPct,
-                    contextModel: base.contextModel,
-                    contextBreakdown: base.contextBreakdown,
+                    inputTokens: base?.inputTokens ?? 0,
+                    outputTokens: base?.outputTokens ?? 0,
+                    cacheCreation: base?.cacheCreation ?? 0,
+                    cacheRead: base?.cacheRead ?? 0,
+                    cacheCreationBreakdown: base?.cacheCreationBreakdown,
+                    contextSize: contextSize ?? 0,
+                    contextWindowTokens,
+                    contextPct: happyHarnessAgentApiContext ? undefined : base?.contextPct,
+                    contextModel: happyHarnessAgentApiContext?.modelId ?? base?.contextModel,
+                    contextBreakdown: base?.contextBreakdown,
                 };
             })()}
             alwaysShowContextSize={alwaysShowContextSize}

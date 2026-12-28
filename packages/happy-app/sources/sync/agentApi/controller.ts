@@ -172,6 +172,10 @@ export class AgentApiSessionController {
         await this.store.compact();
     }
 
+    async invokeSlashCommand(name: string, body: { arguments?: string; mode: unknown }): Promise<void> {
+        await this.store.invokeSlashCommand(name, body);
+    }
+
     async refresh(): Promise<void> {
         await this.store.refreshMessages();
     }

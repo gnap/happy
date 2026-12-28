@@ -201,6 +201,7 @@ describe('HappyAgentApiClient', () => {
         await client.retryFailedTurn('agent-1', 'msg-1');
         await client.switchAndContinue('agent-1', 'msg-2', { providerId: 'happy', modelId: 'opus' });
         await client.compact('agent-1');
+        await client.invokeSlashCommand('agent-1', 'compact', { mode });
         expect(calls.map((call) => call.url)).toEqual([
             'http://10.0.0.2:55673/v0/agents/agent-1/draft?subagent=child-1',
             'http://10.0.0.2:55673/v0/agents/agent-1/draft?subagent=child-1',
@@ -209,9 +210,11 @@ describe('HappyAgentApiClient', () => {
             'http://10.0.0.2:55673/v0/agents/agent-1/messages/msg-1/retry?subagent=child-1',
             'http://10.0.0.2:55673/v0/agents/agent-1/messages/msg-2/switch?subagent=child-1',
             'http://10.0.0.2:55673/v0/agents/agent-1/compact?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/slash-commands/compact?subagent=child-1',
         ]);
         expect(calls[0]).toMatchObject({ method: 'PUT', body: { draft: { text: 'draft', ...mode }, updatedAt: 77 } });
         expect(calls[5]).toMatchObject({ method: 'POST', body: { providerId: 'happy', modelId: 'opus' } });
+        expect(calls[7]).toMatchObject({ method: 'POST', body: { mode } });
     });
 
     it('sends messages and aborts through POST with the agent id', async () => {
