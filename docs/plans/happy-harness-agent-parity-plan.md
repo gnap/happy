@@ -17,9 +17,14 @@
 | 真实 App 内 skills slash UI 验收 | 已完成（隔离真实会话） | dev-loop 现为隔离账户派生 dataKey CLI 凭证（`.dev-loop/cli-data/access.key`），LAN Agent API 可用；Playwright 真实 `happy-agent` 会话验收通过：`/` 面板显示 `dev-loop`（skill）、选择插入 `/dev-loop `、发送后 Agent API 收到 `tool_call_request(read_skill)` 并执行 `read_skill` 返回 `Skill: dev-loop`、mock 回复 `MOCK_REPLY_OK` 与折叠工具区 `View traces` 正常展示（截图 `.dev-loop/artifacts/happy-harness-slash-real-{palette,inserted,read}.png`）。 |
 | 全量 iOS Maestro Happy Harness 回归 | 已完成（验证环境） | 在干净 dev-loop 数据库 + 新 account 上跑完 `happy-harness-{transcript,presentations,question,permission,subagent,paging,tool-detail}.yml`、`slash-commands-fixture.yml`、`profile-antigravity.yml`，全部通过；截图已复制到 `.dev-loop/artifacts/ios-*`。 |
 | 官方 `POST /v0/agents/:id/slash-commands/:name` 直达路由 | 已完成 | daemon LAN 新增官方直达路由（URL-encoded name，202 + cursor 响应，absent/invalid/conflict 状态映射），session 进程 `HappyHarnessAgentApi` 按目录校验命令与 arguments/mode，`compaction` 走 compactor，skill 走 `read_skill` + 用户请求，`goal` 走本地命令；relay 通用 HTTP 转发已覆盖并有契约测试。 |
-| 真实会话模型可见性（主会话与子 Agent 实际模型 + 降级颜色） | 已完成（本地验证；待部署复验） | provider patch 从 Anthropic/Claude SDK/Chat Completions/Responses/Claude Code ACP 透传实际模型；CLI `startModel` 与 `model` 分离，`updateSubagentById({model})` 同步 agentState/log metadata/Agent API，主会话 turn-end usage 写 `model/model_key`，`create_agent` 结果返回实际模型；App 所有子 Agent 展示面统一 actual-first，alias（`opus` ↔ `claude-opus-4-8`）不标色、真实降级（`claude-opus-5-5` → `claude-opus-4-8`）用 warning 色 + Fallback；CLI `bc74e30f8`、App `a12eaa5ae`。远端/local daemon 仍运行旧构建，需部署后用真实会话复验。 |
+| 真实会话模型可见性（主会话与子 Agent 实际模型 + 降级颜色） | 已完成（已部署复验） | provider patch 从 Anthropic/Claude SDK/Chat Completions/Responses/Claude Code ACP 透传实际模型；CLI `startModel` 与 `model` 分离，`updateSubagentById({model})` 同步 agentState/log metadata/Agent API，主会话 turn-end usage 写 `model/model_key`，`create_agent` 结果返回实际模型；App 所有子 Agent 展示面统一 actual-first，alias（`opus` ↔ `claude-opus-4-8`）不标色、真实降级（`claude-opus-5-5` → `claude-opus-4-8`）用 warning 色 + Fallback；CLI `bc74e30f8`、App `a12eaa5ae`。当前本地 daemon/真实会话已部署 `0.14.0-324d9172` 并复验 `deepseek-flash`。 |
 | macOS 右栏 Activity sidebar 底部被裁切 | 已完成 | 根因 `SessionInspector` 的 `flexBasis: width` 在 macOS 右栏外层卡片默认 column 容器中被当作高度 302pt，底部露出卡片背景、看起来像遮罩；外层卡片改 `flexDirection: row` 后列表铺满并可滚到卡片底部（App `901d1a94f`）；App typecheck 通过。 |
 | Web 全量 dev-loop 套件的 diff 行高断言波动 | 已完成 | 非 wrap 模式下 `DiffText`/`DiffView` 的代码行显式锁定 `DIFF_LINE_HEIGHT`（20），避免浏览器字体度量把单行取整为 21px；inspector/diff 相关定向用例重复 3 轮通过，全量 Web 套件 109 passed / 17 skipped，App typecheck 通过。 |
+| Happy Harness Compact / 自动 Compact / 上下文窗口 | 已完成（已部署复验） | `modelContext` 解析 `[1m]`/env/目录/75% fallback；metadata、turn-end usage、Agent API context 发布 1M 窗口；App 走 `/slash-commands/compact` 直达路由、回显 running/completed compaction row 并消除重复 pending 气泡；真实会话部署验证回复 `COMPACT_DEPLOY_OK`、usage/context 均为 `1000000`。 |
+| 官方 `GET/PATCH /v0/config` 模型与配置目录 | 未实现（新盘点） | 官方 Desktop 从 `/v0/config` 读取模型 `contextWindow` / `autoCompactWindow`、provider 登录与 onboarding/instructions 配置；当前 App 通过 session metadata + Agent API context 事件取得窗口，但完整官方 client 对接仍缺该路由。需先确认是否在本项目范围内，再实现模型目录子集或完整配置契约。 |
+| 官方 `POST /v0/agents/:id/compact` 完整响应 | 未实现（新盘点） | 当前路由成功返回 `{}`；官方客户端契约要求 `AgentCompactResponse`（`agent`、`run`、`message`、`cursor` 及目录）。App 已改走 `/slash-commands/compact` 所以不阻塞当前 UI；如要兼容官方 Desktop 直接调用 compact mutation，需要把 compaction 启动结果事件同步聚合进响应。 |
+| 官方 daemon 其他完整 client 路由（read/archive/unarchive/reorder/activity/processes 等） | 范围待确认（新盘点） | Happy Harness App 当前用 legacy LAN session 管理与 bootstrap/messages/sse 已覆盖主流程，未实现官方 Desktop 的完整 daemon API surface；不属于本轮既有 Phase 0–5 契约，需按“是否接入官方 Desktop”单独评估。 |
+| iOS `turn-fold-baseline.yml` tool-only failure action 断言 | 测试债（新盘点） | 该长 flow 在既有 `agent-failure-action-tool-only-error` 断言处失败；fixture 的 `tool-only-error` 事件本身不带 failure 元数据，疑似旧断言未同步。定向 `compaction-detail.yml` / `compaction-row.yml` 已通过；后续清理长 flow 断言。 |
 | image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥 | CLI 不持有 account 私钥，当前只支持 create；需要设计 CLI 侧密钥/服务端能力后再做。 |
 | Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | 依赖官方 Happy Agent secret vault、Happy Cloud secret 与插件设置能力；消息内嵌继续禁用。 |
@@ -29,9 +34,9 @@
 
 ### 下一步建议顺序
 
-1. 将 `feature/cursor-agent` 的 `bc74e30f8` 构建并部署到本地/目标 daemon，然后在真实远端 Happy Harness 会话复验主会话与子 Agent 实际模型、alias 不标色与真实降级色标；旧 daemon/runner 仍只会回报选择模型。
-2. dev-loop 全量 Web 套件与 iOS Maestro Happy Harness 回归、真实会话 skills slash UI 验收、模型可见性部署复验均已完成，验证基线保持。
-3. 对契约外项等官方 AgentWire / artifact / host / Cloud 能力明确后再立项；Claude 扩展与 Gen UI secret/plugin 保持暂缓。
+1. 评估官方 client 接入缺口：优先确认 `/v0/config` 模型目录（`contextWindow` / `autoCompactWindow`）与 `POST /v0/agents/:id/compact` 完整响应是否进入范围；其余官方 daemon 路由（read/archive/reorder/activity/processes 等）单独列为范围候选。
+2. 修复 iOS `turn-fold-baseline.yml` 的 tool-only failure action 旧断言，让全量 Happy Harness Maestro 回归可一次跑完。
+3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
 ## 1. 范围与边界
 
