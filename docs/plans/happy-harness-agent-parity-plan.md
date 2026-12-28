@@ -15,7 +15,7 @@
 |---|---|---|
 | Dev-loop 缓存 fixture 行缺失，全量 Web 套件未收口 | 已完成（验证环境） | 重新执行 dev-loop 播种后 cache fixture 行正常出现；修复 checkout tab 长按后首次点击被吞（`onPressIn` 清除旧 long-press guard）、profile agent 菜单测试锚点对齐 `ContextActionMenu`（`profile-choice-menu-agy`）并让 web Metro 固定 IPv4 localhost；全量 Web 套件 108 passed / 16 skipped，App typecheck 通过。 |
 | 真实 App 内 skills slash UI 验收 | 待做（非阻塞） | API 已在真实会话 `cmxrkc7a0j4d8012ab3mh5fdw` 验证通过；下一步在 App 打开该会话，确认 `/` 面板显示 `dev-loop`（skill）、选择插入 `/dev-loop `、发送产生 `read_skill`。 |
-| 全量 iOS Maestro Happy Harness 回归 | 待做（非阻塞） | 本里程碑已跑 `slash-commands-fixture.yml`；可补跑现有 Happy Harness question/permission/subagent/presentations/transcript flows。 |
+| 全量 iOS Maestro Happy Harness 回归 | 已完成（验证环境） | 在干净 dev-loop 数据库 + 新 account 上跑完 `happy-harness-{transcript,presentations,question,permission,subagent,paging,tool-detail}.yml`、`slash-commands-fixture.yml`、`profile-antigravity.yml`，全部通过；截图已复制到 `.dev-loop/artifacts/ios-*`。 |
 | 官方 `POST /v0/agents/:id/slash-commands/:name` 直达路由 | 未实现（当前 App 不需要） | 当前 App 通过 `/send` + `tool_call_request` 完成 skill 执行；如外部官方客户端需要直达 slash endpoint，再补 daemon/LAN/relay 转发与契约测试。 |
 | image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥 | CLI 不持有 account 私钥，当前只支持 create；需要设计 CLI 侧密钥/服务端能力后再做。 |
@@ -422,3 +422,17 @@
   - dev-loop web Metro 启动补上 `NODE_OPTIONS=--dns-result-order=ipv4first` 与 `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`，避免 Node 26 将 `--host localhost` 绑定到 `::1` 而循环等待 127.0.0.1:8082 超时。
   - 验证：`node scripts/dev-loop.mjs --keep` 全量 Web 套件 **108 passed / 16 skipped**（3.9m，cache fixture 4 个用例全通过）；重复 checkout tab 5/5；App `yarn typecheck` 通过；`scripts/dev-loop.mjs` syntax check 通过。
   - 下一项：真实 App 内 skills slash UI 验收（当前机器无法脚本化 HappyMac 原生 UI，需人工/原生自动化）与 iOS Maestro Happy Harness 回归。
+
+- 2026-12-28：iOS Maestro Happy Harness 回归收口：
+  - 发现本地 `.dev-loop` 服务端遗留了 17 个不可解密旧会话和 2 个旧机器记录（旧账号/密钥残留），App 启动后显示持续的 "Session/Machine encryption not found" 错误 toast，在 iOS 上覆盖 Settings 底部的 Developer Tools 行导致 Maestro 点击落到 toast 上；重置 `.dev-loop/server` 与 `.dev-loop/account.json` 并重新播种后 toast 消失。
+  - 重跑 `node scripts/ios-sim-loop.mjs`（新账户、重装 app、Metro 8083）；随后在 Happy Dev Loop (iOS 27.2, `BB6EC539-7C2A-43EF-84CA-FC5E7489823B`) 上顺序运行并通过：
+    - `happy-harness-transcript.yml`
+    - `happy-harness-presentations.yml`
+    - `happy-harness-question.yml`
+    - `happy-harness-permission.yml`
+    - `happy-harness-subagent.yml`
+    - `happy-harness-paging.yml`
+    - `happy-harness-tool-detail.yml`
+    - `slash-commands-fixture.yml`
+    - `profile-antigravity.yml`（同时验证 `profile-choice-menu-agy` 锚点修复）
+  - 截图已复制到 `.dev-loop/artifacts/ios-*`（transcript collapsed/traces/tools、presentations、question、permission、subagent、paging、tool-detail、slash-command、profile-antigravity）。
