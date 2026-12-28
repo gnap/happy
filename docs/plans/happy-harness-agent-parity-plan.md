@@ -447,3 +447,15 @@
   - CLI `daemon/agentApiTypes.ts` 增加 `invokeSlashCommand` 请求；`daemon/lanServer.ts` 新增 `/v0/agents/:agentId/slash-commands/:name`，解析 URL-encoded 名称、捕获事件 cursor，返回 202 JSON（`agent`/`profiles`/`slashCommands`/`command`/`cursor`），并映射 `absent→404`、`invalid→400`、`conflict→409`。
   - CLI `happy-agent/agentApi.ts` 实现 `invokeSlashCommand`：校验 invocation body（`mode` 结构、`arguments` 字符串/上限、`mutationId`），按当前 slash catalog 校验命令与 `hasArguments`；`compaction` 调 `compact`，skill 通过 `deliverUserMessage` 构造 `/name args` + `read_skill` tool call request（复用现有执行链路），其他命令（如 `/goal`）构造对应斜杠文本，响应返回最新 agent 快照与目录。
   - 测试：`agentApi.test.ts` 覆盖 compact/skill/goal 直达调用、参数与 mode 校验、未知命令与响应形状；`lanServer.test.ts` 覆盖 URL-encoded 名称转发、202+cursor、404/409 映射；`happy-relay/src/relay.test.ts` 覆盖经 relay 通用 HTTP 桥转发 POST slash route。CLI `yarn typecheck` 通过；CLI 3 个测试文件 132 passed / 1 skipped；relay 41 passed。
+
+- 2026-12-28：真实 Happy Harness 会话验证问题修复（`wip/device-debug-cache` / `happy-cursor-ios`）：
+  - stale row id：旧 row id 在 server delete/recreate 后仍指向已退役 id，Agent API 404 回退 legacy renderer、daemon history 被判定 absent 导致 channel 误落 server。App Agent API 寻址改走 daemon 可解析别名（`daemonTag/sessionUid/serverSessionId`），daemon 路由统一 `daemonSessionIdForRow` 并把回执映射回 row id。
+  - 渲染对齐：补 agent 身份行与 trace 入口、不再单列 trace row；保留 iOS 全部 prose；工具统一为 compact 行，`agent_spawn` 用紧凑 delegated 行，移除 presentation 卡片/分组切换造成的样式闪动。
+  - Agent API 缓存：MMKV 快照缓存支持冷启动先渲染；pending 乐观 user message 跨控制器重建保留、进入 run 后移除；流式写入防抖 1.2s + 最长 15s 落盘，后台/停止/HMR 立即 flush；打开会话与回前台会刷新快照；daemon cursor 与缓存一致时跳过 messages，不一致时只拉最新 5 runs 合并并保留旧历史，同时移除冗余 health RTT 与初始化阶段重复 refresh。Debug 实测 cursor 一致打开约 107ms，cursor 变化时请求只有 `bootstrap` + `messages?limit=5` + SSE。
+  - 验证：App typecheck；App full unit 161 files / 1643 tests passed；Debug reload / 冷缓存 / 刷新 / 切走落盘实测；已合并到 `happy-cursor-ios` 并推送 `wip/device-debug-cache` 与 `happy-cursor-ios`。
+
+- 2026-12-28：Happy Harness 子 Agent 实际模型可见性：
+  - provider patch 透传实际服务模型：Anthropic/Claude 从 `message_start.message.model`、Claude Agent SDK init/assistant、Chat Completions `chunk.model`、Responses `response.model`、Claude Code ACP `session_model_update`，统一产出 `session_model` 事件。
+  - CLI：`create_agent` 仅将选择模型写入 `startModel`，收到 provider 实际模型后通过 `updateSubagentById({ model })` 更新 agentState/日志 metadata/Agent API；`create_agent` 结果返回实际模型；主会话 turn-end usage 写入 `model/model_key`。
+  - App：新增共享 alias 规则（`opus` ↔ `claude-opus-4-8` 不标降级，`claude-opus-5-5` → `claude-opus-4-8` 标降级）；`HappyHarnessDelegatedRow`、activity rail、agents 列表、子 Agent 详情统一显示实际模型并以 warning 色标记降级；主会话 header mismatch 也复用 alias 规则。
+  - 验证：CLI typecheck + `runHappyAgent.integration` 20 / mapper 18 通过；App typecheck + full unit 1645 passed；Web dev-loop 定向 `subagent`/presentations/activity-rail 通过。

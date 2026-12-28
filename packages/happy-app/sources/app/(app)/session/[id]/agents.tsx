@@ -71,6 +71,7 @@ export default React.memo(() => {
                 testID={`agent-row-${row.id}`}
                 title={row.description ?? t('session.subagentStream')}
                 subtitle={subtitle}
+                subtitleStyle={model.fallback ? { color: theme.colors.box.warning.text } : undefined}
                 detail={detail}
                 titleStyle={active ? styles.activeTitle : undefined}
                 icon={(

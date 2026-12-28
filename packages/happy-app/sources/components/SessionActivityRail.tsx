@@ -295,11 +295,9 @@ function SubagentInfoRow({ info, onPress, active = false }: { info: SubagentInfo
         : subagentElapsedMs(info, Date.now());
     const statusKey = subagentStatusKey(info.status);
     const model = resolveSubagentModel(info);
-    const identity = [
-        info.agentType,
-        model.label,
-        model.fallback ? t('session.subagentModelFallbackShort') : undefined,
-    ].filter(Boolean).join(' · ');
+    const identityPrefix = info.agentType ? (model.label ? `${info.agentType} · ` : info.agentType) : '';
+    const hasIdentity = Boolean(info.agentType || model.label || model.fallback);
+    const fallbackColor = model.fallback ? theme.colors.box.warning.text : undefined;
     const meta = [
         statusKey ? t(statusKey) : undefined,
         elapsedMs !== undefined ? formatSubagentDuration(elapsedMs) : undefined,
@@ -320,7 +318,24 @@ function SubagentInfoRow({ info, onPress, active = false }: { info: SubagentInfo
                 <Text style={[stylesheet.rowTitle, active && stylesheet.rowTitleActive]} numberOfLines={2}>
                     {info.description ?? t('session.subagentStream')}
                 </Text>
-                {identity ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{identity}</Text> : null}
+                {hasIdentity ? (
+                    <Text style={stylesheet.rowDetail} numberOfLines={1}>
+                        {identityPrefix}
+                        {model.label ? (
+                            <Text
+                                testID={`session-activity-subagent-model-${info.id}`}
+                                style={fallbackColor ? { color: fallbackColor } : undefined}
+                            >
+                                {model.label}
+                            </Text>
+                        ) : null}
+                        {model.fallback ? (
+                            <Text style={fallbackColor ? { color: fallbackColor } : undefined}>
+                                {model.label ? ' · ' : ''}{t('session.subagentModelFallbackShort')}
+                            </Text>
+                        ) : null}
+                    </Text>
+                ) : null}
                 {meta ? <Text testID={`session-activity-subagent-meta-${info.id}`} style={stylesheet.rowDetail} numberOfLines={1}>{meta}</Text> : null}
             </View>
             {onPress ? <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} /> : null}

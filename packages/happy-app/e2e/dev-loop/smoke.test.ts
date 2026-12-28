@@ -1612,6 +1612,10 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await expect(page.getByTestId('happy-harness-presentation-search')).toContainText('typebox value check');
     await expect(page.getByTestId('happy-harness-presentation-user_input')).toContainText('Steve');
     await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toContainText('Hello');
+    // The delegated row prefers the provider-reported model over the launch preset and marks a
+    // real downgrade.
+    await expect(page.getByTestId('happy-harness-delegated-model')).toHaveText('claude-opus-4-8');
+    await expect(page.getByTestId('happy-harness-delegated-model-fallback')).toContainText('Fallback');
     await expect(page.getByTestId('agent-turn-traces-tokens')).toHaveText('1.4k tokens');
     await expect(page.getByTestId('happy-harness-media-image')).toBeVisible();
     await expect(page.getByTestId('happy-harness-media-audio')).toBeVisible();
@@ -1953,6 +1957,9 @@ test('a sub-agent opens as a read-only chat and falls back to the session channe
     await expect(page.getByTestId('subagent-chat')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('subagent-meta-identity')).toContainText('Explore');
     await expect(page.getByTestId('subagent-meta-identity')).toContainText('claude-sonnet-4-5');
+    const modelColor = await page.getByTestId('subagent-meta-model').evaluate((el) => getComputedStyle(el).color);
+    const identityColor = await page.getByTestId('subagent-meta-identity').evaluate((el) => getComputedStyle(el).color);
+    expect(modelColor).not.toBe(identityColor);
     await expect(page.getByTestId('subagent-model-fallback')).toContainText('claude-opus-5-5');
     await expect(page.getByTestId('subagent-model-fallback')).toContainText('claude-sonnet-4-5');
     await expect(page.getByTestId('subagent-meta-status')).toContainText('Completed');

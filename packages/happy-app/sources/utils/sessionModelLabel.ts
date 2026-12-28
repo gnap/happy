@@ -7,6 +7,8 @@
  * switch can make them disagree. Keep both rather than collapsing them into the
  * one label the header draws.
  */
+import { modelBaseName, sameModelName } from './modelIdentity';
+
 export interface SessionModelIdentity {
     /** The model the session was configured with at `system` init. */
     initModel?: string;
@@ -71,7 +73,7 @@ export function resolveSessionModelIdentity(sources: {
         label: resultModel ?? contextModel ?? initModel ?? undefined,
         mismatch: baseline !== undefined
             && resultKey !== undefined
-            && modelBaseName(baseline) !== modelBaseName(resultKey),
+            && !sameModelName(baseline, resultKey),
     };
 }
 
@@ -93,6 +95,3 @@ function nonEmpty(value: string | null | undefined): string | undefined {
  * an optional one-million-token `[1m]` suffix is an account of the same model,
  * not a different one.
  */
-function modelBaseName(name: string): string {
-    return name.trim().replace(/\[[^\]]*\]$/, '').toLowerCase();
-}
