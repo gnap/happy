@@ -14,7 +14,7 @@
 | 项 | 状态 | 说明 / 下一步 |
 |---|---|---|
 | Dev-loop 缓存 fixture 行缺失，全量 Web 套件未收口 | 已完成（验证环境） | 重新执行 dev-loop 播种后 cache fixture 行正常出现；修复 checkout tab 长按后首次点击被吞（`onPressIn` 清除旧 long-press guard）、profile agent 菜单测试锚点对齐 `ContextActionMenu`（`profile-choice-menu-agy`）并让 web Metro 固定 IPv4 localhost；全量 Web 套件 108 passed / 16 skipped，App typecheck 通过。 |
-| 真实 App 内 skills slash UI 验收 | 待做（非阻塞） | API 已在真实会话 `cmxrkc7a0j4d8012ab3mh5fdw` 验证通过；下一步在 App 打开该会话，确认 `/` 面板显示 `dev-loop`（skill）、选择插入 `/dev-loop `、发送产生 `read_skill`。 |
+| 真实 App 内 skills slash UI 验收 | 已完成（隔离真实会话） | dev-loop 现为隔离账户派生 dataKey CLI 凭证（`.dev-loop/cli-data/access.key`），LAN Agent API 可用；Playwright 真实 `happy-agent` 会话验收通过：`/` 面板显示 `dev-loop`（skill）、选择插入 `/dev-loop `、发送后 Agent API 收到 `tool_call_request(read_skill)` 并执行 `read_skill` 返回 `Skill: dev-loop`、mock 回复 `MOCK_REPLY_OK` 与折叠工具区 `View traces` 正常展示（截图 `.dev-loop/artifacts/happy-harness-slash-real-{palette,inserted,read}.png`）。 |
 | 全量 iOS Maestro Happy Harness 回归 | 已完成（验证环境） | 在干净 dev-loop 数据库 + 新 account 上跑完 `happy-harness-{transcript,presentations,question,permission,subagent,paging,tool-detail}.yml`、`slash-commands-fixture.yml`、`profile-antigravity.yml`，全部通过；截图已复制到 `.dev-loop/artifacts/ios-*`。 |
 | 官方 `POST /v0/agents/:id/slash-commands/:name` 直达路由 | 未实现（当前 App 不需要） | 当前 App 通过 `/send` + `tool_call_request` 完成 skill 执行；如外部官方客户端需要直达 slash endpoint，再补 daemon/LAN/relay 转发与契约测试。 |
 | image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
@@ -26,8 +26,8 @@
 
 ### 下一步建议顺序
 
-1. 先修 dev-loop cache fixture / 重跑全量 Web 套件，恢复验证基线（若需要可在 App 中补做真实会话 UI 验收）。
-2. 再用真实会话在 App/Desktop 验收 skills slash 的 UI 行为（目录、选择、发送、`read_skill` 展示）。
+1. dev-loop cache fixture / 全量 Web 套件与 iOS Maestro Happy Harness 回归已完成，验证基线已恢复。
+2. 真实会话 skills slash UI 行为（目录、选择、发送、`read_skill` 展示）已在隔离 dev-loop 真实 `happy-agent` 会话通过 Playwright 验收。
 3. 对契约外项等官方 AgentWire / artifact / host / Cloud 能力明确后再立项；Claude 扩展与 Gen UI secret/plugin 保持暂缓。
 
 ## 1. 范围与边界
@@ -436,3 +436,9 @@
     - `slash-commands-fixture.yml`
     - `profile-antigravity.yml`（同时验证 `profile-choice-menu-agy` 锚点修复）
   - 截图已复制到 `.dev-loop/artifacts/ios-*`（transcript collapsed/traces/tools、presentations、question、permission、subagent、paging、tool-detail、slash-command、profile-antigravity）。
+
+- 2026-12-28：真实 App 内 skills slash UI 验收（隔离 dataKey dev-loop）：
+  - `scripts/dev-loop-data-key.mjs` 从隔离 `.dev-loop/account.json` 的 32 字节账户 seed 派生 dataKey CLI 凭证（账户 content box 公钥、账号 Ed25519 公钥、持久 machineKey），由 `scripts/dev-loop.mjs` 自动写入 `.dev-loop/cli-data/access.key`；隔离 daemon 可以正常启用 LAN/Agent API（`LAN auth requires dataKey credentials` 消除）。
+  - `scripts/happy-agent-e2e.mjs` 默认使用 `.dev-loop/cli-data`，支持从隔离账户自动补 dataKey 凭证、`HAPPY_DEV_LOOP_CLI_BUNDLE` 指定实际 CLI bundle、`OPENAI_COMPATIBLE_*` mock provider、临时 workspace 复制项目 `dev-loop` skill，并支持 `HAPPY_DEV_LOOP_HAPPY_AGENT_SPEC` 指定 Playwright spec。
+  - 新增 `packages/happy-app/e2e/dev-loop/happy-agent-slash.test.ts`：以 `channelPriority: ['lan','server']` 打开真实 `happy-agent` 会话，`/` 面板出现 `command-suggestion-dev-loop`，选择后 composer 变为 `/dev-loop `，发送后 Agent API `/messages` 记录 user `tool_call_request(read_skill)`、执行 `read_skill` 返回 `Skill: dev-loop`，mock 回复 `MOCK_REPLY_OK`，并展开折叠的 `View traces` 验证工具行显示 `dev-loop`。
+  - 验证：隔离 dev-loop 下该 Playwright 用例通过（2.0s；截图 `.dev-loop/artifacts/happy-harness-slash-real-palette.png`、`happy-harness-slash-real-inserted.png`、`happy-harness-slash-real-read.png`）；随后归档隔离会话、停止隔离 daemon/web/server/mock 并清理临时 workspace，未触碰主 daemon。
