@@ -683,11 +683,48 @@ export class AgentApiSessionStore {
         if (this.state.availability === 'unsupported') return 'unsupported';
         this.setState({ ...this.state, loading: true, error: null });
         try {
-            await this.options.client.health();
-            const [bootstrap, messages] = await Promise.all([
-                this.options.client.bootstrap(this.agentId),
-                this.options.client.messages(this.agentId, { limit: 50 }),
-            ]);
+            // The per-agent bootstrap route is itself the capability probe: an old daemon answers
+            // 404/405/501 and the client maps that to `unsupported`, so a separate health round
+            // trip only adds latency to every session open.
+            const bootstrap = await this.options.client.bootstrap(this.agentId);
+            // The daemon's event cursor is per session: if it still equals the cursor our held
+            // snapshot was taken at, no Agent API event landed since then, so the transcript is
+            // already current. Fetching the full messages projection in that case cost seconds
+            // on a long session just to receive the same runs again.
+            const cachedCursor = this.state.bootstrap !== null ? this.state.lastCursor : null;
+            const snapshotCurrent = typeof bootstrap.cursor === 'string'
+                && cachedCursor !== null
+                && bootstrap.cursor === cachedCursor;
+            let runs = this.state.runs;
+            let hasMore = this.state.hasMore;
+            let messagesCursor = bootstrap.cursor ?? null;
+            if (!snapshotCurrent) {
+                const hadSnapshot = this.state.bootstrap !== null && this.state.runs.length > 0;
+                if (!hadSnapshot) {
+                    const full = await this.options.client.messages(this.agentId, { limit: 50 });
+                    runs = full.runs;
+                    hasMore = full.hasMore;
+                    messagesCursor = full.cursor ?? null;
+                } else {
+                    // A cached transcript can be long (hundreds of KB). The latest page is enough
+                    // to pick up new or still-streaming runs while the cached older prefix stays
+                    // put; only fall back to a full page when the gap is so large that the pages
+                    // no longer overlap (or the old runs vanished).
+                    const recent = await this.options.client.messages(this.agentId, { limit: 5 });
+                    const existingIds = new Set(this.state.runs.map((run) => run.id));
+                    const overlaps = recent.runs.some((run) => existingIds.has(run.id));
+                    if (overlaps) {
+                        runs = mergeLatestRuns(this.state.runs, recent.runs).runs;
+                        hasMore = this.state.hasMore;
+                        messagesCursor = recent.cursor ?? null;
+                    } else {
+                        const full = await this.options.client.messages(this.agentId, { limit: 50 });
+                        runs = full.runs;
+                        hasMore = full.hasMore;
+                        messagesCursor = full.cursor ?? null;
+                    }
+                }
+            }
             const questions: Record<string, AgentWireQuestion> = {};
             for (const question of bootstrap.questions ?? []) {
                 questions[question.id] = question;
@@ -697,14 +734,14 @@ export class AgentApiSessionStore {
                 ...this.state,
                 availability: 'available',
                 bootstrap,
-                runs: messages.runs,
-                pending: reconcilePendingSnapshot(this.state.pending, snapshotPending, messages.runs, this.now()),
+                runs,
+                pending: reconcilePendingSnapshot(this.state.pending, snapshotPending, runs, this.now()),
                 questions,
                 loading: false,
                 error: null,
-                lastCursor: snapshotCursor(bootstrap.cursor, messages.cursor) ?? this.state.lastCursor,
+                lastCursor: snapshotCursor(bootstrap.cursor, messagesCursor) ?? this.state.lastCursor,
                 lastSyncedAt: this.now(),
-                hasMore: messages.hasMore,
+                hasMore,
                 loadingOlder: false,
                 olderError: null,
             });
@@ -715,10 +752,18 @@ export class AgentApiSessionStore {
         }
     }
 
-    async refreshMessages(limit = 50): Promise<void> {
+    async refreshMessages(limit = 5): Promise<void> {
         if (this.state.availability !== 'available') return;
         try {
-            const messages = await this.options.client.messages(this.agentId, { limit });
+            let messages = await this.options.client.messages(this.agentId, { limit });
+            if (limit < 50 && this.state.runs.length > 0) {
+                const existingIds = new Set(this.state.runs.map((run) => run.id));
+                if (!messages.runs.some((run) => existingIds.has(run.id))) {
+                    // The session moved further than the small latest page can overlap with the
+                    // held transcript; take the regular page instead of replacing everything.
+                    messages = await this.options.client.messages(this.agentId, { limit: 50 });
+                }
+            }
             const merged = mergeLatestRuns(this.state.runs, messages.runs);
             this.setState({
                 ...this.state,

@@ -38,7 +38,10 @@ function run(id: string, overrides: Partial<AgentWireRun> = {}): AgentWireRun {
     };
 }
 
-function makeStore(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>) {
+function makeStore(
+    fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
+    initialState?: AgentApiSessionState,
+) {
     const client = new HappyAgentApiClient({
         baseUrl: 'http://10.0.0.2:55673',
         machineKey: new Uint8Array(32),
@@ -46,7 +49,7 @@ function makeStore(fetchImpl: (url: string, init?: RequestInit) => Promise<Respo
         getToken: vi.fn(async () => ({ token: 't1' })),
         invalidateToken: vi.fn(),
     });
-    return new AgentApiSessionStore({ sessionId: 'agent-1', client });
+    return new AgentApiSessionStore({ sessionId: 'agent-1', client, ...(initialState ? { initialState } : {}) });
 }
 
 describe('reduceAgentApiEvent', () => {
@@ -589,6 +592,75 @@ describe('AgentApiSessionStore', () => {
         const oldDaemon = makeStore(vi.fn(async () => new Response(JSON.stringify({ error: 'no route' }), { status: 404 })) as unknown as (url: string, init?: RequestInit) => Promise<Response>);
         expect(await oldDaemon.initialize()).toBe('unsupported');
         expect(oldDaemon.getState().availability).toBe('unsupported');
+    });
+
+    it('skips the full messages projection when the daemon cursor still matches the snapshot', async () => {
+        let cursor = '6';
+        let messageCalls = 0;
+        let latestRuns = [run('turn:t1')];
+        const fetchImpl = vi.fn(async (url: string) => {
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), cursor }), { status: 200 });
+            messageCalls += 1;
+            return new Response(JSON.stringify({ runs: latestRuns, hasMore: false, cursor }), { status: 200 });
+        });
+        const first = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await first.initialize();
+        expect(first.getState()).toMatchObject({ lastCursor: '6', runs: [{ id: 'turn:t1' }] });
+        expect(messageCalls).toBe(1);
+
+        const second = makeStore(
+            fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>,
+            first.getState(),
+        );
+        await second.initialize();
+        expect(messageCalls).toBe(1);
+        expect(second.getState()).toMatchObject({ lastCursor: '6', runs: [{ id: 'turn:t1' }] });
+
+        cursor = '7';
+        latestRuns = [run('turn:t1'), run('turn:t2')];
+        const third = makeStore(
+            fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>,
+            second.getState(),
+        );
+        await third.initialize();
+        expect(messageCalls).toBe(2);
+        expect(third.getState().runs.map((item) => item.id)).toEqual(['turn:t1', 'turn:t2']);
+    });
+
+    it('refreshes a cached transcript with the latest page while preserving older runs', async () => {
+        let cursor = '10';
+        const messageUrls: string[] = [];
+        let fullRuns = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map((id) => run(id));
+        const fetchImpl = vi.fn(async (url: string) => {
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), cursor }), { status: 200 });
+            messageUrls.push(url);
+            const limit = Number(new URL(url).searchParams.get('limit'));
+            return new Response(JSON.stringify({ runs: fullRuns.slice(-limit), hasMore: fullRuns.length > limit, cursor }), { status: 200 });
+        });
+        const first = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await first.initialize();
+        expect(first.getState().runs.map((item) => item.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+        expect(messageUrls).toHaveLength(1);
+
+        cursor = '11';
+        fullRuns = [
+            ...fullRuns.slice(0, 5),
+            run('r6', { status: 'completed', endedAt: 200 }),
+            run('r7'),
+        ];
+        const second = makeStore(
+            fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>,
+            first.getState(),
+        );
+        await second.initialize();
+        expect(messageUrls.at(-1)).toContain('limit=5');
+        expect(second.getState().runs.map((item) => item.id)).toEqual([
+            'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7',
+        ]);
+        expect(second.getState().runs[5]).toMatchObject({ status: 'completed', endedAt: 200 });
+        expect(second.getState().hasMore).toBe(false);
     });
 
     it('loads older history before the oldest run and keeps live state across pages', async () => {
