@@ -26,6 +26,7 @@ import {
     SERIALIZER_SCHEMA_VERSION,
 } from './reducerStateSerializer';
 import { clearAllHotWindows, clearHotWindow, loadHotWindow, saveHotWindow } from './hotWindow';
+import { clearAllAgentApiCache } from '../agentApi/cache';
 import { MAX_CACHED_MESSAGES, MAX_REDUCER_STATE_BYTES } from './limits';
 import { materializeReducerMessages, type ReducerState } from '../reducer/reducer';
 import type { Message } from '../typesMessage';
@@ -647,6 +648,7 @@ export async function clearMessageCache(sessionId: string): Promise<void> {
  */
 export async function clearAllMessageCaches(): Promise<void> {
     clearAllHotWindows();
+    clearAllAgentApiCache();
     try {
         const db = getSessionCacheDB();
         await db.clearAllCaches();

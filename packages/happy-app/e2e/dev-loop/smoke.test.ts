@@ -1585,7 +1585,7 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await page.goto('/dev/happy-harness-transcript?presentations=1');
     await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByText('All typed presentations rendered.')).toBeVisible();
-    // Result cards stand on their own rows while the turn is closed; one-line calls fold.
+    // Result rows stand on their own while the turn is closed; ordinary calls fold.
     await expect(page.getByTestId('happy-harness-presentation-media')).toBeVisible();
     await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toBeVisible();
     await expect(page.getByTestId('happy-harness-presentation-exploration')).toHaveCount(0);
@@ -1607,7 +1607,7 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     for (const type of types) {
         await expect(page.getByTestId(`happy-harness-presentation-${type}`)).toBeVisible();
     }
-    await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('src/a.ts');
+    await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('a.ts');
     await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('+1');
     await expect(page.getByTestId('happy-harness-presentation-search')).toContainText('typebox value check');
     await expect(page.getByTestId('happy-harness-presentation-user_input')).toContainText('Steve');
@@ -1619,7 +1619,6 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await page.getByTestId('happy-harness-media-play-audio').click();
     await expect(page.locator('audio')).toBeVisible();
     await expect(page.getByText(/cannot contain a nested/)).toHaveCount(0);
-    await expect(page.getByTestId('happy-harness-diff-file-0')).toContainText('src/a.ts');
     await expect(page.getByTestId('happy-harness-opaque-ui')).toContainText('Legacy ui block');
     await expect(page.getByTestId('happy-harness-opaque-action')).toBeVisible();
     await expect(page.getByTestId('happy-harness-opaque-quick_replies')).toBeVisible();

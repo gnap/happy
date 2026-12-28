@@ -31,7 +31,7 @@ function state(runs: AgentWireRun[]): AgentApiSessionState {
 }
 
 describe('Happy Harness transcript adapter', () => {
-    it('converts user/agent blocks, groups consecutive tools and closes settled runs', () => {
+    it('converts user/agent blocks, keeps the author row and closes settled runs', () => {
         const run: AgentWireRun = {
             id: 'turn:t1',
             status: 'completed',
@@ -68,8 +68,8 @@ describe('Happy Harness transcript adapter', () => {
         const rows = buildHappyHarnessRows(state([run]));
         expect(rows.map((row) => row.kind)).toEqual([
             'message',
+            'agent-turn',
             'message',
-            'trace-toggle',
             'message',
             'message',
             'turn-summary',
@@ -83,9 +83,13 @@ describe('Happy Harness transcript adapter', () => {
                 files: [{ name: 'image-1.png', mimeType: 'image/png', data: 'YWJj' }],
             });
         }
-        const trace = rows[2]!;
-        expect(trace).toMatchObject({ kind: 'trace-toggle', runId: 'turn:t1', hidden: true, toolCount: 2, totalTokens: 1420 });
-        const reasoning = rows[1]!;
+        const turn = rows[1]!;
+        expect(turn).toMatchObject({
+            kind: 'agent-turn',
+            runId: 'turn:t1',
+            traces: { hidden: true, toolCount: 2, totalTokens: 1420 },
+        });
+        const reasoning = rows[2]!;
         if (reasoning.kind === 'message') {
             expect(reasoning.message).toMatchObject({ kind: 'agent-text', isThinking: true, text: 'thinking' });
         }
@@ -118,7 +122,7 @@ describe('Happy Harness transcript adapter', () => {
             expect(shownSections[1].messages).toHaveLength(1);
             expect(shownSections[1].messages[0]!.tool).toMatchObject({ name: 'bash', state: 'running' });
         }
-        expect(shown.find((row) => row.kind === 'trace-toggle')).toMatchObject({ hidden: false });
+        expect(shown.find((row) => row.kind === 'agent-turn')).toMatchObject({ traces: { hidden: false } });
     });
 
     it('marks Agent API tools and carries their review and elevation', () => {
@@ -212,7 +216,7 @@ describe('Happy Harness transcript adapter', () => {
         expect(image?.kind).toBe('tool-call');
     });
 
-    it('folds intermediate assistant prose on iOS and keeps the final answer visible', () => {
+    it('keeps every assistant reply visible on iOS too, matching desktop', () => {
         const run: AgentWireRun = {
             id: 'turn:t1',
             status: 'completed',
@@ -232,12 +236,16 @@ describe('Happy Harness transcript adapter', () => {
             ],
         };
         const rows = buildHappyHarnessRows(state([run]), { isIOS: true });
-        expect(rows.map((row) => row.kind)).toEqual(['trace-toggle', 'message', 'turn-summary']);
+        expect(rows.map((row) => row.kind)).toEqual(['agent-turn', 'message', 'message', 'turn-summary']);
+        expect(rows.find((row) => row.kind === 'agent-turn')).toMatchObject({
+            traces: { hidden: true, toolCount: 1 },
+        });
         const textRows = rows.filter((row) => row.kind === 'message');
-        expect(textRows).toHaveLength(1);
-        if (textRows[0]!.kind === 'message') {
-            expect(textRows[0]!.message).toMatchObject({ kind: 'agent-text', text: 'finished' });
-        }
+        expect(textRows).toHaveLength(2);
+        expect(textRows.map((row) => row.kind === 'message' ? row.message : null)).toMatchObject([
+            { kind: 'agent-text', text: 'working on it' },
+            { kind: 'agent-text', text: 'finished' },
+        ]);
     });
 
     it('maps service failures, compaction and configuration into agent-event rows', () => {
@@ -294,7 +302,10 @@ describe('Happy Harness transcript adapter', () => {
             ],
         };
         const rows = buildHappyHarnessRows(state([failureRun, compactionRun]));
-        const failure = rows[0]!;
+        const failure = rows.find((row) =>
+            row.kind === 'message'
+            && row.message.kind === 'agent-event'
+            && row.message.event.type === 'message')!;
         expect(failure.kind).toBe('message');
         if (failure.kind === 'message') {
             expect(failure.message).toMatchObject({
@@ -399,10 +410,10 @@ describe('Happy Harness transcript adapter', () => {
         const fixture = state([run]);
         const ios = buildHappyHarnessRows(fixture, { isIOS: true });
         const iosCards = ios.filter((row) => row.kind === 'tool-section');
-        expect(iosCards).toHaveLength(1);
-        expect(iosCards[0]!.kind === 'tool-section' ? iosCards[0]!.messages.map((item) => item.tool.name) : []).toEqual(['present_files']);
+        expect(iosCards.map((row) => row.kind === 'tool-section' ? row.messages.map((item) => item.tool.name) : []))
+            .toEqual([['present_files'], ['show_page']]);
         expect(ios.some((row) => row.kind === 'tool-section' && row.messages.some((item) => item.tool.name === 'read_file' || item.tool.name === 'bash'))).toBe(false);
-        expect(ios.find((row) => row.kind === 'trace-toggle')).toMatchObject({ toolCount: 4, hidden: true });
+        expect(ios.find((row) => row.kind === 'agent-turn')).toMatchObject({ traces: { toolCount: 4, hidden: true } });
         expect(ios.some((row) => row.kind === 'message' && row.message.kind === 'agent-text' && row.message.text === 'Done.')).toBe(true);
 
         const desktop = buildHappyHarnessRows(fixture);
@@ -440,9 +451,9 @@ describe('Happy Harness transcript adapter', () => {
         const sections = closed.filter((row) => row.kind === 'tool-section');
         expect(sections).toHaveLength(1);
         expect(sections[0]!.kind === 'tool-section' ? sections[0]!.messages.map((item) => item.tool.name) : []).toEqual(['bash']);
-        expect(closed.map((row) => row.kind)).toEqual(['trace-toggle', 'tool-section', 'turn-summary']);
-        const trace = closed.find((row) => row.kind === 'trace-toggle');
-        expect(trace).toMatchObject({ hidden: true, toolCount: 2 });
+        expect(closed.map((row) => row.kind)).toEqual(['agent-turn', 'tool-section', 'turn-summary']);
+        const trace = closed.find((row) => row.kind === 'agent-turn');
+        expect(trace).toMatchObject({ traces: { hidden: true, toolCount: 2 } });
 
         const opened = buildHappyHarnessRows(state([run]), { shownRunIds: new Set(['turn:tool-only']) });
         expect(opened.filter((row) => row.kind === 'tool-section').map((row) =>
@@ -481,7 +492,7 @@ describe('Happy Harness transcript adapter', () => {
         const sections = rows.filter((row) => row.kind === 'tool-section');
         expect(sections.map((row) => row.kind === 'tool-section' ? row.messages.map((item) => item.tool.name) : []))
             .toEqual([['request_user_input'], ['create_agent']]);
-        expect(rows.find((row) => row.kind === 'trace-toggle')).toMatchObject({ toolCount: 4, hidden: true });
+        expect(rows.find((row) => row.kind === 'agent-turn')).toMatchObject({ traces: { toolCount: 4, hidden: true } });
     });
 
     it('reports the latest live run and skips standalone summaries', () => {
@@ -537,7 +548,7 @@ describe('Happy Harness transcript adapter', () => {
             runId: null,
         })];
         const rows = buildHappyHarnessRows(fixture);
-        expect(rows.find((row) => row.kind === 'trace-toggle')).toMatchObject({ totalTokens: 950 });
+        expect(rows.find((row) => row.kind === 'agent-turn')).toMatchObject({ traces: { totalTokens: 950 } });
         const pendingRow = rows.find((row) => row.runId === 'pending');
         expect(pendingRow?.kind).toBe('message');
         if (pendingRow?.kind === 'message' && pendingRow.message.kind === 'user-text') {

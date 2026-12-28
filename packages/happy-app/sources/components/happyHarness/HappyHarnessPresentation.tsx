@@ -915,56 +915,56 @@ export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPres
         words.added !== undefined ? `+${formatToolWordCount(words.added)}` : '',
         words.deleted !== undefined ? `−${formatToolWordCount(words.deleted)}` : '',
     ].filter((part) => part.length > 0).join(' · ');
+    const ink = failed ? theme.colors.textDestructive : theme.colors.textSecondary;
     return (
         <View
             testID={`happy-harness-presentation-${asString(presentation.type) ?? 'unknown'}`}
-            style={[
-                styles.card,
-                { borderColor: failed ? theme.colors.textDestructive : theme.colors.divider, backgroundColor: theme.colors.surfaceHigh },
-            ]}
+            style={styles.inline}
         >
             <Pressable
                 onPress={props.onPress}
                 accessibilityRole="button"
                 accessibilityLabel={accessibilityLabel || undefined}
                 accessibilityState={{ busy: running }}
-                style={({ pressed }) => [styles.header, { opacity: pressed ? 0.75 : 1 }]}
+                style={({ pressed }) => [styles.inlineHeader, pressed && { opacity: 0.6 }]}
             >
-                <View style={[styles.iconCircle, { backgroundColor: theme.colors.surface }]}>
-                    <HappyHarnessToolGlyph glyph={words.glyph} size={16} color={accent} />
+                <View style={styles.inlineGlyph}>
+                    <HappyHarnessToolGlyph glyph={words.glyph} size={14} color={accent} />
                 </View>
-                <View style={styles.headerText}>
-                    {title ? <Text style={[styles.title, { color: failed ? theme.colors.textDestructive : theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text> : null}
-                    {(subject.length > 0 || words.added !== undefined || words.deleted !== undefined) ? (
-                        <View style={styles.subjectRow}>
-                            {subject.length > 0 ? (
-                                <Text style={[styles.subject, words.mono && styles.subjectMono, { color: failed ? theme.colors.textDestructive : theme.colors.text }]} numberOfLines={2}>
-                                    {subject}
-                                </Text>
-                            ) : null}
-                            <PresentationStats
-                                added={words.added}
-                                deleted={words.deleted}
-                                muted={failed}
-                            />
-                        </View>
-                    ) : null}
-                    {genUiPreview.length > 0 ? (
-                        <Text style={[styles.genUiPreview, { color: theme.colors.textSecondary }]} numberOfLines={2}>
-                            {genUiPreview}
+                <View style={styles.inlineLine}>
+                    {title ? <Text style={[styles.inlineVerb, { color: ink }]} numberOfLines={1}>{title}</Text> : null}
+                    {subject.length > 0 ? (
+                        <Text
+                            style={[styles.inlineSubject, words.mono && styles.inlineSubjectMono, { color: ink }]}
+                            numberOfLines={1}
+                        >
+                            {subject}
                         </Text>
                     ) : null}
+                    <PresentationStats
+                        added={words.added}
+                        deleted={words.deleted}
+                        muted={failed}
+                    />
                 </View>
                 {running ? (
                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                 ) : failed ? (
                     <Ionicons name="alert-circle-outline" size={16} color={theme.colors.textDestructive} />
-                ) : (
-                    <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
-                )}
+                ) : null}
             </Pressable>
-            {presentation.type !== 'gen_ui' && (
-                <DetailBody presentation={presentation} expanded={false} sessionId={props.sessionId} subagentId={props.subagentId} />
+            {presentation.type === 'gen_ui' ? (
+                genUiPreview.length > 0 ? (
+                    <View style={styles.inlineBody}>
+                        <Text style={[styles.genUiPreview, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+                            {genUiPreview}
+                        </Text>
+                    </View>
+                ) : null
+            ) : (
+                <View style={styles.inlineBody}>
+                    <DetailBody presentation={presentation} expanded={false} sessionId={props.sessionId} subagentId={props.subagentId} />
+                </View>
             )}
         </View>
     );
@@ -1049,6 +1049,54 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: StyleSheet.hairlineWidth,
         borderRadius: 12,
         gap: 8,
+    },
+    inline: {
+        marginVertical: 2,
+        borderRadius: 4,
+    },
+    inlineHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        minHeight: 28,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 4,
+    },
+    inlineGlyph: {
+        width: 20,
+        height: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 10,
+    },
+    inlineLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        flex: 1,
+        minWidth: 0,
+    },
+    inlineVerb: {
+        flexShrink: 0,
+        fontSize: 15,
+        lineHeight: 20,
+        ...Typography.ui('medium'),
+    },
+    inlineSubject: {
+        flexShrink: 1,
+        fontSize: 15,
+        lineHeight: 20,
+        ...Typography.ui('regular'),
+    },
+    inlineSubjectMono: {
+        fontSize: 14,
+        ...Typography.mono('regular'),
+    },
+    inlineBody: {
+        paddingLeft: 38,
+        paddingRight: 8,
+        paddingBottom: 4,
+        gap: 6,
     },
     header: {
         flexDirection: 'row',

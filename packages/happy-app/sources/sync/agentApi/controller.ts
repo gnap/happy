@@ -2,9 +2,13 @@ import type { AgentWireDraft, AgentWireDraftValue, AgentWireMessage } from '@slo
 import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody } from './client';
 import { AgentApiSessionStore, type AgentApiAvailability, type AgentApiSessionState } from './store';
 import { AgentApiEventStream, type AgentApiEventStreamOptions, type AgentApiStreamState } from './stream';
+import { clearAgentApiCachedState, loadAgentApiCachedState, saveAgentApiCachedState } from './cache';
 
 export type AgentApiSessionTarget = {
+    /** The App's row key; keeps store/subscription identity stable across daemon id aliases. */
     sessionId: string;
+    /** The daemon-resolvable agent identity used for `/v0/agents/:id`; defaults to sessionId. */
+    agentId?: string;
     /** Optional child agent id; routes use the parent session id with `?subagent=` reads. */
     subagentId?: string;
     baseUrl: string;
@@ -62,6 +66,7 @@ export class AgentApiSessionController {
         this.client = new HappyAgentApiClient(clientOptionsFor(target));
         this.store = new AgentApiSessionStore({
             sessionId: target.sessionId,
+            agentId: target.agentId ?? target.sessionId,
             client: this.client,
             ...(options.now ? { now: options.now } : {}),
             ...(options.initialState ? { initialState: options.initialState } : {}),
@@ -103,7 +108,7 @@ export class AgentApiSessionController {
         const create = this.options.createStream ?? ((options) => new AgentApiEventStream(options));
         const stream = create({
             baseUrl: this.target.baseUrl,
-            agentId: this.target.sessionId,
+            agentId: this.target.agentId ?? this.target.sessionId,
             machineKey: this.target.machineKey,
             fetchImpl: this.target.fetchImpl,
             getToken: this.target.getToken,
@@ -189,7 +194,10 @@ export class AgentApiSessionController {
  * new one starts so two transports never feed one session.
  */
 export type AgentApiTarget = {
+    /** The App's own row key. */
     sessionId: string;
+    /** The daemon-resolvable agent identity; defaults to sessionId when omitted. */
+    agentId?: string;
     machineId: string;
     route: string;
     baseUrl: string;
@@ -211,7 +219,8 @@ export type AgentApiSessionsDeps = {
 };
 
 function targetKey(target: AgentApiTarget): string {
-    return `${target.sessionId}\u0000${target.machineId}\u0000${target.route}\u0000${target.baseUrl}`;
+    const agentId = target.agentId ?? target.sessionId;
+    return `${target.sessionId}\u0000${agentId}\u0000${target.machineId}\u0000${target.route}\u0000${target.baseUrl}`;
 }
 
 const DEFAULT_COOLDOWN_MS = 60_000;
@@ -231,6 +240,7 @@ export class AgentApiSessions {
      * briefly falling back to the legacy renderer (which shows a different history).
      */
     private retainedStates = new Map<string, { key: string; state: AgentApiSessionState }>();
+    private readonly persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly listeners = new Set<() => void>();
     private version = 0;
 
@@ -258,6 +268,8 @@ export class AgentApiSessions {
     private rememberState(sessionId: string, key: string, controller: AgentApiSessionController): void {
         const state = this.readControllerState(controller);
         if (!state) return;
+        this.clearPersistTimer(sessionId);
+        saveAgentApiCachedState(sessionId, state);
         this.retainedStates.delete(sessionId);
         this.retainedStates.set(sessionId, { key, state });
         while (this.retainedStates.size > 24) {
@@ -265,6 +277,28 @@ export class AgentApiSessions {
             if (oldest.done) break;
             this.retainedStates.delete(oldest.value);
         }
+    }
+
+    private clearPersistTimer(sessionId: string): void {
+        const timer = this.persistTimers.get(sessionId);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            this.persistTimers.delete(sessionId);
+        }
+    }
+
+    /** Write the current snapshot at most once per quiet interval while the stream updates it. */
+    private schedulePersist(sessionId: string, controller: AgentApiSessionController): void {
+        if (this.persistTimers.has(sessionId)) return;
+        const timer = setTimeout(() => {
+            this.persistTimers.delete(sessionId);
+            const active = this.active.get(sessionId);
+            if (active?.controller !== controller) return;
+            const state = this.readControllerState(controller);
+            if (state) saveAgentApiCachedState(sessionId, state);
+        }, 600);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        this.persistTimers.set(sessionId, timer);
     }
 
     private removeActive(sessionId: string, controller: AgentApiSessionController): boolean {
@@ -281,11 +315,11 @@ export class AgentApiSessions {
         for (const [sessionId, current] of [...this.active]) {
             const next = desired.get(sessionId);
             if (!next || targetKey(next) !== current.key) {
-                if (!next) {
-                    this.rememberState(sessionId, current.key, current.controller);
-                } else {
-                    this.retainedStates.delete(sessionId);
-                }
+                // Keep the last snapshot in memory and on disk even when only the route changed
+                // (LAN ↔ relay): it is the same conversation and the new controller replaces it
+                // once the fresh snapshot lands. Dropping it made session switches start blank
+                // whenever the selected address moved.
+                this.rememberState(sessionId, current.key, current.controller);
                 current.controller.stop();
                 current.unsubscribeStore();
                 this.active.delete(sessionId);
@@ -295,10 +329,6 @@ export class AgentApiSessions {
         }
         for (const target of targets) {
             const key = targetKey(target);
-            const retained = this.retainedStates.get(target.sessionId);
-            if (retained && retained.key !== key) {
-                this.retainedStates.delete(target.sessionId);
-            }
             const blocked = this.blocked.get(target.sessionId);
             if (blocked) {
                 if (blocked.key === key && blocked.until > Date.now()) continue;
@@ -318,10 +348,17 @@ export class AgentApiSessions {
                 controller.stop();
                 this.notify();
             };
-            const cached = this.retainedStates.get(target.sessionId);
-            const initialState = cached && cached.key === key
-                && cached.state.availability === 'available'
+            let cached = this.retainedStates.get(target.sessionId);
+            if (!cached) {
+                const persisted = loadAgentApiCachedState(target.sessionId);
+                if (persisted) {
+                    cached = { key, state: persisted };
+                    this.retainedStates.set(target.sessionId, cached);
+                }
+            }
+            const initialState = cached
                 && cached.state.bootstrap !== null
+                && (cached.state.availability === 'available' || cached.state.availability === 'unavailable')
                 ? cached.state
                 : undefined;
             const controllerOptions: AgentApiSessionControllerOptions = {
@@ -333,6 +370,7 @@ export class AgentApiSessions {
             };
             const targetInput: AgentApiSessionTarget = {
                 sessionId: target.sessionId,
+                agentId: target.agentId ?? target.sessionId,
                 baseUrl: target.baseUrl,
                 machineKey: target.machineKey,
                 fetchImpl: this.deps.fetchImpl,
@@ -346,6 +384,7 @@ export class AgentApiSessions {
             const startedController = controller;
             const unsubscribeStore = startedController.store.subscribe(() => {
                 if (this.active.get(target.sessionId)?.controller === startedController) {
+                    this.schedulePersist(target.sessionId, startedController);
                     this.notify();
                 }
             });
@@ -383,7 +422,14 @@ export class AgentApiSessions {
             const state = this.readControllerState(active.controller);
             if (state) return state;
         }
-        return this.retainedStates.get(sessionId)?.state;
+        const retained = this.retainedStates.get(sessionId);
+        if (retained) return retained.state;
+        // A cold start has no in-memory snapshot yet. Read the synchronous disk copy once and keep
+        // it as the retained state so repeated snapshots return the same object.
+        const persisted = loadAgentApiCachedState(sessionId);
+        if (!persisted) return undefined;
+        this.retainedStates.set(sessionId, { key: 'disk', state: persisted });
+        return persisted;
     }
 
     activeSessionIds(): string[] {
@@ -416,6 +462,7 @@ export class AgentApiSessions {
     }
 
     forget(sessionId: string): void {
+        this.clearPersistTimer(sessionId);
         const current = this.active.get(sessionId);
         if (current) {
             current.unsubscribeStore();
@@ -424,11 +471,14 @@ export class AgentApiSessions {
             this.notify();
         }
         this.retainedStates.delete(sessionId);
+        clearAgentApiCachedState(sessionId);
         this.clearBlocked(sessionId);
     }
 
     closeAll(reason: string): void {
         const hadActive = this.active.size > 0;
+        for (const timer of this.persistTimers.values()) clearTimeout(timer);
+        this.persistTimers.clear();
         for (const entry of this.active.values()) {
             entry.unsubscribeStore();
             entry.controller.stop();
