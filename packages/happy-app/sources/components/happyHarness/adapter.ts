@@ -205,8 +205,10 @@ function userMessageLeaves(message: AgentWireMessage): Message[] {
     const extraFiles: ToolCallMessage[] = [];
     let text = '';
     let imageIndex = 0;
-    for (let index = 0; index < message.content.length; index += 1) {
-        const block = message.content[index]!;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (let index = 0; index < content.length; index += 1) {
+        const block = content[index];
+        if (!block || typeof block !== 'object') continue;
         if (block.type === 'text') {
             text = text.length > 0 ? `${text}\n${block.text}` : block.text;
             continue;
@@ -259,8 +261,10 @@ function userMessageLeaves(message: AgentWireMessage): Message[] {
 function agentMessageLeaves(message: AgentWireMessage): Message[] {
     const leaves: Message[] = [];
     let textIndex = 0;
-    for (let index = 0; index < message.content.length; index += 1) {
-        const block = message.content[index]!;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (let index = 0; index < content.length; index += 1) {
+        const block = content[index];
+        if (!block || typeof block !== 'object') continue;
         if (block.type === 'text' || block.type === 'reasoning') {
             textIndex += 1;
             leaves.push({
@@ -413,8 +417,10 @@ function agentMessageLeaves(message: AgentWireMessage): Message[] {
 
 function serviceMessageLeaves(message: AgentWireMessage): Message[] {
     const leaves: Message[] = [];
-    for (let index = 0; index < message.content.length; index += 1) {
-        const block = message.content[index]!;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (let index = 0; index < content.length; index += 1) {
+        const block = content[index];
+        if (!block || typeof block !== 'object') continue;
         if (block.type === 'compaction') {
             leaves.push(eventMessage(message, {
                 type: 'compaction',
@@ -491,7 +497,9 @@ function copyTextForRun(run: AgentWireRun): string | undefined {
     let text: string | undefined;
     for (const message of run.messages ?? []) {
         if (message.role !== 'agent') continue;
-        for (const block of message.content) {
+        const content = Array.isArray(message.content) ? message.content : [];
+        for (const block of content) {
+            if (!block || typeof block !== 'object') continue;
             if (block.type === 'text' && block.text.trim().length > 0) {
                 text = block.text.trim();
             }

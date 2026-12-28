@@ -24,6 +24,7 @@ import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensureDataKeyCliHome } from './dev-loop-data-key.mjs';
 
 // The same secretbox the legacy account encryption uses; the dev-loop account is a legacy one.
 const nacl = createRequire(import.meta.url)('tweetnacl');
@@ -35,6 +36,8 @@ const loopDir = path.join(repoRoot, '.dev-loop');
 const logsDir = path.join(loopDir, 'logs');
 const serverDataDir = path.join(loopDir, 'server');
 const accountFile = path.join(loopDir, 'account.json');
+/** Isolated CLI home with dataKey credentials derived from the dev-loop account seed. */
+const dataKeyCliHome = path.join(loopDir, 'cli-data');
 const masterSecretFile = path.join(loopDir, 'master-secret');
 const serverPidFile = path.join(loopDir, 'server.pid');
 const webPidFile = path.join(loopDir, 'web.pid');
@@ -1206,6 +1209,8 @@ async function main() {
     const secret = await masterSecret();
     const server = await ensureServer(secret);
     const account = await ensureAccount();
+    ensureDataKeyCliHome({ accountFile, cliHome: dataKeyCliHome });
+    log(`prepared isolated dataKey CLI home at ${dataKeyCliHome}`);
     await seedDevSession(account);
     await seedSubagentSession(account);
     await seedArchivedSession(account);
@@ -1232,6 +1237,7 @@ async function main() {
         log(`server kept running at ${serverUrl}`);
         log('stop it with: kill -- -$(cat .dev-loop/server.pid)');
         log(`account: ${accountFile}`);
+        log(`data-key CLI home: ${dataKeyCliHome}`);
         return;
     }
 

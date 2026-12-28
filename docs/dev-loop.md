@@ -242,7 +242,17 @@ and Chinese), so a fresh simulator no longer needs a human click.
 ## Dev daemon + a real session
 
 The account/server/web/iOS lanes above only prove the shell. To exercise the session page — including
-the activity rail and the iOS swipe-over drawer — pair a CLI to the same isolated account:
+the activity rail and the iOS swipe-over drawer — pair a CLI to the same isolated account.
+
+`scripts/dev-loop.mjs` now derives a **dataKey** CLI credential for the isolated account and writes it
+to `.dev-loop/cli-data/access.key` (the account seed in `.dev-loop/account.json` stays the same for the
+web App). Use `HAPPY_DEV_LOOP_CLI_HOME=$PWD/.dev-loop/cli-data` with the isolated daemon; this enables
+`HAPPY_LAN_ENABLED=1` and the LAN Agent API (a legacy CLI credential cannot authenticate LAN reads).
+`scripts/happy-agent-e2e.mjs` defaults to this home and also accepts
+`HAPPY_DEV_LOOP_CLI_BUNDLE` / `HAPPY_DEV_LOOP_HAPPY_AGENT_SPEC` / `OPENAI_COMPATIBLE_*` for the
+real-session lanes (for example `e2e/dev-loop/happy-agent-slash.test.ts`).
+
+The manual pairing flow remains available for other harnesses:
 
 1. Build the CLI from this worktree (the local HTTP auth poll fix is in `packages/happy-cli/src/ui/auth.ts`):
 

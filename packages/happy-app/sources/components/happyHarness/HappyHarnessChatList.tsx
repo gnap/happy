@@ -98,8 +98,9 @@ export const HappyHarnessChatList = React.memo((props: {
     const runningTools = React.useMemo(() => {
         const tools: Array<{ name: string; state: string }> = [];
         for (const message of liveRun?.messages ?? []) {
-            for (const block of message.content) {
-                if (block.type === 'tool_call' && block.status === 'running') {
+            const content = Array.isArray(message.content) ? message.content : [];
+            for (const block of content) {
+                if (block && block.type === 'tool_call' && block.status === 'running') {
                     tools.push({ name: block.name, state: 'running' });
                 }
             }
@@ -111,9 +112,10 @@ export const HappyHarnessChatList = React.memo((props: {
         const messages = liveRun?.messages ?? [];
         for (let index = messages.length - 1; index >= 0; index -= 1) {
             const content = messages[index]!.content;
+            if (!Array.isArray(content)) continue;
             for (let blockIndex = content.length - 1; blockIndex >= 0; blockIndex -= 1) {
-                const block = content[blockIndex]!;
-                if (block.type === 'text' || block.type === 'reasoning') {
+                const block = content[blockIndex];
+                if (block && (block.type === 'text' || block.type === 'reasoning')) {
                     return block.type === 'text' && block.text.trim().length > 0;
                 }
             }
