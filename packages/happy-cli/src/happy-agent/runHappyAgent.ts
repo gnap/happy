@@ -52,6 +52,7 @@ import { initializeSandbox } from '@/sandbox/manager';
 import { logger } from '@/ui/logger';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import { applyProfileEnvToProcess, initialProfileIdFromEnv, isolatedProfileEnv } from '@/utils/profileEnv';
+import { applyChildNetworkProxyPolicy } from '@/utils/networkProxy';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 
 import {
@@ -1186,7 +1187,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             prompt: Type.String({ description: 'The task for the sub-agent.' }),
             description: Type.Optional(Type.String({ description: 'Short label shown in the sub-agent list.' })),
             harness: Type.Optional(Type.String({ description: 'Harness id; defaults to happy.' })),
-            model: Type.Optional(Type.String({ description: 'Model id for the chosen harness; defaults to that harness default.' })),
+            model: Type.Optional(Type.String({ description: 'Model id for the chosen harness; defaults to that harness default. Use a harness model id (for example claude-code/opus); unknown ids are rejected.' })),
             effort: Type.Optional(Type.String({ description: 'Reasoning effort for the sub-agent.' })),
             profile: Type.Optional(Type.String({ description: 'Optional account profile id from the daemon vault; overrides this session\'s provider for the sub-agent.' })),
             background: Type.Optional(Type.Boolean({ description: 'Start the sub-agent in the background and return immediately; use agent_status to collect its result later.' })),
@@ -1212,8 +1213,21 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (!resolved) {
                     throw new Error(`Profile "${requestedProfileId}" is not available from the daemon vault.`);
                 }
-                profileEnv = isolatedProfileEnv(process.env, resolved.environmentVariables);
+                const profileVariables: Record<string, string> = { ...resolved.environmentVariables };
+                if (resolved.proxyRoute && !Object.prototype.hasOwnProperty.call(profileVariables, 'HAPPY_PROXY_ROUTE')) {
+                    profileVariables.HAPPY_PROXY_ROUTE = resolved.proxyRoute;
+                }
                 profileHash = createHash('sha256').update(requestedProfileId).digest('hex').slice(0, 12);
+                const childProxy = applyChildNetworkProxyPolicy(
+                    isolatedProfileEnv(process.env, profileVariables),
+                    profileVariables,
+                    {
+                        label: `${sessionTag}-profile-${profileHash}`,
+                        ...(resolved.proxyViaRelay !== undefined ? { viaRelay: resolved.proxyViaRelay } : {}),
+                    },
+                );
+                await childProxy.settled;
+                profileEnv = childProxy.env;
                 profileRuntime = await resolveHappyHarnessRuntime(profileEnv, {
                     happyHomeDir: configuration.happyHomeDir,
                     sessionKey: `${sessionTag}-profile-${profileHash}`,
@@ -1286,6 +1300,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     const match = foreign.models.find(
                         (candidate) => candidate.id === requestedModel || candidate.id.endsWith(`/${requestedModel}`),
                     );
+                    if (!match && foreign.models.length > 0) {
+                        // Harnesses with a known catalog (Claude Code, Codex CLI, Antigravity) pass an
+                        // unknown alias straight to their loop, which may silently fall back to another
+                        // model. Reject it here instead so the caller can pick a real model.
+                        const available = foreign.models.map((candidate) => candidate.id).join(', ');
+                        throw new Error(
+                            `Unknown model "${requestedModel}" for harness "${foreign.id}". Available models: ${available}.`,
+                        );
+                    }
                     model = match?.id ?? requestedModel;
                 } else {
                     model = foreign.defaultModel;

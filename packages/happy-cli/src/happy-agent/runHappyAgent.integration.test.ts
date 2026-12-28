@@ -384,6 +384,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Profile Claude Child',
         });
     }
+    if (text.includes('spawn invalid claude child')) {
+        return toolCallEvents('call-invalid-claude-child-1', 'create_agent', {
+            prompt: 'invalid child thing',
+            harness: 'claude-code',
+            model: 'opus-5.6',
+            description: 'Invalid Model Child',
+        });
+    }
     if (text.includes('spawn profile child')) {
         return toolCallEvents('call-profile-child-1', 'create_agent', {
             prompt: 'profile child thing',
@@ -845,6 +853,11 @@ describe('runHappyAgent integration', () => {
         process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'glm-5.3-mb[1m]';
         process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'glm-5.3-mb[1m]';
         process.env.HAPPY_PROXY_ROUTE = 'Llm Center';
+        process.env.HTTPS_PROXY = 'http://main-proxy.example:8080';
+        delete process.env.HAPPY_HOME_DIR;
+        writeFileSync(join(tempDir, 'proxy-routes.json'), JSON.stringify({
+            'Luo Yang Anthropic': { port: 57316, only: ['api.anthropic.com', 'api.deepseek.com'] },
+        }));
         vi.mocked(resolveDaemonProfile).mockResolvedValue({
             id: 'claude-profile',
             name: 'Claude',
@@ -860,7 +873,13 @@ describe('runHappyAgent integration', () => {
 
         const childEnv = state.foreignEnvCalls.at(-1)!;
         expect(childEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe('profile-oauth');
-        expect(childEnv.HAPPY_PROXY_ROUTE).toBe('Luo Yang Anthropic');
+        expect(childEnv.HTTP_PROXY).toBe('http://127.0.0.1:57316');
+        expect(childEnv.HTTPS_PROXY).toBe('http://127.0.0.1:57316');
+        expect(childEnv.ALL_PROXY).toBe('http://127.0.0.1:57316');
+        expect(childEnv.https_proxy).toBe('http://127.0.0.1:57316');
+        expect(childEnv.NO_PROXY).toContain('127.0.0.1');
+        expect(Object.prototype.hasOwnProperty.call(childEnv, 'HAPPY_PROXY_ROUTE')).toBe(true);
+        expect(childEnv.HAPPY_PROXY_ROUTE).toBeUndefined();
         for (const key of [
             'ANTHROPIC_BASE_URL',
             'ANTHROPIC_AUTH_TOKEN',
@@ -873,6 +892,18 @@ describe('runHappyAgent integration', () => {
         }
         expect(process.env.ANTHROPIC_BASE_URL).toBe('https://example.test');
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        expect(process.env.HTTPS_PROXY).toBe('http://main-proxy.example:8080');
+    });
+
+    it('rejects an unknown foreign-harness model alias instead of letting it silently fall back', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn invalid claude child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'Unknown model');
+        expect(state.childRequests).toHaveLength(0);
+        const toolMessage = state.mainRequests.at(-1)?.context.messages.find((message: any) => message.role === 'tool') as any;
+        expect(messageText(toolMessage)).toContain('Unknown model "opus-5.6"');
+        expect(messageText(toolMessage)).toContain('claude-code/sonnet');
     });
 
     it('runs an external-harness child through create_agent and emits its subagent stream and metadata', async () => {
