@@ -152,14 +152,23 @@ describe('subagent model identity', () => {
 
     it('treats aliases, provider prefixes, dates and [1m] as the same model', () => {
         expect(sameSubagentModel('sonnet', 'claude-sonnet-4-5')).toBe(true);
+        expect(sameSubagentModel('opus', 'claude-opus-4-8')).toBe(true);
         expect(sameSubagentModel('anthropic/claude-sonnet-4-5', 'claude-sonnet-4-5-20250929')).toBe(true);
         expect(sameSubagentModel('claude-opus-5-5', 'claude-opus-5-5[1m]')).toBe(true);
+        expect(sameSubagentModel('claude-opus-5-5', 'claude-opus-4-8')).toBe(false);
         expect(sameSubagentModel('claude-opus-5-5', 'claude-sonnet-4-5')).toBe(false);
     });
 
     it('prefers the actual model and reports a fallback only on a real mismatch', () => {
         expect(resolveSubagentModel({ startModel: 'sonnet', model: 'claude-sonnet-4-5' })).toEqual({
             label: 'claude-sonnet-4-5',
+        });
+        expect(resolveSubagentModel({ startModel: 'opus', model: 'claude-opus-4-8' })).toEqual({
+            label: 'claude-opus-4-8',
+        });
+        expect(resolveSubagentModel({ startModel: 'claude-opus-5-5', model: 'claude-opus-4-8' })).toEqual({
+            label: 'claude-opus-4-8',
+            fallback: { from: 'claude-opus-5-5', to: 'claude-opus-4-8' },
         });
         expect(resolveSubagentModel({ startModel: 'claude-opus-5-5', model: 'claude-sonnet-4-5' })).toEqual({
             label: 'claude-sonnet-4-5',

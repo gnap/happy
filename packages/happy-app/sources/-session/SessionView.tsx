@@ -593,6 +593,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             width={fillHeight ? layout.activityRailWidth : railWidth}
             fillHeight={fillHeight}
             topInset={isMacShell ? 0 : safeArea.top}
+            bottomInset={isMacShell ? 0 : safeArea.bottom}
             tasks={session.agentState?.backgroundTasks ?? null}
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}

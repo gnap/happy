@@ -398,7 +398,9 @@ function SubagentMetaBand({ info, prompt }: { info: SubagentInfo | undefined; pr
         : subagentElapsedMs(info, Date.now());
     const statusKey = subagentStatusKey(info.status);
     const model = resolveSubagentModel(info);
-    const identity = [info.agentType, model.label].filter(Boolean).join(' · ');
+    const identityPrefix = info.agentType ? (model.label ? `${info.agentType} · ` : info.agentType) : '';
+    const hasIdentity = Boolean(info.agentType || model.label);
+    const fallbackColor = model.fallback ? theme.colors.box.warning.text : undefined;
     const meta = [
         statusKey ? t(statusKey) : info.status,
         elapsedMs !== undefined ? formatSubagentDuration(elapsedMs) : undefined,
@@ -406,7 +408,7 @@ function SubagentMetaBand({ info, prompt }: { info: SubagentInfo | undefined; pr
             ? t('session.subagentEntryCount', { count: info.entries })
             : undefined,
     ].filter(Boolean).join(' · ');
-    if (!identity && !meta && !prompt) {
+    if (!hasIdentity && !meta && !prompt) {
         return null;
     }
     return (
@@ -419,9 +421,17 @@ function SubagentMetaBand({ info, prompt }: { info: SubagentInfo | undefined; pr
                     style={stylesheet.metaGlyph}
                 />
                 <View style={stylesheet.metaBody}>
-                    {identity ? (
+                    {hasIdentity ? (
                         <Text testID="subagent-meta-identity" style={stylesheet.metaPrimary} numberOfLines={1}>
-                            {identity}
+                            {identityPrefix}
+                            {model.label ? (
+                                <Text
+                                    testID="subagent-meta-model"
+                                    style={fallbackColor ? { color: fallbackColor } : undefined}
+                                >
+                                    {model.label}
+                                </Text>
+                            ) : null}
                         </Text>
                     ) : null}
                     {model.fallback ? (

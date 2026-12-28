@@ -1,5 +1,6 @@
 import type { AgentState } from '@/sync/storageTypes';
 import type { LanSubagentSummary } from '@/sync/lan/types';
+import { sameModelName } from './modelIdentity';
 
 export type SubagentRecord = NonNullable<AgentState['subagents']>[number];
 
@@ -188,29 +189,7 @@ export function findSubagentPrompt(
  * real change — the model that answered is not the one the child started on.
  */
 export function sameSubagentModel(a: string, b: string): boolean {
-    const left = modelBaseName(a);
-    const right = modelBaseName(b);
-    if (left.length === 0 || right.length === 0) {
-        return true;
-    }
-    if (left === right) {
-        return true;
-    }
-    for (const family of ['sonnet', 'opus', 'haiku', 'fable']) {
-        if ((left === family && right.includes(family)) || (right === family && left.includes(family))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-function modelBaseName(name: string): string {
-    let normalized = name.trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
-    const slash = normalized.lastIndexOf('/');
-    if (slash >= 0) {
-        normalized = normalized.slice(slash + 1);
-    }
-    return normalized.replace(/-\d{8}$/, '');
+    return sameModelName(a, b);
 }
 
 /**

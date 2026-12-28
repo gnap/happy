@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { t } from '@/text';
-import { formatSubagentDuration, subagentStatusKey } from '@/utils/subagents';
+import { formatSubagentDuration, resolveSubagentModel, subagentStatusKey } from '@/utils/subagents';
 import type { AgentState } from '@/sync/storageTypes';
 import type { HappyHarnessToolCallMessage } from './adapter';
 import { HappyHarnessToolGlyph } from './HappyHarnessToolGlyph';
@@ -49,11 +49,16 @@ export const HappyHarnessDelegatedRow = React.memo(function HappyHarnessDelegate
     const presentation = asRecord(message.presentation);
     const input = asRecord(message.tool.input);
     const model = asRecord(presentation?.model);
-    const modelName = stringValue(model?.name)
+    const launchModel = stringValue(info?.startModel)
+        ?? stringValue(model?.name)
         ?? stringValue(model?.modelId)
-        ?? stringValue(info?.model)
-        ?? stringValue(info?.startModel)
         ?? stringValue(input?.model);
+    const resolvedModel = resolveSubagentModel({
+        model: stringValue(info?.model),
+        startModel: launchModel,
+    });
+    const modelName = resolvedModel.label;
+    const modelFallback = resolvedModel.fallback;
     const description = stringValue(input?.description)
         ?? stringValue(input?.title)
         ?? stringValue(input?.name)
@@ -107,7 +112,25 @@ export const HappyHarnessDelegatedRow = React.memo(function HappyHarnessDelegate
                         {modelName && modelName !== description ? (
                             <>
                                 <Text style={styles.dot} numberOfLines={1}>·</Text>
-                                <Text style={styles.model} numberOfLines={1}>{modelName}</Text>
+                                <Text
+                                    testID="happy-harness-delegated-model"
+                                    style={[
+                                        styles.model,
+                                        modelFallback ? { color: theme.colors.box.warning.text } : null,
+                                    ]}
+                                    numberOfLines={1}
+                                >
+                                    {modelName}
+                                </Text>
+                                {modelFallback ? (
+                                    <Text
+                                        testID="happy-harness-delegated-model-fallback"
+                                        style={[styles.model, { color: theme.colors.box.warning.text }]}
+                                        numberOfLines={1}
+                                    >
+                                        · {t('session.subagentModelFallbackShort')}
+                                    </Text>
+                                ) : null}
                             </>
                         ) : null}
                     </View>

@@ -485,6 +485,19 @@ const permissionState: AgentApiSessionState = {
     },
 };
 
+const presentationSubagents = [{
+    id: 'agentchild0000000000000001',
+    taskCall: 'call-spawn',
+    agentType: 'Claude Code',
+    description: 'Review the diff',
+    status: 'completed' as const,
+    startedAt: now - 11_000,
+    updatedAt: now - 7_000,
+    prompt: 'Review the diff',
+    startModel: 'claude-opus-5-5',
+    model: 'claude-opus-4-8',
+}];
+
 const session: Session = {
     id: 'happy-harness-fixture',
     seq: 5,
@@ -530,6 +543,7 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
             seq: 2,
             thinking: false,
             thinkingAt: 0,
+            agentState: { subagents: presentationSubagents },
             metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
         }
         : failure === '1'

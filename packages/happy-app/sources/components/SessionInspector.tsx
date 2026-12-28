@@ -37,6 +37,8 @@ export interface SessionInspectorProps {
     /** Fill the drawer's height rather than the wide-layout row. */
     fillHeight?: boolean;
     topInset?: number;
+    /** The window's bottom safe area; keeps the last activity rows above the home indicator. */
+    bottomInset?: number;
     /** Which pane the inspector opens on. Production callers leave the default. */
     initialTab?: SessionInspectorTab;
     tasks?: ActivityTask[] | null;
@@ -80,6 +82,7 @@ export function SessionInspector({
     width = layout.activityRailWidth,
     fillHeight = false,
     topInset = 0,
+    bottomInset = 0,
     initialTab = 'activity',
     tasks,
     subagents,
@@ -125,6 +128,7 @@ export function SessionInspector({
                     : { width, flexBasis: width },
                 macCard && styles.rootMacCard,
                 topInset > 0 && !macCard ? { paddingTop: topInset } : null,
+                bottomInset > 0 && !macCard ? { paddingBottom: bottomInset } : null,
             ]}
         >
             <View

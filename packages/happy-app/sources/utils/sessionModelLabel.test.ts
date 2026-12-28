@@ -104,6 +104,22 @@ describe('resolveSessionModelIdentity', () => {
         }).mismatch).toBe(true);
     });
 
+    it('does not flag a configured family alias that resolves to a concrete model', () => {
+        expect(resolveSessionModelIdentity({
+            usageModel: 'claude-opus-4-8',
+            modelKey: 'claude-opus-4-8',
+            configuredModel: 'opus',
+        }).mismatch).toBe(false);
+    });
+
+    it('flags a concrete version downgrade', () => {
+        expect(resolveSessionModelIdentity({
+            usageModel: 'claude-opus-4-8',
+            modelKey: 'claude-opus-4-8',
+            configuredModel: 'claude-opus-5-5',
+        }).mismatch).toBe(true);
+    });
+
     it('compares the rejected model, not the fallback init, while the fallback answers', () => {
         // A safeguard switched Opus 5.5 to Opus 4.8 and the SDK emitted a fresh init for 4.8.
         // The session's `sessionModel` mirror follows that init; the mismatch is against 5.5.
