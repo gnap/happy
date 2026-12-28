@@ -365,4 +365,66 @@ describe('AgentApiSessions', () => {
         clearAllAgentApiCache();
         overrideHotWindowStore(null);
     });
+
+    it('persists at the max-wait cap while updates never go quiet', async () => {
+        class MemoryStore implements HotWindowStore {
+            readonly data = new Map<string, string>();
+            getString(key: string): string | undefined { return this.data.get(key); }
+            set(key: string, value: string): void { this.data.set(key, value); }
+            delete(key: string): void { this.data.delete(key); }
+            getAllKeys(): string[] { return [...this.data.keys()]; }
+        }
+        overrideHotWindowStore(new MemoryStore());
+        vi.useFakeTimers();
+        try {
+            let current: AgentApiSessionState = {
+                ...createAgentApiInitialState('agent-1'),
+                availability: 'available',
+                bootstrap: bootstrap as AgentApiSessionState['bootstrap'],
+                runs: [{ id: 'turn:old', status: 'completed', startedAt: 1, endedAt: 2, messages: [] }],
+            };
+            let onChange: () => void = () => {};
+            const sessions = new AgentApiSessions({
+                fetchImpl: vi.fn() as unknown as AgentApiFetch,
+                getToken: vi.fn(async () => ({ token: 't1' })),
+                invalidateToken: vi.fn(),
+                createController: (() => ({
+                    store: {
+                        getState: () => current,
+                        subscribe: (listener: () => void) => {
+                            onChange = listener;
+                            return () => {};
+                        },
+                    },
+                    start: vi.fn(async () => 'available' as const),
+                    stop: vi.fn(),
+                })) as never,
+            });
+            const sessionTarget = {
+                sessionId: 'agent-1',
+                machineId: 'machine-1',
+                route: 'lan',
+                baseUrl: 'http://10.0.0.2:55673',
+                machineKey: new Uint8Array(32),
+            };
+            sessions.wantOnly([sessionTarget]);
+            await vi.advanceTimersByTimeAsync(0);
+            current = {
+                ...current,
+                runs: [{ id: 'turn:new', status: 'running', startedAt: 10, messages: [] }],
+            };
+            onChange();
+            // Each event resets the quiet debounce; the cap must still write the snapshot.
+            for (let second = 1; second <= 15; second += 1) {
+                await vi.advanceTimersByTimeAsync(1_000);
+                onChange();
+            }
+            expect(loadAgentApiCachedState('agent-1')?.runs.map((run) => run.id)).toEqual(['turn:new']);
+            sessions.closeAll('done');
+        } finally {
+            vi.useRealTimers();
+            clearAllAgentApiCache();
+            overrideHotWindowStore(null);
+        }
+    });
 });
