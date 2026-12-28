@@ -1,6 +1,6 @@
 import type { AgentWireDraft, AgentWireDraftValue, AgentWireMessage } from '@slopus/happy-wire';
 import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody } from './client';
-import { AgentApiSessionStore, type AgentApiAvailability } from './store';
+import { AgentApiSessionStore, type AgentApiAvailability, type AgentApiSessionState } from './store';
 import { AgentApiEventStream, type AgentApiEventStreamOptions, type AgentApiStreamState } from './stream';
 
 export type AgentApiSessionTarget = {
@@ -24,6 +24,8 @@ export type AgentApiSessionControllerOptions = {
     >>;
     onUnsupported?: (reason: string) => void;
     now?: () => number;
+    /** Last snapshot for this session from the visibility cache, used until the fresh load lands. */
+    initialState?: AgentApiSessionState;
 };
 
 function clientOptionsFor(target: AgentApiSessionTarget): AgentApiClientOptions {
@@ -62,6 +64,7 @@ export class AgentApiSessionController {
             sessionId: target.sessionId,
             client: this.client,
             ...(options.now ? { now: options.now } : {}),
+            ...(options.initialState ? { initialState: options.initialState } : {}),
         });
     }
 
@@ -222,6 +225,12 @@ type BlockedEntry = {
 export class AgentApiSessions {
     private active = new Map<string, { key: string; controller: AgentApiSessionController; unsubscribeStore: () => void }>();
     private blocked = new Map<string, BlockedEntry>();
+    /**
+     * Last rendered snapshot per session, kept after the controller is dropped on navigation.
+     * Returning to the session can paint the Happy Harness transcript immediately instead of
+     * briefly falling back to the legacy renderer (which shows a different history).
+     */
+    private retainedStates = new Map<string, { key: string; state: AgentApiSessionState }>();
     private readonly listeners = new Set<() => void>();
     private version = 0;
 
@@ -241,6 +250,23 @@ export class AgentApiSessions {
         for (const listener of this.listeners) listener();
     }
 
+    private readControllerState(controller: AgentApiSessionController): AgentApiSessionState | undefined {
+        const read = (controller.store as { getState?: () => AgentApiSessionState } | undefined)?.getState;
+        return typeof read === 'function' ? read.call(controller.store) : undefined;
+    }
+
+    private rememberState(sessionId: string, key: string, controller: AgentApiSessionController): void {
+        const state = this.readControllerState(controller);
+        if (!state) return;
+        this.retainedStates.delete(sessionId);
+        this.retainedStates.set(sessionId, { key, state });
+        while (this.retainedStates.size > 24) {
+            const oldest = this.retainedStates.keys().next();
+            if (oldest.done) break;
+            this.retainedStates.delete(oldest.value);
+        }
+    }
+
     private removeActive(sessionId: string, controller: AgentApiSessionController): boolean {
         const active = this.active.get(sessionId);
         if (!active || active.controller !== controller) return false;
@@ -255,6 +281,11 @@ export class AgentApiSessions {
         for (const [sessionId, current] of [...this.active]) {
             const next = desired.get(sessionId);
             if (!next || targetKey(next) !== current.key) {
+                if (!next) {
+                    this.rememberState(sessionId, current.key, current.controller);
+                } else {
+                    this.retainedStates.delete(sessionId);
+                }
                 current.controller.stop();
                 current.unsubscribeStore();
                 this.active.delete(sessionId);
@@ -264,6 +295,10 @@ export class AgentApiSessions {
         }
         for (const target of targets) {
             const key = targetKey(target);
+            const retained = this.retainedStates.get(target.sessionId);
+            if (retained && retained.key !== key) {
+                this.retainedStates.delete(target.sessionId);
+            }
             const blocked = this.blocked.get(target.sessionId);
             if (blocked) {
                 if (blocked.key === key && blocked.until > Date.now()) continue;
@@ -275,6 +310,7 @@ export class AgentApiSessions {
                 if (!controller) return;
                 const active = this.active.get(target.sessionId);
                 if (!active || active.controller !== controller) return;
+                this.rememberState(target.sessionId, key, controller);
                 if (notifyUnsupported) this.deps.onUnsupported?.(target.sessionId, reason);
                 active.unsubscribeStore();
                 this.active.delete(target.sessionId);
@@ -282,11 +318,18 @@ export class AgentApiSessions {
                 controller.stop();
                 this.notify();
             };
+            const cached = this.retainedStates.get(target.sessionId);
+            const initialState = cached && cached.key === key
+                && cached.state.availability === 'available'
+                && cached.state.bootstrap !== null
+                ? cached.state
+                : undefined;
             const controllerOptions: AgentApiSessionControllerOptions = {
                 streamOptions: {
                     ...(this.deps.log ? { log: this.deps.log } : {}),
                 },
                 onUnsupported: (reason: string) => stopAndCooldown(reason, true),
+                ...(initialState ? { initialState } : {}),
             };
             const targetInput: AgentApiSessionTarget = {
                 sessionId: target.sessionId,
@@ -314,6 +357,7 @@ export class AgentApiSessions {
                 if (availability !== 'available') {
                     // An old daemon/relay or a transient outage must not pin the session to
                     // `unsupported` forever: cool down, then let reconciliation try again.
+                    this.rememberState(target.sessionId, key, startedController);
                     const removed = this.removeActive(target.sessionId, startedController);
                     if (removed) {
                         startedController.stop();
@@ -330,6 +374,16 @@ export class AgentApiSessions {
 
     get(sessionId: string): AgentApiSessionController | undefined {
         return this.active.get(sessionId)?.controller;
+    }
+
+    /** The active store when open, else the last snapshot kept across a visibility switch. */
+    getState(sessionId: string): AgentApiSessionState | undefined {
+        const active = this.active.get(sessionId);
+        if (active) {
+            const state = this.readControllerState(active.controller);
+            if (state) return state;
+        }
+        return this.retainedStates.get(sessionId)?.state;
     }
 
     activeSessionIds(): string[] {
@@ -369,6 +423,7 @@ export class AgentApiSessions {
             this.active.delete(sessionId);
             this.notify();
         }
+        this.retainedStates.delete(sessionId);
         this.clearBlocked(sessionId);
     }
 
@@ -379,6 +434,7 @@ export class AgentApiSessions {
             entry.controller.stop();
         }
         this.active.clear();
+        this.retainedStates.clear();
         for (const blocked of this.blocked.values()) {
             clearTimeout(blocked.timer);
         }

@@ -517,6 +517,8 @@ export type AgentApiSessionStoreOptions = {
     sessionId: string;
     client: HappyAgentApiClient;
     now?: () => number;
+    /** Last rendered snapshot for this session, restored while a fresh snapshot loads. */
+    initialState?: AgentApiSessionState;
 };
 
 /**
@@ -532,7 +534,19 @@ export class AgentApiSessionStore {
     private localDraftAt = 0;
 
     constructor(private readonly options: AgentApiSessionStoreOptions) {
-        this.state = createAgentApiInitialState(options.sessionId);
+        const base = createAgentApiInitialState(options.sessionId);
+        this.state = options.initialState
+            ? {
+                ...base,
+                ...options.initialState,
+                sessionId: options.sessionId,
+                questions: { ...options.initialState.questions },
+                pending: [...options.initialState.pending],
+                runs: [...options.initialState.runs],
+                messageEventSeq: { ...options.initialState.messageEventSeq },
+                loading: false,
+            }
+            : base;
         this.now = options.now ?? Date.now;
     }
 

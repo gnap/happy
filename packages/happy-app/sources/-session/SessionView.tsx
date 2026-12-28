@@ -13,6 +13,7 @@ import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
 import { HappyHarnessChatList } from '@/components/happyHarness/HappyHarnessChatList';
+import { happyHarnessTranscriptMode } from '@/components/happyHarness/transcriptMode';
 import { ChatHeaderScrim } from '@/components/ChatHeaderScrim';
 import { WorktreeTabStrip, WORKTREE_TAB_STRIP_HEIGHT } from '@/components/WorktreeTabStrip';
 import { TitlebarIconButton } from '@/components/TitlebarIconButton';
@@ -739,10 +740,14 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     );
     const hasLegacyHarnessInteraction = Object.entries(session.agentState?.requests ?? {})
         .some(([id]) => !pendingApiQuestionIds.has(id));
-    const useHappyHarnessTranscript = flavor === 'happy-agent'
-        && happyHarnessAgentApi?.availability === 'available'
-        && happyHarnessAgentApi.bootstrap !== null
-        && !hasLegacyHarnessInteraction;
+    const happyHarnessMode = happyHarnessTranscriptMode({
+        flavor,
+        api: happyHarnessAgentApi,
+        hasLegacyInteraction: hasLegacyHarnessInteraction,
+        hasTarget: flavor === 'happy-agent' && sync.hasAgentApiTarget(sessionId),
+    });
+    const useHappyHarnessTranscript = happyHarnessMode === 'happy' && happyHarnessAgentApi !== null;
+    const happyHarnessTranscriptLoading = happyHarnessMode === 'loading';
     const happyHarnessMessageCount = useHappyHarnessTranscript
         ? (happyHarnessAgentApi?.runs ?? []).reduce((count, run) => count + (run.messages?.length ?? 0), 0)
             + (happyHarnessAgentApi?.pending?.length ?? 0)
@@ -1062,7 +1067,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         : messages.length > 0;
     let content = (
         <>
-            {hasTranscriptContent && (
+            {!happyHarnessTranscriptLoading && hasTranscriptContent && (
                 useHappyHarnessTranscript && happyHarnessAgentApi ? (
                     <HappyHarnessChatList
                         session={session}
@@ -1078,7 +1083,9 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             )}
         </>
     );
-    const placeholder = !hasTranscriptContent ? (
+    const placeholder = happyHarnessTranscriptLoading ? (
+        <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+    ) : !hasTranscriptContent ? (
         useHappyHarnessTranscript ? (
             happyHarnessAgentApi?.loading
                 ? <ActivityIndicator size="small" color={theme.colors.textSecondary} />
