@@ -1,0 +1,49 @@
+appId: ${APP_ID}
+---
+# Happy Harness older-history paging: the top paging footer retries a failed older page,
+# prepends that run, and then closes the paging control.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-happy-harness-paging"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-happy-harness-paging"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-load-older"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "happy-harness-paging-before"
+- tapOn:
+    id: "happy-harness-load-older"
+- extendedWaitUntil:
+    visible: "Older answer from history."
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible: "Newest answer."
+- assertNotVisible:
+    id: "happy-harness-load-older"
+- takeScreenshot: "happy-harness-paging-older"
+- tapOn: "Back|返回"

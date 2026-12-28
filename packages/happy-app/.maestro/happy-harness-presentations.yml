@@ -37,12 +37,6 @@ appId: ${APP_ID}
     id: "agent-turn-traces"
 - extendedWaitUntil:
     visible:
-      id: "happy-harness-tool-section-toggle"
-    timeout: 30000
-- tapOn:
-    id: "happy-harness-tool-section-toggle"
-- extendedWaitUntil:
-    visible:
       id: "happy-harness-presentation-user_input"
     timeout: 30000
 - waitForAnimationToEnd

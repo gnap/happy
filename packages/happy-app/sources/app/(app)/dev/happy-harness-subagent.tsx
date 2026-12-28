@@ -79,6 +79,9 @@ const baseState: AgentApiSessionState = {
     lastCursor: '4',
     lastSyncedAt: now,
     messageEventSeq: {},
+    hasMore: false,
+    loadingOlder: false,
+    olderError: null,
 };
 
 export default React.memo(function HappyHarnessSubagentFixture() {

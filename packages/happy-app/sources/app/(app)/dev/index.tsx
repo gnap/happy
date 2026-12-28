@@ -534,6 +534,13 @@ export default function DevScreen() {
                     testID="dev-happy-harness-permission"
                 />
                 <Item
+                    title="Happy Harness History Paging"
+                    subtitle="Load older Agent API runs from the top of the transcript"
+                    icon={<Ionicons name="time-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-paging' as any)}
+                    testID="dev-happy-harness-paging"
+                />
+                <Item
                     title="Happy Harness Subagent"
                     subtitle="Child transcript with pending steer and follow-up composer"
                     icon={<Ionicons name="git-branch-outline" size={28} color="#5856D6" />}

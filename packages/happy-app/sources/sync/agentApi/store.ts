@@ -36,6 +36,12 @@ export type AgentApiSessionState = {
     lastSyncedAt: number | null;
     /** Last applied per-message Agent API event sequence, used to reject stale partials/deltas. */
     messageEventSeq: Record<string, number>;
+    /** The daemon has runs older than the loaded window. */
+    hasMore: boolean;
+    /** An older-history page is in flight. */
+    loadingOlder: boolean;
+    /** The last older-history page failed; the reader can retry from the top of the transcript. */
+    olderError: string | null;
 };
 
 export function createAgentApiInitialState(sessionId: string): AgentApiSessionState {
@@ -51,6 +57,9 @@ export function createAgentApiInitialState(sessionId: string): AgentApiSessionSt
         lastCursor: null,
         lastSyncedAt: null,
         messageEventSeq: {},
+        hasMore: false,
+        loadingOlder: false,
+        olderError: null,
     };
 }
 
@@ -93,6 +102,51 @@ function upsertRun(runs: AgentWireRun[], incoming: AgentWireRun): AgentWireRun[]
     const next = [...runs];
     next[index] = mergeRun(runs[index], incoming);
     return next;
+}
+
+/**
+ * Reconcile the newest page into the held transcript without throwing away older pages the
+ * reader already loaded. Existing runs in the overlapping range keep live-updated messages;
+ * runs before the overlap stay at the front, and runs created live but not in the snapshot are
+ * kept at the end.
+ */
+function mergeLatestRuns(
+    existing: AgentWireRun[],
+    incoming: AgentWireRun[],
+): { runs: AgentWireRun[]; preservedOlder: boolean } {
+    if (existing.length === 0) return { runs: incoming, preservedOlder: false };
+    const incomingIds = new Set(incoming.map((run) => run.id));
+    const overlapIndex = existing.findIndex((run) => incomingIds.has(run.id));
+    if (overlapIndex === -1) return { runs: incoming, preservedOlder: false };
+    const prefix = existing.slice(0, overlapIndex);
+    const prefixIds = new Set(prefix.map((run) => run.id));
+    const existingById = new Map(existing.map((run) => [run.id, run]));
+    const reconciled = incoming.map((run) => {
+        const previous = existingById.get(run.id);
+        return previous ? mergeRun(previous, run) : run;
+    });
+    const tail = existing.filter((run) => !incomingIds.has(run.id) && !prefixIds.has(run.id));
+    return {
+        runs: [...prefix, ...reconciled, ...tail],
+        preservedOlder: prefix.length > 0,
+    };
+}
+
+/** Prepend an older page, keeping the current live state for any overlapping run. */
+function mergeOlderRuns(older: AgentWireRun[], current: AgentWireRun[]): AgentWireRun[] {
+    const seen = new Set<string>();
+    const merged: AgentWireRun[] = [];
+    for (const run of older) {
+        if (seen.has(run.id)) continue;
+        seen.add(run.id);
+        merged.push(run);
+    }
+    for (const run of current) {
+        if (seen.has(run.id)) continue;
+        seen.add(run.id);
+        merged.push(run);
+    }
+    return merged;
 }
 
 function findRunIndexForMessage(runs: AgentWireRun[], message: AgentWireMessage, runId?: string | null): number {
@@ -541,6 +595,9 @@ export class AgentApiSessionStore {
                 error: null,
                 lastCursor: snapshotCursor(bootstrap.cursor, messages.cursor) ?? this.state.lastCursor,
                 lastSyncedAt: this.now(),
+                hasMore: messages.hasMore,
+                loadingOlder: false,
+                olderError: null,
             });
             return 'available';
         } catch (error) {
@@ -553,15 +610,52 @@ export class AgentApiSessionStore {
         if (this.state.availability !== 'available') return;
         try {
             const messages = await this.options.client.messages(this.options.sessionId, { limit });
+            const merged = mergeLatestRuns(this.state.runs, messages.runs);
             this.setState({
                 ...this.state,
-                runs: messages.runs,
+                runs: merged.runs,
                 lastCursor: messages.cursor ?? this.state.lastCursor,
                 lastSyncedAt: this.now(),
+                hasMore: merged.preservedOlder ? this.state.hasMore : messages.hasMore,
                 error: null,
             });
         } catch (error) {
             this.markError(error);
+        }
+    }
+
+    /**
+     * Load one older page before the oldest held run. The daemon pages runs by id
+     * (`before=<oldest>`), so the response prepends in chronological order. Errors stay on the
+     * transcript as a retryable paging footer instead of hiding the session.
+     */
+    async loadOlder(limit = 50): Promise<void> {
+        const initial = this.state;
+        if (initial.availability !== 'available' || initial.loadingOlder || !initial.hasMore) return;
+        const oldest = initial.runs[0]?.id;
+        if (!oldest) {
+            this.setState({ ...initial, hasMore: false });
+            return;
+        }
+        this.setState({ ...initial, loadingOlder: true, olderError: null });
+        try {
+            const page = await this.options.client.messages(this.options.sessionId, { before: oldest, limit });
+            const current = this.state;
+            if (current.availability !== 'available') return;
+            this.setState({
+                ...current,
+                runs: mergeOlderRuns(page.runs, current.runs),
+                hasMore: page.hasMore && page.runs.length > 0,
+                loadingOlder: false,
+                olderError: null,
+            });
+        } catch (error) {
+            const current = this.state;
+            this.setState({
+                ...current,
+                loadingOlder: false,
+                olderError: error instanceof Error ? error.message : String(error),
+            });
         }
     }
 
