@@ -284,9 +284,9 @@ export function startUnixSocketServer(callbacks: {
                             if (!pending) break;
                             pendingAgentApi.delete(msg.requestId);
                             clearTimeout(pending.timer);
-                            const reason = msg.reason === 'absent' || msg.reason === 'forbidden'
-                                || msg.reason === 'timeout' || msg.reason === 'invalid'
-                                || msg.reason === 'error'
+                            const reason = msg.reason === 'absent' || msg.reason === 'conflict'
+                                || msg.reason === 'forbidden' || msg.reason === 'timeout'
+                                || msg.reason === 'invalid' || msg.reason === 'error'
                                 ? msg.reason
                                 : 'error';
                             pending.resolve(msg.ok === false

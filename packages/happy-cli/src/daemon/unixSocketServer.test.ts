@@ -306,7 +306,9 @@ describe('unix socket server: Happy Harness Agent API request', () => {
       () => {},
       async (request: any) => request.op === 'bootstrap' && !request.subagent
         ? { ok: true, result: { agent: { id: 'happy-1' } } }
-        : { ok: false, error: 'subagent not found', reason: 'absent' },
+        : request.op === 'patchConfig'
+          ? { ok: false, error: 'This daemon cannot change voice at runtime.', reason: 'conflict' }
+          : { ok: false, error: 'subagent not found', reason: 'absent' },
     );
     try {
       await wait(50);
@@ -314,6 +316,12 @@ describe('unix socket server: Happy Harness Agent API request', () => {
       expect(answer).toEqual({ ok: true, result: { agent: { id: 'happy-1' } } });
       const missing = await server.requestAgentApi('happy-1', { op: 'bootstrap', subagent: 'missing' });
       expect(missing).toMatchObject({ ok: false, error: 'subagent not found', reason: 'absent' });
+      const conflict = await server.requestAgentApi('happy-1', { op: 'patchConfig', body: { voice: {} } });
+      expect(conflict).toMatchObject({
+        ok: false,
+        error: 'This daemon cannot change voice at runtime.',
+        reason: 'conflict',
+      });
     } finally {
       stopClient();
     }
