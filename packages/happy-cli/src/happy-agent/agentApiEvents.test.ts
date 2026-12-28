@@ -357,6 +357,33 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     });
   });
 
+  it('keeps a skill tool_call_request block in the emitted user message', () => {
+    const { instance, events } = producer();
+    instance.onUserMessage({
+      role: 'user',
+      localKey: 'local-skill',
+      content: {
+        type: 'content',
+        blocks: [
+          { type: 'text', text: '/code-review' },
+          { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+        ],
+      },
+      meta: {} as never,
+    });
+    validate(events);
+    expect(events[0]).toMatchObject({
+      payload: {
+        message: {
+          content: [
+            { type: 'text', text: '/code-review' },
+            { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+          ],
+        },
+      },
+    });
+  });
+
   it('keeps inline file bytes on user file blocks so attachments stay previewable', () => {
     const { instance, events } = producer();
     instance.onUserMessage({

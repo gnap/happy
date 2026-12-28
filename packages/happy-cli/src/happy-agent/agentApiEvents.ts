@@ -95,6 +95,14 @@ function userBlocksFromMessage(message: UserMessage): AgentWireBlock[] {
       if (block.text.trim().length > 0) blocks.push({ type: 'text', text: block.text });
       continue;
     }
+    if (block.type === 'tool_call_request') {
+      blocks.push({
+        type: 'tool_call_request',
+        name: block.name,
+        ...(block.arguments ? { arguments: block.arguments } : {}),
+      } as AgentWireBlock);
+      continue;
+    }
     if (block.type === 'file') {
       if (block.mimeType.toLowerCase().startsWith('image/')) {
         blocks.push({

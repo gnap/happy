@@ -7,7 +7,7 @@
  * attachment blocks, and an external-harness child agent with its subagent envelope stream.
  */
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ import type { SessionEvent, SessionRunRequest } from '@slopus/happy-providers';
 const { state } = vi.hoisted(() => ({
     state: {
         happyHome: '',
+        workspacePath: '',
         session: null as any,
         api: null as any,
         mainProvider: null as any,
@@ -112,7 +113,7 @@ vi.mock('@/utils/createSessionMetadata', () => ({
     createSessionMetadata: vi.fn(() => ({
         state: { controlledByUser: false },
         metadata: {
-            path: '/tmp/happy-agent-integration',
+            path: state.workspacePath || '/tmp/happy-agent-integration',
             host: 'test',
             version: 'test',
             os: 'test',
@@ -432,6 +433,8 @@ describe('runHappyAgent integration', () => {
         originalEnv = { ...process.env };
         tempDir = mkdtempSync(join(tmpdir(), 'happy-agent-integration-'));
         state.happyHome = tempDir;
+        state.workspacePath = join(tempDir, 'workspace');
+        mkdirSync(state.workspacePath, { recursive: true });
         state.mainRequests = [];
         state.childRequests = [];
         state.failOnceRequests = 0;
@@ -945,6 +948,33 @@ describe('runHappyAgent integration', () => {
             .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'turn-end')
             .at(-1);
         expect(turnEnd?.ev).toMatchObject({ status: 'completed', reason: 'compaction' });
+    });
+
+    it('exposes installed skills as slash commands and runs read_skill for a skill message', async () => {
+        const skillDir = join(state.workspacePath, '.claude', 'skills', 'code-review');
+        mkdirSync(skillDir, { recursive: true });
+        writeFileSync(
+            join(skillDir, 'SKILL.md'),
+            '---\nname: code-review\ndescription: Review changes carefully\n---\n# Code review\nCheck correctness first.\n',
+        );
+        // The runner's agent environment is the process working directory (the daemon starts a
+        // session inside its workspace); point this test process at the temp workspace too.
+        const previousCwd = process.cwd();
+        process.chdir(state.workspacePath);
+        try {
+            startAgent();
+            await waitForReady();
+            expect(session.metadata.slashCommands).toEqual(expect.arrayContaining(['compact', 'goal', 'code-review']));
+
+            session.sendUserMessage({ type: 'text', text: '/code-review' }, { permissionMode: 'bypassPermissions' });
+            await waitForText(session, 'Check correctness first.');
+            expect(session.envelopes.some((envelope) =>
+                envelope.role === 'agent'
+                && envelope.ev?.t === 'tool-call-start'
+                && envelope.ev?.name === 'read_skill')).toBe(true);
+        } finally {
+            process.chdir(previousCwd);
+        }
     });
 
     it('handles /goal locally, exposes the goal to the model, and resolves it', async () => {

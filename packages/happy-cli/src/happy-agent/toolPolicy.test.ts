@@ -31,6 +31,7 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('web_search')).toBe('read');
         expect(happyToolAccess('web_fetch')).toBe('read');
         expect(happyToolAccess('load_skill')).toBe('read');
+        expect(happyToolAccess('read_skill')).toBe('read');
         expect(happyToolAccess('present_files')).toBe('read');
         expect(happyToolAccess('show_page')).toBe('read');
         expect(happyToolAccess('gen_ui')).toBe('read');

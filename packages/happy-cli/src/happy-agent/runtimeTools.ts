@@ -466,8 +466,8 @@ export function createHappyHarnessRuntimeTools(options: HappyHarnessRuntimeTools
         },
     );
 
-    const loadSkill = textTool(
-        'load_skill',
+    const skillTool = (toolName: 'load_skill' | 'read_skill') => textTool(
+        toolName,
         'Read an installed skill by name. Omit name to list installed skills. Call this before following a matching skill; it returns the skill SKILL.md instructions.',
         Type.Object({
             name: Type.Optional(Type.String({ description: 'Installed skill name to load. Omit to list skills.' })),
@@ -516,6 +516,8 @@ export function createHappyHarnessRuntimeTools(options: HappyHarnessRuntimeTools
             }
         },
     );
+    const loadSkill = skillTool('load_skill');
+    const readSkill = skillTool('read_skill');
 
     const presentFiles = textTool(
         'present_files',
@@ -796,5 +798,5 @@ export function createHappyHarnessRuntimeTools(options: HappyHarnessRuntimeTools
         },
     )] : [];
 
-    return [webSearch, webFetch, loadSkill, presentFiles, showPage, genUi, ...goalTools, ...todoTools, ...artifactTools];
+    return [webSearch, webFetch, loadSkill, readSkill, presentFiles, showPage, genUi, ...goalTools, ...todoTools, ...artifactTools];
 }

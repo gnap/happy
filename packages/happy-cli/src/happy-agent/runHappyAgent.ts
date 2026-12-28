@@ -28,6 +28,7 @@ import {
     type AgentWireDraftValue,
     type AgentWireMessage,
     type AgentWireMode,
+    type AgentWireSlashCommand,
     type SessionEnvelope,
 } from '@slopus/happy-wire';
 import { agentPermissionMode, defineAgentTool } from '@slopus/happy-agent-base';
@@ -77,6 +78,7 @@ import {
     type HappyHarnessSystemPromptOptions,
 } from './systemPrompt';
 import { happyUserInputBlocks } from './attachments';
+import { discoverHappyHarnessSlashCommands, parseSkillSlashCommand } from './slashCommands';
 import { createHappyPlatformTools } from './platformTools';
 import { createHappyHarnessRuntimeTools, type HappyHarnessTodo } from './runtimeTools';
 import { createHappyHarnessArtifactBridge } from './artifactTools';
@@ -1596,6 +1598,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentPermissionMode: AgentPermissionMode | undefined;
     let currentContextTokens: number | null = null;
     let currentDraft: AgentWireDraft | null = null;
+    /** Built-in + installed-skill commands, shared by bootstrap and legacy metadata. */
+    let slashCatalog: AgentWireSlashCommand[] = [];
+    try {
+        slashCatalog = await discoverHappyHarnessSlashCommands({
+            workspacePath: metadata.path ?? process.cwd(),
+            happyHomeDir: configuration.happyHomeDir,
+        });
+    } catch (error) {
+        logger.debug('[happy-agent] slash command discovery failed:', error);
+    }
     const agentContextFor = (agentId?: string): AgentWireContextUsage | null => {
         if (agentId !== undefined && agentId !== session.sessionId) {
             const entry = childAgents.get(agentId);
@@ -1728,6 +1740,18 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         const blocks: SessionInputBlock[] = goalPromptOverride
             ? [{ type: 'text', text: goalPromptOverride }]
             : happyUserInputBlocks(message);
+        if (!goalPromptOverride && (getUserMessageFiles(message)?.length ?? 0) === 0) {
+            const alreadyRequested = message.content.type === 'content'
+                && message.content.blocks.some((block) => block.type === 'tool_call_request');
+            const invocation = alreadyRequested ? null : parseSkillSlashCommand(messageText, slashCatalog);
+            if (invocation) {
+                blocks.push({
+                    type: 'tool_call_request',
+                    name: 'read_skill',
+                    arguments: { name: invocation.command.name },
+                });
+            }
+        }
         if (blocks.length === 0) return;
 
         let profileChanged = false;
@@ -2019,10 +2043,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
         getSlashCommands: (agentId) => agentId !== undefined && agentId !== session.sessionId
             ? []
-            : [
-                { name: 'compact', hasArguments: false, description: 'Compact the conversation context' },
-                { name: 'goal', hasArguments: true, description: 'Arm, show, or clear a session goal' },
-            ],
+            : slashCatalog,
         getQuestions: (subagent) => permissionHandler?.getPendingQuestions(subagent) ?? [],
         answerQuestion: async (questionId, answers, subagent) => {
             if (!permissionHandler) throw new Error('question answering is unavailable');
@@ -2121,7 +2142,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     void session.updateMetadata((metadata) => ({
         ...metadata,
-        slashCommands: [...new Set([...(metadata.slashCommands ?? []), 'compact', 'goal'])],
+        slashCommands: [...new Set([...(metadata.slashCommands ?? []), ...slashCatalog.map((command) => command.name)])],
     })).catch((error) => logger.debug('[happy-agent] slash commands metadata update failed:', error));
     sendEnvelopes(mapper.startSession());
     session.sendSessionEvent({ type: 'ready' });

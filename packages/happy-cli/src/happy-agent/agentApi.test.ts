@@ -199,6 +199,31 @@ describe('HappyHarnessAgentApi', () => {
         });
     });
 
+    it('carries a skill tool_call_request from the Agent API send into user delivery', async () => {
+        const { api, delivered } = makeApi();
+        const answer = await api.handle({
+            op: 'send',
+            body: {
+                id: 'msg-skill',
+                text: '/code-review the cache',
+                delivery: 'steer',
+                content: [
+                    { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+                ],
+                mode,
+            },
+        });
+        expect(answer.ok).toBe(true);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0].content).toMatchObject({
+            type: 'content',
+            blocks: [
+                { type: 'text', text: '/code-review the cache' },
+                { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+            ],
+        });
+    });
+
     it('serves pending questions in bootstrap and answers them through the question op', async () => {
         const question = {
             id: 'q1',

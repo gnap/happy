@@ -284,6 +284,11 @@ export const UserMessageSchema = z.object({
       blocks: z.array(z.discriminatedUnion('type', [
         z.object({ type: z.literal('text'), text: z.string() }),
         z.object({ type: z.literal('file'), name: z.string(), size: z.number(), mimeType: z.string(), data: z.string(), width: z.number().optional(), height: z.number().optional() }),
+        z.object({
+          type: z.literal('tool_call_request'),
+          name: z.string().min(1).max(256),
+          arguments: z.record(z.string(), z.unknown()).optional(),
+        }),
       ]))
     }),
   ]),

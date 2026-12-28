@@ -27,6 +27,7 @@ const READ_TOOLS = new Set([
     'web_search',
     'web_fetch',
     'load_skill',
+    'read_skill',
     'present_files',
     'show_page',
     'gen_ui',

@@ -104,13 +104,28 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
   if (!body) return null;
   const text = typeof body.text === 'string' ? body.text : '';
   const fileBlocks: Extract<UserMessage['content'], { type: 'content' }>['blocks'] = [];
+  const toolBlocks: Extract<UserMessage['content'], { type: 'content' }>['blocks'] = [];
   const textParts: string[] = [];
   if (Array.isArray(body.content)) {
     body.content.forEach((raw, index) => {
       const block = asRecord(raw);
       if (!block) return;
       if (block.type === 'text' && typeof block.text === 'string') {
-        textParts.push(block.text);
+        // The App sends the prompt as the top-level `text` and some clients mirror it in
+        // `content`; avoid duplicating an identical text block in the stored UserMessage.
+        if (!(text.trim().length > 0 && block.text === text)) {
+          textParts.push(block.text);
+        }
+        return;
+      }
+      if (block.type === 'tool_call_request' && typeof block.name === 'string' && block.name.trim().length > 0) {
+        const args = asRecord(block.arguments);
+        if (block.arguments !== undefined && block.arguments !== null && !args) return;
+        toolBlocks.push({
+          type: 'tool_call_request',
+          name: block.name,
+          ...(args ? { arguments: args } : {}),
+        });
         return;
       }
       if (block.type === 'image' && typeof block.mimeType === 'string' && typeof block.data === 'string') {
@@ -148,17 +163,16 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
   }
   if (text.trim().length > 0) textParts.unshift(text);
   const combinedText = textParts.join('\n').trim();
-  if (fileBlocks.length === 0 && combinedText.length === 0) return null;
+  if (fileBlocks.length === 0 && toolBlocks.length === 0 && combinedText.length === 0) return null;
 
-  const content: UserMessage['content'] = fileBlocks.length === 0
+  const richBlocks = [
+    ...(combinedText.length > 0 ? [{ type: 'text' as const, text: combinedText }] : []),
+    ...fileBlocks,
+    ...toolBlocks,
+  ];
+  const content: UserMessage['content'] = fileBlocks.length === 0 && toolBlocks.length === 0
     ? { type: 'text', text: combinedText }
-    : {
-        type: 'content',
-        blocks: [
-          ...(combinedText.length > 0 ? [{ type: 'text' as const, text: combinedText }] : []),
-          ...fileBlocks,
-        ],
-      };
+    : { type: 'content', blocks: richBlocks };
   const mode = asRecord(body.mode);
   const meta: MessageMeta & { steering?: boolean; [key: string]: unknown } = {};
   if (mode) {

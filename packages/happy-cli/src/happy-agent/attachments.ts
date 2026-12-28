@@ -32,5 +32,18 @@ export function happyUserInputBlocks(message: UserMessage): SessionInputBlock[] 
         blocks.push({ type: 'text', text });
     }
     blocks.push(...happyAttachmentBlocks(getUserMessageFiles(message)));
+    if (message.content.type === 'content') {
+        for (const block of message.content.blocks) {
+            if (block.type !== 'tool_call_request') continue;
+            // The provider's argument type is recursive JSON; the message schema accepts the
+            // same values and Agent Base validates the block before executing it.
+            const args = block.arguments as Extract<SessionInputBlock, { type: 'tool_call_request' }>['arguments'];
+            blocks.push({
+                type: 'tool_call_request',
+                name: block.name,
+                ...(args ? { arguments: args } : {}),
+            });
+        }
+    }
     return blocks;
 }

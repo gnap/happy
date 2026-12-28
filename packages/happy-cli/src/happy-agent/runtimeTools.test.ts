@@ -117,11 +117,12 @@ describe('Happy harness runtime tools', () => {
         );
         const tools = createHappyHarnessRuntimeTools({ skillRoots: [root] });
         const loadSkill = toolNamed(tools, 'load_skill');
+        const readSkill = toolNamed(tools, 'read_skill');
         // The workspace root itself holds the skill directories for this test.
         const list = await run(loadSkill, ctxFor(root), {});
         expect(list.isError).toBe(false);
         expect(list.data.skills).toMatchObject([{ name: 'code-review', description: 'Review changes carefully' }]);
-        const loaded = await run(loadSkill, ctxFor(root), { name: 'code-review' });
+        const loaded = await run(readSkill, ctxFor(root), { name: 'code-review' });
         expect(loaded.isError).toBe(false);
         expect(loaded.data).toMatchObject({ name: 'code-review', description: 'Review changes carefully', truncated: false });
         expect(loaded.data.content).toContain('Check correctness first.');
