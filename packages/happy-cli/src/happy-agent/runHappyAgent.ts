@@ -119,6 +119,8 @@ type ChildAgentEntry = {
     /** Provider id the child resolves (for example `happy` or `claude-code`). */
     readonly model: string;
     readonly modelLabel: string;
+    /** Provider-reported serving model, once the child's response reports it. */
+    actualModel?: string;
     readonly description: string;
     readonly taskCall: string;
     readonly startedAt: number;
@@ -145,6 +147,16 @@ function errorMessage(error: unknown): string {
 function modelLabel(model: string): string {
     const slash = model.indexOf('/');
     return slash >= 0 && slash < model.length - 1 ? model.slice(slash + 1) : model;
+}
+
+/** The actual serving model a provider reported for the response in progress. */
+function reportedModelFromEvent(event: unknown): string | undefined {
+    if (!event || typeof event !== 'object') return undefined;
+    const record = event as { type?: unknown; model?: unknown };
+    if (record.type !== 'session_model') return undefined;
+    return typeof record.model === 'string' && record.model.trim().length > 0
+        ? record.model.trim()
+        : undefined;
 }
 
 function truncateToolText(text: string, max = 30_000): string {
@@ -929,6 +941,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (route.child && event.type === 'text_delta') {
                     route.child.text += event.delta;
                 }
+                const reportedModel = reportedModelFromEvent(event);
+                if (reportedModel) {
+                    route.target.noteModel(reportedModel);
+                    if (route.child) {
+                        route.child.actualModel = reportedModel;
+                        session.updateSubagentById(scope.agent.id, { model: reportedModel });
+                        agentApiEvents?.onSubagentUpdated(scope.agent.id, { model: reportedModel });
+                    }
+                }
                 sendEnvelopes(route.target.mapEvent(event, {
                     providerId: scope.agent.provider,
                     modelId: scope.agent.model,
@@ -1358,7 +1379,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 updatedAt: childEntry.startedAt,
                 prompt: args.prompt,
                 startModel: modelId,
-                model: modelId,
             });
             agentApiEvents?.onSubagentCreated({
                 id: childId,
@@ -1367,6 +1387,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 title: description,
                 status: 'working',
                 canSendMessages: true,
+                startModel: modelId,
                 updatedAt: childEntry.startedAt,
             });
             sendEnvelopes(childMapper.startSession());
@@ -1397,7 +1418,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     updatedAt: Date.now(),
                     prompt: args.prompt,
                     startModel: modelId,
-                    model: modelId,
                 });
                 sendEnvelopes([createEnvelope('agent', { t: 'stop' }, { subagent: childId, taskCall })]);
                 return output;
@@ -1414,7 +1434,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     updatedAt: Date.now(),
                     prompt: args.prompt,
                     startModel: modelId,
-                    model: modelId,
                 });
                 if (childMapper.hasOpenTurn()) {
                     sendEnvelopes(childMapper.endTurn(aborted ? 'cancelled' : 'failed', {
@@ -1500,7 +1519,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 return {
                     agent_id: childId,
                     harness: harnessLabel,
-                    model,
+                    model: childEntry.actualModel ?? model,
                     output: `Sub-agent started in background. Use agent_status with agent_id="${childId}" to collect its result.`,
                 };
             }
@@ -1508,7 +1527,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             try {
                 const output = await runChild();
                 finishChildSuccess(output);
-                return { agent_id: childId, harness: harnessLabel, model, output };
+                return { agent_id: childId, harness: harnessLabel, model: childEntry.actualModel ?? model, output };
             } catch (error) {
                 const aborted = abortedByCaller || lifetime?.aborted === true;
                 throw finishChildFailure(error, aborted);
@@ -2043,6 +2062,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 title: record.description,
                 status: working || record.status === 'running' || record.status === 'pending' ? 'working' : 'idle',
                 canSendMessages: child !== undefined,
+                ...(record.startModel !== undefined ? { startModel: record.startModel } : {}),
+                ...(record.model !== undefined ? { model: record.model } : {}),
                 updatedAt: record.updatedAt,
             };
         }),

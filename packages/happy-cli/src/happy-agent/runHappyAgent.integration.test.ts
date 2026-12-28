@@ -262,9 +262,16 @@ class FakeSession extends EventEmitter {
     }
     updateSubagent(record: any): void {
         const index = this.subagents.findIndex((item) => item.id === record.id);
-        if (index >= 0) this.subagents[index] = record;
+        if (index >= 0) this.subagents[index] = { ...this.subagents[index], ...record };
         else this.subagents.push(record);
         this.state = { ...this.state, subagents: [...this.subagents] };
+    }
+    updateSubagentById(id: string, patch: any): void {
+        const index = this.subagents.findIndex((item) => item.id === id);
+        if (index >= 0) {
+            this.subagents[index] = { ...this.subagents[index], ...patch };
+            this.state = { ...this.state, subagents: [...this.subagents] };
+        }
     }
     updateSubagentByTaskCall(): void {}
     sendSessionProtocolMessage(envelope: any): void { this.envelopes.push(envelope); }
@@ -305,8 +312,13 @@ function messageText(message: any): string {
         .join('\n');
 }
 
-function textEvents(text: string): SessionEvent[] {
+function modelEvent(model: string): SessionEvent {
+    return { type: 'session_model', model } as unknown as SessionEvent;
+}
+
+function textEvents(text: string, model?: string): SessionEvent[] {
     return [
+        ...(model === undefined ? [] : [modelEvent(model)]),
         { type: 'block_start' },
         { type: 'text_start' },
         { type: 'text_delta', delta: text },
@@ -374,7 +386,7 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     const afterUser = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : [];
     const toolMessage = afterUser.find((message) => message.role === 'tool') as any;
     if (toolMessage) {
-        return textEvents(`PARENT:${messageText(toolMessage)}:${request.model}`);
+        return textEvents(`PARENT:${messageText(toolMessage)}:${request.model}`, request.model);
     }
     if (text.includes('spawn profile claude child')) {
         return toolCallEvents('call-profile-claude-child-1', 'create_agent', {
@@ -400,6 +412,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Profile Child',
         });
     }
+    if (text.includes('spawn downgrade child')) {
+        return toolCallEvents('call-downgrade-child-1', 'create_agent', {
+            prompt: 'do downgrade child thing',
+            harness: 'claude-code',
+            model: 'sonnet',
+            description: 'Downgrade Child',
+        });
+    }
     if (text.includes('spawn child')) {
         return toolCallEvents('call-child-1', 'create_agent', {
             prompt: 'do child thing',
@@ -420,15 +440,20 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     }
     const image = user?.content?.find((block: any) => block.type === 'image');
     if (image) {
-        return textEvents(`IMAGE:${image.mimeType}:${image.data.length}:${request.model}`);
+        return textEvents(`IMAGE:${image.mimeType}:${image.data.length}:${request.model}`, request.model);
     }
-    return textEvents(`${text}:${request.model}`);
+    return textEvents(`${text}:${request.model}`, request.model);
 }
 
 function foreignResponder(request: SessionRunRequest): SessionEvent[] {
     const user = lastUserMessage(request);
     const prompt = user ? messageText(user) : '';
-    return textEvents(`CHILD:${prompt}:${request.model}`);
+    const actualModel = prompt.includes('downgrade child thing')
+        ? 'claude-opus-4-8'
+        : request.model === 'claude-code/sonnet' || request.model === 'sonnet'
+            ? 'claude-sonnet-4-5'
+            : request.model;
+    return textEvents(`CHILD:${prompt}:${request.model}`, actualModel);
 }
 
 describe('runHappyAgent integration', () => {
@@ -849,6 +874,21 @@ describe('runHappyAgent integration', () => {
         expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
     });
 
+    it('records the provider-reported sub-agent model separately from the launch preset', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn downgrade child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'PARENT:Sub-agent');
+        const record = session.subagents.find((item) => item.description === 'Downgrade Child');
+        expect(record).toMatchObject({
+            startModel: 'sonnet',
+            model: 'claude-opus-4-8',
+        });
+        const stop = session.envelopes.find((envelope) =>
+            envelope.subagent === record.id && envelope.ev?.t === 'text' && String(envelope.ev.text).includes('CHILD:do downgrade'));
+        expect(stop).toBeTruthy();
+    });
+
     it('isolates a profile-backed create_agent child from the main session provider env', async () => {
         process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'glm-5.3-mb[1m]';
         process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'glm-5.3-mb[1m]';
@@ -935,7 +975,7 @@ describe('runHappyAgent integration', () => {
             agentType: 'Claude Code',
             prompt: 'do child thing',
             startModel: 'sonnet',
-            model: 'sonnet',
+            model: 'claude-sonnet-4-5',
         });
         expect(session.subagents.some((item) => item.id === record.id)).toBe(true);
         expect(session.envelopes.some((envelope) =>

@@ -154,6 +154,8 @@ export class HappyHarnessSessionMapper {
     private thinkingStream: string | null = null;
     private outputFlushed = false;
     private thinkingFlushed = false;
+    /** The provider-reported model for the response in progress; absent until reported. */
+    private reportedModel: string | undefined;
     private readonly toolNames = new Map<string, string>();
     private readonly toolArguments = new Map<string, string>();
     private readonly announcedTools = new Set<string>();
@@ -284,7 +286,18 @@ export class HappyHarnessSessionMapper {
         return this.flush();
     }
 
+    /** Remember the model the provider actually served for this turn. */
+    noteModel(model: string | undefined): void {
+        const trimmed = model?.trim();
+        if (trimmed) this.reportedModel = trimmed;
+    }
+
     mapEvent(event: SessionEvent, failureContext: HappyHarnessFailureContext = {}): SessionEnvelope[] {
+        if ((event as { type: string }).type === 'session_model') {
+            const model = (event as { model?: unknown }).model;
+            if (typeof model === 'string') this.noteModel(model);
+            return [];
+        }
         if (event.type === 'text_delta') {
             if (event.delta.length > 0) {
                 this.outputText += event.delta;
@@ -525,6 +538,9 @@ export class HappyHarnessSessionMapper {
                   input_tokens: tokens.input,
                   output_tokens: tokens.output,
                   context_size: tokens.input + tokens.output,
+                  ...(this.reportedModel === undefined
+                      ? {}
+                      : { model: this.reportedModel, model_key: this.reportedModel }),
               };
         return [
             ...flushed,

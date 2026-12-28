@@ -30,6 +30,22 @@ describe('HappyHarnessSessionMapper', () => {
         });
     });
 
+    it('carries the provider-reported model on turn-end usage', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'session_model', model: 'claude-opus-4-8' } as never);
+        const ended = mapper.endTurn('completed', { usage: { input: 10, output: 5 } });
+        expect(ended.at(-1)?.ev).toMatchObject({
+            t: 'turn-end',
+            usage: {
+                input_tokens: 10,
+                output_tokens: 5,
+                model: 'claude-opus-4-8',
+                model_key: 'claude-opus-4-8',
+            },
+        });
+    });
+
     it('flushes one envelope per text block at block end without a timer', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();
