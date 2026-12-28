@@ -2336,6 +2336,34 @@ test('a profile can be changed to the Antigravity type', async ({ context, page 
     await screenshot(page, 'profile-antigravity-type');
 });
 
+test('an OAuth profile shows its signed-in state outside the Tauri editor', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    const profile = {
+        id: '22222222-2222-4222-8222-222222222222',
+        name: 'Codex Login',
+        environmentVariables: [],
+        compatibility: { claude: false, codex: true, cursor: false, gemini: false },
+        codexConfig: {
+            auth: {
+                accountId: 'acct-codex',
+                authJson: JSON.stringify({ happyCodexAuthReference: { accountId: 'acct-codex' } }),
+                savedAt: 1,
+                email: 'codex@example.com',
+                planType: 'plus',
+            },
+        },
+        isBuiltIn: false,
+        createdAt: 0,
+        updatedAt: 0,
+        version: '1.0.0',
+    };
+    await page.goto(`/new/pick/profile-edit?profileData=${encodeURIComponent(JSON.stringify(profile))}`);
+
+    await expect(page.getByText('Signed in', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('codex@example.com · plus')).toBeVisible();
+    await expect(page.getByText('Sign in from the desktop app', { exact: false })).toHaveCount(0);
+});
+
 test('an Antigravity session uses its own model and effort scale', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

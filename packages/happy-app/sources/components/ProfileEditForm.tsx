@@ -453,7 +453,7 @@ export function ProfileEditForm({
                                                     </View>
 
                         {codexAuthMethod === 'chatgpt' ? (
-                            canSignInToCodex ? (
+                            (codexAuth || canSignInToCodex) ? (
                             <View style={formStyles.codexAuthBox}>
                                 {codexAuth ? (
                                     <>
@@ -595,7 +595,7 @@ export function ProfileEditForm({
                                                     </View>
 
                         {agyAuthMethod === 'google' ? (
-                            canSignInToAgy ? (
+                            (agyAuth || canSignInToAgy) ? (
                             <View style={formStyles.codexAuthBox}>
                                 {agyAuth ? (
                                     <>

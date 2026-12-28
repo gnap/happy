@@ -202,11 +202,23 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                             ? <Ionicons name="checkmark" size={20} color={theme.colors.header.tint} />
                             : undefined}
                     />
-                    {profiles.map((profile) => (
+                    {profiles.map((profile) => {
+                        // Signed-in OAuth profiles carry their identity in the account reference;
+                        // showing that is more useful (and platform-independent) than a default
+                        // placeholder, especially where the provider login cannot be started.
+                        const oauthSummary = profile.codexConfig?.auth
+                            ? [t('profiles.codexSignedIn'), profile.codexConfig.auth.email, profile.codexConfig.auth.planType]
+                                .filter(Boolean).join(' · ')
+                            : profile.agyConfig?.auth
+                                ? [t('profiles.agySignedIn'), profile.agyConfig.auth.email, profile.agyConfig.auth.tier]
+                                    .filter(Boolean).join(' · ')
+                                : null;
+                        return (
                         <Item
                             key={profile.id}
                             title={profile.name}
-                            subtitle={profile.anthropicConfig?.baseUrl
+                            subtitle={oauthSummary
+                                || profile.anthropicConfig?.baseUrl
                                 || profile.openaiConfig?.baseUrl
                                 || profile.azureOpenAIConfig?.endpoint
                                 || profile.environmentVariables?.find(v => v.name.includes('URL') || v.name.includes('ENDPOINT'))?.value
@@ -225,7 +237,8 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                                 ? <Ionicons name="checkmark" size={20} color={theme.colors.header.tint} />
                                 : undefined}
                         />
-                    ))}
+                        );
+                    })}
                 </ItemGroup>
 
                 <ItemGroup>
