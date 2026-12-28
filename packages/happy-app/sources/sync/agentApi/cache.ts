@@ -21,7 +21,6 @@ const MAX_STATE_BYTES_NATIVE = 4_000_000;
 type StoredState = {
     v: number;
     savedAt: number;
-    byteLength: number;
     state: Pick<
         AgentApiSessionState,
         | 'sessionId'
@@ -154,20 +153,20 @@ export function saveAgentApiCachedState(sessionId: string, state: AgentApiSessio
     if (!mmkv || !state.bootstrap) return;
     const { sessions: maxSessions, bytes: maxBytes, perSession: maxPerSession } = getLimits();
     const snapshot = serializableState(state);
-    let json = JSON.stringify({ v: VERSION, savedAt: Date.now(), byteLength: 0, state: snapshot });
-    if (json.length > maxPerSession && snapshot.runs.length > 1) {
+    const savedAt = Date.now();
+    let stored: StoredState = { v: VERSION, savedAt, state: snapshot };
+    let finalJson = JSON.stringify(stored);
+    if (finalJson.length > maxPerSession && snapshot.runs.length > 1) {
         // Keep the newest runs; an older page is the first thing to lose when one session's
         // snapshot is too large for the synchronous cache.
         while (snapshot.runs.length > 1) {
             snapshot.runs = snapshot.runs.slice(1);
-            json = JSON.stringify({ v: VERSION, savedAt: Date.now(), byteLength: 0, state: snapshot });
-            if (json.length <= maxPerSession) break;
+            stored = { v: VERSION, savedAt, state: snapshot };
+            finalJson = JSON.stringify(stored);
+            if (finalJson.length <= maxPerSession) break;
         }
     }
-    if (json.length > maxPerSession) return;
-    const savedAt = Date.now();
-    const stored: StoredState = { v: VERSION, savedAt, byteLength: json.length, state: snapshot };
-    const finalJson = JSON.stringify(stored);
+    if (finalJson.length > maxPerSession) return;
     try {
         mmkv.set(keyFor(sessionId), finalJson);
     } catch {

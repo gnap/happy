@@ -287,16 +287,24 @@ export class AgentApiSessions {
         }
     }
 
-    /** Write the current snapshot at most once per quiet interval while the stream updates it. */
+    /**
+     * Write the snapshot once the stream has been quiet for a moment.
+     *
+     * Debounced rather than throttled: serializing a large transcript on the JS thread every
+     * fraction of a second while tokens stream made live updates stall. Switching away or losing
+     * the controller still saves immediately in `rememberState`; this timer only covers a session
+     * left open after it settles.
+     */
     private schedulePersist(sessionId: string, controller: AgentApiSessionController): void {
-        if (this.persistTimers.has(sessionId)) return;
+        const existing = this.persistTimers.get(sessionId);
+        if (existing !== undefined) clearTimeout(existing);
         const timer = setTimeout(() => {
             this.persistTimers.delete(sessionId);
             const active = this.active.get(sessionId);
             if (active?.controller !== controller) return;
             const state = this.readControllerState(controller);
             if (state) saveAgentApiCachedState(sessionId, state);
-        }, 600);
+        }, 1200);
         (timer as unknown as { unref?: () => void }).unref?.();
         this.persistTimers.set(sessionId, timer);
     }

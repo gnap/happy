@@ -322,6 +322,52 @@ function removePending(pending: AgentWireMessage[], ids: ReadonlySet<string>): A
     return next.length === pending.length ? pending : next;
 }
 
+/** A freshly sent optimistic bubble can outlive the controller that was streaming for it. */
+const PENDING_SNAPSHOT_GRACE_MS = 15 * 60_000;
+
+function messageIdsInRuns(runs: readonly AgentWireRun[]): Set<string> {
+    const ids = new Set<string>();
+    for (const run of runs) {
+        for (const message of run.messages ?? []) ids.add(message.id);
+    }
+    return ids;
+}
+
+/**
+ * Reconcile pending user bubbles when a bootstrap snapshot lands.
+ *
+ * The snapshot often lags an in-flight send (the legacy log projection only gains the message a
+ * moment later) and older daemons do not report queued messages in bootstrap at all. Replacing
+ * `pending` outright made the bubble disappear between controller recreation on a route change
+ * and the next snapshot. Keep recent optimistic sends until a run/snapshot actually adopts them;
+ * anything already present in a run is removed so it is not drawn twice.
+ */
+function reconcilePendingSnapshot(
+    previous: readonly AgentWireMessage[],
+    snapshot: readonly AgentWireMessage[] | null | undefined,
+    runs: readonly AgentWireRun[],
+    now: number,
+): AgentWireMessage[] {
+    const inRuns = messageIdsInRuns(runs);
+    const seen = new Set<string>();
+    const next: AgentWireMessage[] = [];
+    for (const message of previous) {
+        if (!message || typeof message.id !== 'string' || seen.has(message.id) || inRuns.has(message.id)) continue;
+        const createdAt = typeof message.createdAt === 'number' && Number.isFinite(message.createdAt)
+            ? message.createdAt
+            : now;
+        if (now - createdAt > PENDING_SNAPSHOT_GRACE_MS) continue;
+        seen.add(message.id);
+        next.push(normalizeMessageContent(message));
+    }
+    for (const message of snapshot ?? []) {
+        if (!message || typeof message.id !== 'string' || seen.has(message.id) || inRuns.has(message.id)) continue;
+        seen.add(message.id);
+        next.push(normalizeMessageContent(message));
+    }
+    return next;
+}
+
 function acceptPendingMessages(
     state: AgentApiSessionState,
     run: AgentWireRun,
@@ -646,12 +692,13 @@ export class AgentApiSessionStore {
             for (const question of bootstrap.questions ?? []) {
                 questions[question.id] = question;
             }
+            const snapshotPending = (bootstrap.pending ?? []).filter((message) => message.status === 'pending');
             this.setState({
                 ...this.state,
                 availability: 'available',
                 bootstrap,
                 runs: messages.runs,
-                pending: (bootstrap.pending ?? []).filter((message) => message.status === 'pending'),
+                pending: reconcilePendingSnapshot(this.state.pending, snapshotPending, messages.runs, this.now()),
                 questions,
                 loading: false,
                 error: null,
@@ -676,6 +723,7 @@ export class AgentApiSessionStore {
             this.setState({
                 ...this.state,
                 runs: merged.runs,
+                pending: removePending(this.state.pending, messageIdsInRuns(merged.runs)),
                 lastCursor: messages.cursor ?? this.state.lastCursor,
                 lastSyncedAt: this.now(),
                 hasMore: merged.preservedOlder ? this.state.hasMore : messages.hasMore,

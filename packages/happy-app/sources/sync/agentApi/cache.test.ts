@@ -67,7 +67,7 @@ describe('Agent API snapshot cache', () => {
     it('drops older runs when a snapshot exceeds its per-session budget', () => {
         const store = memoryStore();
         overrideHotWindowStore(store);
-        overrideAgentApiCacheLimitsForTests({ sessions: 8, bytes: 1_000_000, perSession: 900 });
+        overrideAgentApiCacheLimitsForTests({ sessions: 8, bytes: 1_000_000, perSession: 850 });
         const big = state('s1', ['old-1', 'old-2', 'new']);
         big.runs[2]!.messages = [{ id: 'm', role: 'agent', createdAt: 1, metadata: {}, content: [{ type: 'text', text: 'x'.repeat(200) }] }] as never;
         saveAgentApiCachedState('s1', big);
