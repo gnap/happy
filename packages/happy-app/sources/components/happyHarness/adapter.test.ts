@@ -594,6 +594,30 @@ describe('Happy Harness transcript adapter', () => {
         }
     });
 
+    it('skips sparse holes in content arrays left by older delta applications', () => {
+        const content: unknown[] = [];
+        content[0] = { type: 'tool_call', id: 'call-1', name: 'tool', status: 'completed', arguments: {}, result: 'ok' };
+        content[13] = { type: 'text', text: 'The sub-agent finished' };
+        const run: AgentWireRun = {
+            id: 'turn:sparse',
+            status: 'running',
+            startedAt: 100,
+            messages: [message({
+                id: 'assistant-sparse',
+                role: 'agent',
+                content: content as any,
+                runId: 'turn:sparse',
+            })],
+        };
+        expect(() => buildHappyHarnessRows(state([run]))).not.toThrow();
+        const rows = buildHappyHarnessRows(state([run]));
+        const text = rows.find((row) => row.kind === 'message' && row.message.kind === 'agent-text');
+        expect(text?.kind).toBe('message');
+        if (text?.kind === 'message' && text.message.kind === 'agent-text') {
+            expect(text.message.text).toBe('The sub-agent finished');
+        }
+    });
+
     it('keeps retired ui, action and quick_replies blocks as opaque history rows', () => {
         const run: AgentWireRun = {
             id: 'turn:legacy',

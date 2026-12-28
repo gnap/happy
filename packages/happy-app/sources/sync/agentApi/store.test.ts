@@ -271,6 +271,93 @@ describe('reduceAgentApiEvent', () => {
         expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello world' });
     });
 
+    it('clamps a delta past missing blocks instead of creating sparse content', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: 'turn:t1',
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'tool_call', id: 'call-1', name: 'tool', status: 'completed', arguments: {}, result: 'ok' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '2',
+            payload: {
+                runId: 'turn:t1',
+                seq: 2,
+                messageId: 'assistant-1',
+                blockIndex: 13,
+                offset: 0,
+                append: 'The sub-agent finished',
+            },
+        });
+        const content = state.runs[0]!.messages![0]!.content as unknown[];
+        expect(Object.keys(content)).toEqual(['0', '1']);
+        expect(content.every((block) => block && typeof (block as { type?: unknown }).type === 'string')).toBe(true);
+        expect(content[1]).toEqual({ type: 'text', text: 'The sub-agent finished' });
+    });
+
+    it('ignores a stale updated snapshot after a newer message sequence', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: 'turn:t1',
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.updated',
+            cursor: '2',
+            payload: {
+                runId: 'turn:t1',
+                seq: 5,
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Hello world' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.updated',
+            cursor: '3',
+            payload: {
+                runId: 'turn:t1',
+                seq: 4,
+                message: {
+                    id: 'assistant-1',
+                    role: 'agent',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Hello' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        expect(state.runs[0]!.messages![0]!.content[0]).toEqual({ type: 'text', text: 'Hello world' });
+    });
+
     it('moves an accepted optimistic user message into the started run without leaving an empty run', () => {
         let state = createAgentApiInitialState('agent-1');
         state = reduceAgentApiEvent(state, {

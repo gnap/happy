@@ -83,15 +83,34 @@ function snapshotCursor(bootstrapCursor: string | null | undefined, messagesCurs
     return messagesCursor;
 }
 
+function normalizeMessageContent(message: AgentWireMessage): AgentWireMessage {
+    const raw = (message as { content?: unknown }).content;
+    if (!Array.isArray(raw)) {
+        return { ...message, content: [] };
+    }
+    const content = raw.filter((block): block is AgentWireBlock =>
+        block !== null && block !== undefined && typeof block === 'object');
+    return content.length === raw.length ? message : { ...message, content };
+}
+
+function normalizeRun(run: AgentWireRun): AgentWireRun {
+    if (!run.messages) return run;
+    return {
+        ...run,
+        messages: run.messages.map(normalizeMessageContent),
+    };
+}
+
 function mergeRun(existing: AgentWireRun | undefined, incoming: AgentWireRun): AgentWireRun {
-    if (!existing) return { ...incoming, messages: incoming.messages ? [...incoming.messages] : incoming.messages };
+    const normalized = normalizeRun(incoming);
+    if (!existing) return { ...normalized, messages: normalized.messages ? [...normalized.messages] : normalized.messages };
     return {
         ...existing,
-        ...incoming,
+        ...normalized,
         // A run update often omits (or sends an empty) message list; never wipe a loaded
         // transcript with it. A non-empty incoming list is authoritative.
-        messages: incoming.messages !== undefined && incoming.messages !== null && incoming.messages.length > 0
-            ? [...incoming.messages]
+        messages: normalized.messages !== undefined && normalized.messages !== null && normalized.messages.length > 0
+            ? [...normalized.messages]
             : existing.messages,
     };
 }
@@ -165,13 +184,14 @@ function upsertMessage(
     runId?: string | null,
     now = Date.now(),
 ): AgentWireRun[] {
-    const originalIndex = findRunIndexForMessage(runs, message, runId);
+    const normalized = normalizeMessageContent(message);
+    const originalIndex = findRunIndexForMessage(runs, normalized, runId);
     const targetId = originalIndex !== -1
         ? runs[originalIndex]!.id
-        : (runId ?? message.runId ?? `run:${message.id}`);
+        : (runId ?? normalized.runId ?? `run:${normalized.id}`);
     const withoutDuplicate = runs.map((run) => {
-        if (!run.messages?.some((item) => item.id === message.id)) return run;
-        return { ...run, messages: run.messages.filter((item) => item.id !== message.id) };
+        if (!run.messages?.some((item) => item.id === normalized.id)) return run;
+        return { ...run, messages: run.messages.filter((item) => item.id !== normalized.id) };
     });
     let targetIndex = withoutDuplicate.findIndex((run) => run.id === targetId);
     if (targetIndex === -1) {
@@ -180,7 +200,7 @@ function upsertMessage(
         const synthetic: AgentWireRun = {
             id: targetId,
             status: 'running',
-            startedAt: message.createdAt ?? now,
+            startedAt: normalized.createdAt ?? now,
             messages: [],
         };
         targetIndex = withoutDuplicate.length;
@@ -188,8 +208,10 @@ function upsertMessage(
     }
     const target = withoutDuplicate[targetIndex]!;
     const messages = [...(target.messages ?? [])];
-    const messageIndex = messages.findIndex((item) => item.id === message.id);
-    const nextMessage = messageIndex === -1 ? message : { ...messages[messageIndex], ...message };
+    const messageIndex = messages.findIndex((item) => item.id === normalized.id);
+    const nextMessage = messageIndex === -1
+        ? normalized
+        : normalizeMessageContent({ ...messages[messageIndex]!, ...normalized });
     if (messageIndex === -1) messages.push(nextMessage);
     else messages[messageIndex] = nextMessage;
     const next = [...withoutDuplicate];
@@ -235,8 +257,15 @@ function applyDelta(
         } as AgentWireMessage;
         return { ...state, runs: upsertMessage(runs, message, payload.runId, createdAt), messageEventSeq: nextSeq };
     }
-    const nextContent = [...existing.content];
-    const current = nextContent[payload.blockIndex];
+    const existingContent = normalizeMessageContent(existing).content;
+    const nextContent = [...existingContent];
+    // A skipped snapshot or replayed stream can leave us without the intermediate blocks. Never
+    // write into the hole — a sparse content array later crashes every block walker. Clamp the
+    // late delta to the next dense slot; the next partial/updated snapshot repairs the middle.
+    const blockIndex = payload.blockIndex >= 0 && payload.blockIndex <= nextContent.length
+        ? payload.blockIndex
+        : nextContent.length;
+    const current = nextContent[blockIndex];
     if (
         current
         && (current.type === 'text' || current.type === 'reasoning')
@@ -257,7 +286,7 @@ function applyDelta(
             return { ...current, text: nextText } as AgentWireBlock;
         })()
         : ({ type: 'text', text: payload.append } as AgentWireBlock);
-    nextContent[payload.blockIndex] = nextBlock;
+    nextContent[blockIndex] = nextBlock;
     return {
         ...state,
         runs: upsertMessage(runs, { ...existing, content: nextContent }, payload.runId ?? existing.runId),
@@ -326,10 +355,16 @@ function applyKnownEvent(
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             const { message, runId } = event.payload;
             const seq = typeof event.payload.seq === 'number' ? event.payload.seq : undefined;
+            if (event.type === 'message.partial' && message.role !== 'agent') {
+                return { ...state, lastCursor: cursor };
+            }
+            // Both partial and updated carry the producer's per-message sequence. A late snapshot
+            // from a replayed stream must not rewind content a newer delta already advanced.
             if (
-                event.type === 'message.partial'
-                && (message.role !== 'agent'
-                    || (seq !== undefined && state.messageEventSeq[message.id] !== undefined && seq <= state.messageEventSeq[message.id]!))
+                (event.type === 'message.partial' || event.type === 'message.updated')
+                && seq !== undefined
+                && state.messageEventSeq[message.id] !== undefined
+                && seq <= state.messageEventSeq[message.id]!
             ) {
                 return { ...state, lastCursor: cursor };
             }
@@ -341,12 +376,15 @@ function applyKnownEvent(
                 return {
                     ...state,
                     runs: withoutRunRow,
-                    pending: upsertPending(state.pending, message),
+                    pending: upsertPending(state.pending, normalizeMessageContent(message)),
                     lastCursor: cursor,
                     messageEventSeq: nextSeq,
                 };
             }
-            const nextMessage = (message.runId ?? runId) ? { ...message, ...(message.runId ? {} : { runId: runId ?? null }) } : message;
+            const normalized = normalizeMessageContent(message);
+            const nextMessage = (normalized.runId ?? runId)
+                ? { ...normalized, ...(normalized.runId ? {} : { runId: runId ?? null }) }
+                : normalized;
             return {
                 ...state,
                 runs: upsertMessage(state.runs, nextMessage, runId),
@@ -541,8 +579,8 @@ export class AgentApiSessionStore {
                 ...options.initialState,
                 sessionId: options.sessionId,
                 questions: { ...options.initialState.questions },
-                pending: [...options.initialState.pending],
-                runs: [...options.initialState.runs],
+                pending: options.initialState.pending.map(normalizeMessageContent),
+                runs: options.initialState.runs.map(normalizeRun),
                 messageEventSeq: { ...options.initialState.messageEventSeq },
                 loading: false,
             }
