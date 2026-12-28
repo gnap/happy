@@ -2309,6 +2309,75 @@ describe('lanServer Happy Harness Agent API', () => {
         }
     });
 
+    it('forwards direct slash command invocations with encoded names and a 202 cursor response', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: any }> = [];
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            if (request.op !== 'invokeSlashCommand') return { ok: false, error: 'bad op', reason: 'invalid' };
+            if (request.name === 'missing') return { ok: false, error: 'Unknown slash command "missing".', reason: 'absent' };
+            if (request.name === 'busy') return { ok: false, error: 'compaction is already running', reason: 'conflict' };
+            return {
+                ok: true,
+                result: {
+                    agent: { id: sessionId, workspaceId: '/work/happy', status: 'idle' },
+                    profiles: [],
+                    slashCommands: [{ name: request.name, hasArguments: true, description: 'Skill', kind: 'skill' }],
+                    command: { name: request.name, hasArguments: true, description: 'Skill', kind: 'skill' },
+                },
+            };
+        };
+        const jsonHeaders = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        });
+        const mode = {
+            providerId: 'happy',
+            modelId: 'mock-model',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        try {
+            await start();
+            const token = await getToken();
+            const invoked = await fetch(url('/v0/agents/happy-1/slash-commands/review%3Aauth'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ arguments: 'focus on auth', mode, mutationId: 'm1' }),
+            });
+            expect(invoked.status).toBe(202);
+            expect(await invoked.json()).toMatchObject({
+                command: { name: 'review:auth', kind: 'skill' },
+                slashCommands: [{ name: 'review:auth' }],
+                cursor: expect.any(String),
+            });
+            expect(calls[0]).toEqual({
+                sessionId: 'happy-1',
+                request: {
+                    op: 'invokeSlashCommand',
+                    name: 'review:auth',
+                    body: { arguments: 'focus on auth', mode, mutationId: 'm1' },
+                },
+            });
+            expect((await fetch(url('/v0/agents/happy-1/slash-commands/missing'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ mode }),
+            })).status).toBe(404);
+            expect((await fetch(url('/v0/agents/happy-1/slash-commands/busy'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ mode }),
+            })).status).toBe(409);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
     it('forwards draft, mode, official question, retry/switch and sub-agent addressed operations', async () => {
         SESSIONS.push(HAPPY_SESSION);
         const calls: Array<{ sessionId: string; request: any }> = [];

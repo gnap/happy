@@ -11,8 +11,9 @@ export type AgentApiRequest =
   | { op: 'getPendingQuestion'; subagent?: string }
   | { op: 'retryFailedTurn'; subagent?: string; messageId: string; body?: unknown }
   | { op: 'switchAndContinue'; subagent?: string; messageId: string; body?: unknown }
-  | { op: 'compact'; subagent?: string };
+  | { op: 'compact'; subagent?: string }
+  | { op: 'invokeSlashCommand'; name: string; body: unknown; subagent?: string };
 
 export type AgentApiResponse =
   | { ok: true; result?: unknown }
-  | { ok: false; error: string; reason?: 'absent' | 'forbidden' | 'timeout' | 'error' | 'invalid' };
+  | { ok: false; error: string; reason?: 'absent' | 'conflict' | 'forbidden' | 'timeout' | 'error' | 'invalid' };

@@ -1144,6 +1144,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ? 501
       : answer.reason === 'forbidden'
         ? 403
+        : answer.reason === 'conflict'
+          ? 409
         : answer.reason === 'invalid'
           ? 400
         : answer.reason === 'absent'
@@ -1209,6 +1211,31 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const answer = await callAgentApi(agentId, { op: 'send', body: request.body, ...withSubagentQuery(request) });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
     return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/slash-commands/:name', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, name } = request.params as { agentId: string; name: string };
+    let commandName: string;
+    try {
+      commandName = decodeURIComponent(name);
+    } catch {
+      return reply.code(400).send({ error: 'invalid slash command name' });
+    }
+    if (!commandName) {
+      return reply.code(400).send({ error: 'invalid slash command name' });
+    }
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'invokeSlashCommand',
+      name: commandName,
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.code(202).send(withAgentApiCursor(answer.result ?? {}, cursor));
   });
 
   app.post('/v0/agents/:agentId/abort', async (request, reply) => {

@@ -99,6 +99,34 @@ function appPermissionMode(mode: unknown): MessageMeta['permissionMode'] | undef
   }
 }
 
+const MAX_SLASH_COMMAND_ARGUMENTS_LENGTH = 1_000_000;
+
+function parseAgentWireMode(value: unknown): AgentWireMode | null {
+  const mode = asRecord(value);
+  if (!mode) return null;
+  if (typeof mode.providerId !== 'string'
+    || typeof mode.modelId !== 'string'
+    || typeof mode.effort !== 'string') {
+    return null;
+  }
+  if (mode.permissionMode !== 'read_only'
+    && mode.permissionMode !== 'workspace_write'
+    && mode.permissionMode !== 'auto'
+    && mode.permissionMode !== 'full_access') {
+    return null;
+  }
+  if (mode.serviceTier !== undefined && mode.serviceTier !== null && typeof mode.serviceTier !== 'string') {
+    return null;
+  }
+  return {
+    providerId: mode.providerId,
+    modelId: mode.modelId,
+    effort: mode.effort,
+    serviceTier: typeof mode.serviceTier === 'string' ? mode.serviceTier : null,
+    permissionMode: mode.permissionMode,
+  };
+}
+
 function userMessageFromSendBody(input: unknown): UserMessage | null {
   const body = asRecord(input) as SendBody | null;
   if (!body) return null;
@@ -500,8 +528,106 @@ export class HappyHarnessAgentApi {
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
         }
+      case 'invokeSlashCommand':
+        return await this.invokeSlashCommand(request);
       default:
         return { ok: false, error: 'unknown agent api operation', reason: 'invalid' };
+    }
+  }
+
+  private async invokeSlashCommand(
+    request: Extract<AgentApiRequest, { op: 'invokeSlashCommand' }>,
+  ): Promise<AgentApiResponse> {
+    const name = request.name.trim();
+    const body = asRecord(request.body);
+    if (!body) {
+      return { ok: false, error: 'slash command invocation requires a JSON object', reason: 'invalid' };
+    }
+    const mode = parseAgentWireMode(body.mode);
+    if (!mode) {
+      return { ok: false, error: 'slash command invocation requires a valid mode', reason: 'invalid' };
+    }
+    if (body.mutationId !== undefined && typeof body.mutationId !== 'string') {
+      return { ok: false, error: 'mutationId must be a string', reason: 'invalid' };
+    }
+    let args: string | undefined;
+    if (Object.prototype.hasOwnProperty.call(body, 'arguments')) {
+      if (typeof body.arguments !== 'string') {
+        return { ok: false, error: 'arguments must be a string', reason: 'invalid' };
+      }
+      if (body.arguments.length > MAX_SLASH_COMMAND_ARGUMENTS_LENGTH) {
+        return { ok: false, error: 'arguments are too long', reason: 'invalid' };
+      }
+      args = body.arguments;
+    }
+    const commands = this.options.getSlashCommands?.(request.subagent) ?? [];
+    const command = commands.find((candidate) => candidate.name === name);
+    if (!command) {
+      return { ok: false, error: `Unknown slash command "${name}".`, reason: 'absent' };
+    }
+    if (!command.hasArguments && args !== undefined) {
+      return { ok: false, error: `The /${name} command does not accept arguments.`, reason: 'invalid' };
+    }
+    try {
+      if (command.kind === 'compaction') {
+        if (!this.options.compact) throw new Error('compaction is unavailable');
+        await this.options.compact(request.subagent);
+      } else {
+        const trimmedArgs = args?.trim();
+        const text = trimmedArgs ? `/${command.name} ${trimmedArgs}` : `/${command.name}`;
+        const meta: MessageMeta & { [key: string]: unknown } = {
+          model: mode.modelId,
+          effort: mode.effort,
+          ...(mode.serviceTier !== null ? { serviceTier: mode.serviceTier } : {}),
+        };
+        const permissionMode = appPermissionMode(mode.permissionMode);
+        if (permissionMode) meta.permissionMode = permissionMode;
+        const content: UserMessage['content'] = command.kind === 'skill'
+          ? {
+              type: 'content',
+              blocks: [
+                { type: 'text', text },
+                { type: 'tool_call_request', name: 'read_skill', arguments: { name: command.name } },
+              ],
+            }
+          : { type: 'text', text };
+        const message: UserMessage = {
+          role: 'user',
+          content,
+          localKey: randomUUID(),
+          ...(Object.keys(meta).length > 0 ? { meta: meta as MessageMeta } : {}),
+        };
+        if (request.subagent) {
+          if (!this.options.deliverSubagentMessage) throw new Error('sub-agent messaging is unavailable');
+          await this.options.deliverSubagentMessage(request.subagent, message, { delivery: 'queue', mode });
+        } else {
+          await this.options.deliverUserMessage(message, { delivery: 'queue', mode });
+        }
+      }
+      const snapshot = this.bootstrap(request.subagent);
+      if (!snapshot) {
+        return { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
+      return {
+        ok: true,
+        result: {
+          agent: snapshot.agent,
+          profiles: [],
+          slashCommands: this.options.getSlashCommands?.(request.subagent) ?? commands,
+          command,
+        },
+      };
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: text,
+        reason: /busy|already running|in progress|concurrent/i.test(text)
+          ? 'conflict'
+          : /not found|no such sub-?agent/i.test(text)
+            ? 'absent'
+            : 'error',
+      };
     }
   }
 

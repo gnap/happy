@@ -1017,6 +1017,47 @@ describe('relay Agent API streaming', () => {
         expect(old.frames.some((f) => f.t === 'http' || f.t === 'shttp-open')).toBe(false);
     });
 
+    it('forwards direct slash-command POSTs over the generic HTTP bridge', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'http') {
+                d.ws.send(JSON.stringify({
+                    t: 'http-res',
+                    id: msg.id,
+                    status: 202,
+                    headers: { 'content-type': 'application/json' },
+                    body: Buffer.from(JSON.stringify({
+                        path: msg.path,
+                        body: JSON.parse(Buffer.from(msg.body, 'base64').toString()),
+                    })).toString('base64'),
+                }));
+            }
+        });
+        const mode = {
+            providerId: 'happy',
+            modelId: 'mock-model',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        const res = await fetch(
+            `http://127.0.0.1:${relay.port}/r/${d.tag}/v0/agents/agent-1/slash-commands/review%3Aauth`,
+            {
+                method: 'POST',
+                headers: { authorization: 'Bearer test', 'content-type': 'application/json' },
+                body: JSON.stringify({ arguments: 'focus on auth', mode }),
+            },
+        );
+        expect(res.status).toBe(202);
+        expect(await res.json()).toMatchObject({
+            path: '/v0/agents/agent-1/slash-commands/review%3Aauth',
+            body: { arguments: 'focus on auth', mode },
+        });
+    });
+
     it('streams the official /v0/events/stream path through shttp frames', async () => {
         relay = startRelay({ port: 0 });
         const d = await connectDaemon(relay.port, undefined, true, undefined, ['agent-api-sse']);

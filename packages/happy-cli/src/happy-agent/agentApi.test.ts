@@ -224,6 +224,83 @@ describe('HappyHarnessAgentApi', () => {
         });
     });
 
+    it('invokes slash commands directly with mode and returns the command catalog', async () => {
+        const slashCommands = [
+            { name: 'compact', hasArguments: false, description: 'Compact', kind: 'compaction' },
+            { name: 'goal', hasArguments: true, description: 'Goal' },
+            { name: 'dev-loop', hasArguments: true, description: 'Skill', kind: 'skill' },
+        ];
+        const compact = vi.fn(async () => {});
+        const { api, delivered } = makeApi({
+            getSlashCommands: () => slashCommands,
+            compact,
+        });
+
+        const compacted = await api.handle({
+            op: 'invokeSlashCommand',
+            name: 'compact',
+            body: { mode },
+        });
+        expect(compacted.ok).toBe(true);
+        if (compacted.ok) {
+            expect(compacted.result).toMatchObject({
+                agent: { id: 'session-1' },
+                profiles: [],
+                slashCommands,
+                command: slashCommands[0],
+            });
+        }
+        expect(compact).toHaveBeenCalledWith(undefined);
+        expect(delivered).toHaveLength(0);
+
+        const skill = await api.handle({
+            op: 'invokeSlashCommand',
+            name: 'dev-loop',
+            body: {
+                arguments: 'check the cache',
+                mode: { ...mode, modelId: 'mock-model', permissionMode: 'full_access' },
+            },
+        });
+        expect(skill.ok).toBe(true);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]).toMatchObject({
+            role: 'user',
+            content: {
+                type: 'content',
+                blocks: [
+                    { type: 'text', text: '/dev-loop check the cache' },
+                    { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'dev-loop' } },
+                ],
+            },
+            meta: {
+                model: 'mock-model',
+                permissionMode: 'bypassPermissions',
+            },
+        });
+
+        const goal = await api.handle({
+            op: 'invokeSlashCommand',
+            name: 'goal',
+            body: { arguments: 'ship it', mode },
+        });
+        expect(goal.ok).toBe(true);
+        expect(delivered[1]).toMatchObject({
+            content: { type: 'text', text: '/goal ship it' },
+        });
+
+        expect(await api.handle({ op: 'invokeSlashCommand', name: 'missing', body: { mode } }))
+            .toMatchObject({ ok: false, reason: 'absent' });
+        expect(await api.handle({
+            op: 'invokeSlashCommand',
+            name: 'compact',
+            body: { arguments: 'not allowed', mode },
+        })).toMatchObject({ ok: false, reason: 'invalid' });
+        expect(await api.handle({ op: 'invokeSlashCommand', name: 'compact', body: {} }))
+            .toMatchObject({ ok: false, reason: 'invalid' });
+        expect(await api.handle({ op: 'invokeSlashCommand', name: 'dev-loop', body: { mode, arguments: 4 } }))
+            .toMatchObject({ ok: false, reason: 'invalid' });
+    });
+
     it('serves pending questions in bootstrap and answers them through the question op', async () => {
         const question = {
             id: 'q1',
