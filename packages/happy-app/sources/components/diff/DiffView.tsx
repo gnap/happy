@@ -248,7 +248,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
                     <View
                         key={`line-${hunkIndex}-${lineIndex}`}
                         testID={`diffview-row-${hunkIndex}-${lineIndex}`}
-                        style={[lineRowStyle, { backgroundColor: bgColor }]}
+                        style={[
+                            lineRowStyle,
+                            { backgroundColor: bgColor },
+                            ...(!wrapLines ? [{ height: DIFF_LINE_HEIGHT }] : []),
+                        ]}
                     >
                         {showLineNumbers && (
                             <View testID={`diffview-gutter-${hunkIndex}-${lineIndex}`} style={gutterStyle}>

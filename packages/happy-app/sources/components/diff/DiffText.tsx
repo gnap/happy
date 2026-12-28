@@ -134,6 +134,9 @@ export const DiffText = React.memo(function DiffText({
                             alignItems: 'flex-start',
                             backgroundColor,
                             paddingRight: 8,
+                            // Lock the shared row rhythm outside wrap mode so browser font metrics
+                            // cannot round one line to 21px and break the inspector/tool parity.
+                            ...(!wrapLines && codeLine ? { height: DIFF_LINE_HEIGHT } : {}),
                             ...(line.kind === 'hunk' ? { paddingVertical: 6 } : {}),
                             borderLeftWidth: line.kind === 'added' || line.kind === 'removed' ? 3 : 0,
                             borderLeftColor: line.kind === 'added'
