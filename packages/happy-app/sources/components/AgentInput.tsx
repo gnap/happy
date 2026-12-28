@@ -114,7 +114,9 @@ interface AgentInputProps {
         goal?: { status: GoalStatus; condition: string } | null;
     };
     autocompletePrefixes: string[];
-    autocompleteSuggestions: (query: string) => Promise<{ key: string, text: string, component: React.ElementType }[]>;
+    autocompleteSuggestions: (query: string) => Promise<{ key: string, text: string, component: React.ElementType, run?: boolean, command?: string }[]>;
+    /** Runs a no-argument slash command picked from the palette (Happy Harness). */
+    onSuggestionRun?: (suggestion: { text: string; command?: string }) => void;
     usageData?: {
         inputTokens?: number;
         outputTokens?: number;
@@ -651,6 +653,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         const suggestion = suggestions[index];
 
+        if (suggestion.run && props.onSuggestionRun) {
+            inputRef.current.setTextAndSelection('', { start: 0, end: 0 });
+            props.onSuggestionRun({
+                text: suggestion.text,
+                ...(suggestion.command ? { command: suggestion.command } : {}),
+            });
+            hapticsLight();
+            return;
+        }
+
         // Apply the suggestion
         const result = applySuggestion(
             inputState.text,
@@ -670,7 +682,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         // Small haptic feedback
         hapticsLight();
-    }, [suggestions, inputState, props.autocompletePrefixes]);
+    }, [suggestions, inputState, props.autocompletePrefixes, props.onSuggestionRun]);
 
     // Settings modal state
     const [showSettings, setShowSettings] = React.useState(false);

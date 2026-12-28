@@ -718,6 +718,35 @@ describe('AgentApiSessionStore', () => {
         expect(store.getState().availability).toBe('available');
     });
 
+    it('keeps a skill tool_call_request in the optimistic pending message', async () => {
+        const calls: Array<{ url: string; body: unknown }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+            calls.push({ url, body });
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.endsWith('/send')) return new Response(JSON.stringify({ cursor: '2' }), { status: 200 });
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        await store.send({
+            id: 'local-skill',
+            text: '/code-review the cache',
+            delivery: 'steer',
+            mode,
+            content: [{ type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } }],
+        });
+        expect(store.getState().pending[0]?.content).toEqual([
+            { type: 'text', text: '/code-review the cache' },
+            { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+        ]);
+        expect(calls.find((call) => call.url.endsWith('/send'))?.body).toMatchObject({
+            content: [{ type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } }],
+        });
+    });
+
     it('rolls back the optimistic pending bubble when a send is refused', async () => {
         const fetchImpl = vi.fn(async (url: string) => {
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });

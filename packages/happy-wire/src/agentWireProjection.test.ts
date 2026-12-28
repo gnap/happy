@@ -109,6 +109,26 @@ describe('projectLegacySessionToAgentWire', () => {
         expect(content[2]).toMatchObject({ type: 'file', name: 'notes.pdf', mimeType: 'application/pdf', data: 'ZGVm' });
     });
 
+    it('keeps a user skill tool_call_request in the projected user message', () => {
+        const runs = projectLegacySessionToAgentWire([{
+            id: 'u1', at: 1,
+            body: {
+                role: 'user',
+                content: {
+                    type: 'content',
+                    blocks: [
+                        { type: 'text', text: '/code-review' },
+                        { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+                    ],
+                },
+            },
+        }]);
+        expect(runs[0]!.messages?.[0]?.content).toEqual([
+            { type: 'text', text: '/code-review' },
+            { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+        ]);
+    });
+
     it('projects a child subagent stream with the same run id shape as live events', () => {
         const runs = projectLegacySessionToAgentWire([
             {

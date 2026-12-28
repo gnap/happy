@@ -12,7 +12,7 @@ interface CommandSuggestionProps {
 
 export const CommandSuggestion = React.memo(({ command, description }: CommandSuggestionProps) => {
     return (
-        <View style={styles.suggestionContainer}>
+        <View testID={`command-suggestion-${command}`} style={styles.suggestionContainer}>
             <Text 
                 style={[styles.commandText, { marginRight: description ? 12 : 0 }]}
             >

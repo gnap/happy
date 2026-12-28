@@ -7,6 +7,8 @@ export async function getCommandSuggestions(sessionId: string, query: string): P
     key: string;
     text: string;
     component: React.ComponentType;
+    run?: boolean;
+    command?: string;
 }[]> {
     // Remove the "/" prefix for searching
     const searchTerm = query.slice(1);
@@ -19,6 +21,8 @@ export async function getCommandSuggestions(sessionId: string, query: string): P
         return commands.map((cmd: CommandItem) => ({
             key: `cmd-${cmd.command}`,
             text: `/${cmd.command}`,
+            ...(cmd.runOnSelect ? { run: true } : {}),
+            command: cmd.command,
             component: () => React.createElement(CommandSuggestion, {
                 command: cmd.command,
                 description: cmd.description
@@ -64,6 +68,8 @@ export async function getSuggestions(sessionId: string, query: string): Promise<
     key: string;
     text: string;
     component: React.ComponentType;
+    run?: boolean;
+    command?: string;
 }[]> {
     console.log('💡 getSuggestions called with query:', JSON.stringify(query));
     

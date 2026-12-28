@@ -722,6 +722,15 @@ export class AgentApiSessionStore {
                         ...(typeof record.width === 'number' ? { width: record.width } : {}),
                         ...(typeof record.height === 'number' ? { height: record.height } : {}),
                     } as AgentWireBlock);
+                } else if (record.type === 'tool_call_request' && typeof record.name === 'string') {
+                    const args = record.arguments && typeof record.arguments === 'object' && !Array.isArray(record.arguments)
+                        ? record.arguments as Record<string, unknown>
+                        : undefined;
+                    blocks.push({
+                        type: 'tool_call_request',
+                        name: record.name,
+                        ...(args ? { arguments: args } : {}),
+                    } as AgentWireBlock);
                 } else if (record.type === 'file' && typeof record.name === 'string' && typeof record.mimeType === 'string') {
                     blocks.push({
                         type: 'file',

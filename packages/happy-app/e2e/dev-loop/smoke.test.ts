@@ -744,6 +744,36 @@ test('the stop control is neutral, rounded, and long-press only', async ({ conte
     await screenshot(page, 'composer-stop');
 });
 
+test('the slash command palette runs no-arg commands and inserts skill commands', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/slash-commands');
+
+    await expect(page.getByTestId('slash-command-demo')).toBeVisible({ timeout: 60_000 });
+    const input = page.getByTestId('composer-input');
+    await input.click();
+    await input.fill('/');
+
+    await expect(page.getByTestId('command-suggestion-code-review')).toBeVisible();
+    await expect(page.getByTestId('command-suggestion-code-review')).toContainText('Review changes carefully');
+    await expect(page.getByTestId('command-suggestion-compact')).toBeVisible();
+    await screenshot(page, 'slash-command-palette');
+
+    await page.getByTestId('command-suggestion-compact').click();
+    await expect(page.getByTestId('slash-command-status')).toHaveText('Ran /compact immediately');
+    await expect(input).toHaveValue('');
+
+    await input.fill('/');
+    await expect(page.getByTestId('command-suggestion-code-review')).toBeVisible();
+    await page.getByTestId('command-suggestion-code-review').click();
+    await expect(input).toHaveValue('/code-review ');
+    await screenshot(page, 'slash-command-skill-inserted');
+
+    await input.fill('/code-review fix the cache');
+    await page.getByTestId('composer-primary-action').click();
+    await expect(page.getByTestId('slash-command-status'))
+        .toHaveText('Sent "/code-review fix the cache" · read_skill(code-review)');
+});
+
 test('settings groups use the flat item rhythm', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/settings');
