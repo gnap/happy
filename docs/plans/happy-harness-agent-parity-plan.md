@@ -1,11 +1,34 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环完成。**
+**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环完成；本地 daemon 部署与真实 Happy Harness 会话 Agent API 验证通过；剩余项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
 - **Claude / Claude Agent SDK 相关扩展能力暂缓**：本轮先完成现有 CLI/daemon 的部署与真实 Happy Harness 会话验证，再继续盘点剩余项；不把 Claude 相关扩展列为当前优先级。
 - **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：分别依赖官方 Happy Agent secret vault、Happy Cloud endpoint/SSH/git/env secret 与插件设置能力；当前 AgentWire 契约不提供 artifact/host/server action，消息内嵌继续禁用。
+
+## 剩余计划（2026-12-28 盘点）
+
+以下只列本轮 Happy Harness parity 剩余项；已完成的 Phase 0–5 / P1/P2 项见 §4 Gap Board 和 §8 进度记录。
+
+| 项 | 状态 | 说明 / 下一步 |
+|---|---|---|
+| Dev-loop 缓存 fixture 行缺失，全量 Web 套件未收口 | 待修（验证环境） | `happy-dev-cache-claude` 行未出现在当前列表，全量 Web 套件在 67 passed 后停止；需重置/重建旧 cache fixture 或修正 dev-loop 重播种时间戳后重跑 `yarn test:e2e:dev-loop`。 |
+| 真实 App 内 skills slash UI 验收 | 待做（非阻塞） | API 已在真实会话 `cmxrkc7a0j4d8012ab3mh5fdw` 验证通过；下一步在 App 打开该会话，确认 `/` 面板显示 `dev-loop`（skill）、选择插入 `/dev-loop `、发送产生 `read_skill`。 |
+| 全量 iOS Maestro Happy Harness 回归 | 待做（非阻塞） | 本里程碑已跑 `slash-commands-fixture.yml`；可补跑现有 Happy Harness question/permission/subagent/presentations/transcript flows。 |
+| 官方 `POST /v0/agents/:id/slash-commands/:name` 直达路由 | 未实现（当前 App 不需要） | 当前 App 通过 `/send` + `tool_call_request` 完成 skill 执行；如外部官方客户端需要直达 slash endpoint，再补 daemon/LAN/relay 转发与契约测试。 |
+| image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
+| artifact update | 阻塞于密钥 | CLI 不持有 account 私钥，当前只支持 create；需要设计 CLI 侧密钥/服务端能力后再做。 |
+| Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | 依赖官方 Happy Agent secret vault、Happy Cloud secret 与插件设置能力；消息内嵌继续禁用。 |
+| Claude / Claude Agent SDK 相关扩展 | 暂缓 | 用户 2026-12-28 指示本轮不扩展；不列入当前交付。 |
+| 官方 Desktop 独立 Task/Team 协作模型 | 范围外 | 不属于本轮 Happy Harness Agent API parity。 |
+| 非 Happy Harness 直连 harness 迁移（Claude Code / Codex / Cursor / Gemini / ACP） | 范围外 | 保持 legacy session protocol / reducer / renderer，不调用新 Agent API。 |
+
+### 下一步建议顺序
+
+1. 先修 dev-loop cache fixture / 重跑全量 Web 套件，恢复验证基线（若需要可在 App 中补做真实会话 UI 验收）。
+2. 再用真实会话在 App/Desktop 验收 skills slash 的 UI 行为（目录、选择、发送、`read_skill` 展示）。
+3. 对契约外项等官方 AgentWire / artifact / host / Cloud 能力明确后再立项；Claude 扩展与 Gen UI secret/plugin 保持暂缓。
 
 ## 1. 范围与边界
 
