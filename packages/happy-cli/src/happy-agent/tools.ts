@@ -1,8 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 
+import { createId } from '@paralleldrive/cuid2';
 import { agentEnvironment, agentId, agentPermissionMode, defineAgentTool, type AnyAgentTool } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
 import type { Context } from '@steve.kite/stdlib';
@@ -331,18 +332,20 @@ export interface HappyHarnessToolsOptions {
 
 export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}): AnyAgentTool[] {
     if (options.surface === 'claude') {
-        return createClaudeSurfaceTools(options.sandbox);
+        return createClaudeSurfaceTools(options.sandbox, options.processes);
     }
     if (options.surface === 'codex') {
         return createCodexSurfaceTools(options.sandbox, options.processes);
     }
     const sandbox = options.sandbox;
+    const background = createBackgroundBashManager(options.processes);
     const bash = defineAgentTool({
         name: 'bash',
-        description: 'Run a shell command in the workspace. Use this for commands, tests, and inspecting the environment.',
+        description: 'Run a shell command in the workspace. Use this for commands, tests, and inspecting the environment. Set run_in_background=true to keep a long-running command alive across turns and get a process id.',
         parameters: Type.Object({
             command: Type.String({ description: 'The shell command to run with bash -lc.' }),
             timeout_ms: Type.Optional(Type.Number({ description: 'Timeout in milliseconds; defaults to 120000, maximum 600000.' })),
+            run_in_background: Type.Optional(Type.Boolean({ description: 'Run the command in the background and return a process id immediately.' })),
         }),
         returnType: Type.Object({
             stdout: Type.String(),
@@ -350,12 +353,28 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
             exit_code: Type.Union([Type.Number(), Type.Null()]),
             timed_out: Type.Boolean(),
             aborted: Type.Boolean(),
+            backgroundTaskId: Type.Optional(Type.String()),
+            process_id: Type.Optional(Type.String()),
+            status: Type.Optional(Type.Union([Type.Literal('running'), Type.Literal('exited')])),
         }),
         shouldReviewInAutoMode: () => true,
         async execute(ctx, args) {
             const timeoutMs = Math.max(1000, Math.min(MAX_BASH_TIMEOUT_MS, args.timeout_ms ?? DEFAULT_BASH_TIMEOUT_MS));
             if (agentPermissionMode(ctx) === 'read_only') {
                 throw new Error('This session is read-only.');
+            }
+            if (args.run_in_background === true) {
+                const started = await background.start(ctx, args.command, sandbox);
+                return {
+                    stdout: '',
+                    stderr: '',
+                    exit_code: null,
+                    timed_out: false,
+                    aborted: false,
+                    backgroundTaskId: started.session.id,
+                    process_id: started.session.id,
+                    status: 'running' as const,
+                };
             }
             const result = await runBash(ctx, args.command, timeoutMs, sandbox);
             return {
@@ -367,6 +386,12 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
             };
         },
         toLLM(result) {
+            if (result.backgroundTaskId) {
+                return [{
+                    type: 'text',
+                    text: `Background process started with ID: ${result.backgroundTaskId}. Use bash_output to read its output or kill_bash to stop it.`,
+                }];
+            }
             const parts: string[] = [];
             if (result.stdout) parts.push(result.stdout);
             if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
@@ -375,7 +400,78 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
             if (parts.length === 0) parts.push(`[exit ${result.exit_code ?? 'none'}]`);
             return [{ type: 'text', text: truncate(parts.join('\n')) }];
         },
-        isError: (result) => result.exit_code !== 0 || result.timed_out || result.aborted,
+        isError: (result) => result.backgroundTaskId === undefined && (result.exit_code !== 0 || result.timed_out || result.aborted),
+    });
+
+    const bashOutput = defineAgentTool({
+        name: 'bash_output',
+        description: 'Read output from a running or completed background bash process started with run_in_background=true.',
+        parameters: Type.Object({
+            task_id: Type.String({ description: 'The background process id returned by bash.' }),
+            block: Type.Optional(Type.Boolean({ description: 'Wait for the process to exit; defaults to true.' })),
+            timeout: Type.Optional(Type.Number({ description: 'Maximum wait in milliseconds; defaults to 30000.' })),
+        }),
+        returnType: Type.Object({
+            task_id: Type.String(),
+            status: Type.Union([Type.Literal('running'), Type.Literal('exited')]),
+            exit_code: Type.Union([Type.Number(), Type.Null()]),
+            stdout: Type.String(),
+            stderr: Type.String(),
+            started_at: Type.Number(),
+            ended_at: Type.Union([Type.Number(), Type.Null()]),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(ctx, args) {
+            const session = background.get(ctx, args.task_id);
+            if (args.block !== false) {
+                const timeout = Math.min(600_000, Math.max(0, args.timeout ?? 30_000));
+                await background.waitForExit(session, timeout);
+            }
+            return background.snapshot(session);
+        },
+        toLLM(result) {
+            const parts: string[] = [];
+            if (result.stdout) parts.push(result.stdout);
+            if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
+            parts.push(`[status ${result.status}${result.exit_code === null ? '' : ` exit ${result.exit_code}`}]`);
+            return [{ type: 'text', text: truncate(parts.join('\n')) }];
+        },
+    });
+
+    const killBash = defineAgentTool({
+        name: 'kill_bash',
+        description: 'Stop a running background bash process started with run_in_background=true.',
+        parameters: Type.Object({
+            task_id: Type.String({ description: 'The background process id returned by bash.' }),
+        }),
+        returnType: Type.Object({
+            task_id: Type.String(),
+            stopped: Type.Boolean(),
+            status: Type.Literal('exited'),
+            exit_code: Type.Union([Type.Number(), Type.Null()]),
+            ended_at: Type.Union([Type.Number(), Type.Null()]),
+        }),
+        shouldReviewInAutoMode: () => true,
+        async execute(ctx, args) {
+            const session = background.get(ctx, args.task_id);
+            const stopped = await background.stop(session);
+            return {
+                task_id: session.id,
+                stopped: session.ended,
+                status: 'exited' as const,
+                exit_code: stopped.exitCode,
+                ended_at: stopped.endedAt,
+            };
+        },
+        toLLM(result) {
+            return [{
+                type: 'text',
+                text: result.stopped
+                    ? `Stopped background process ${result.task_id}.`
+                    : `Could not confirm background process ${result.task_id} stopped.`,
+            }];
+        },
+        isError: (result) => !result.stopped,
     });
 
     const readFileTool = defineAgentTool({
@@ -577,7 +673,7 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
         },
     });
 
-    return [bash, readFileTool, writeFileTool, editFileTool, listFilesTool, searchFilesTool];
+    return [bash, readFileTool, writeFileTool, editFileTool, listFilesTool, searchFilesTool, bashOutput, killBash];
 }
 
 /**
@@ -585,7 +681,11 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
  * models (including DeepSeek). Names and argument shapes follow the models' native tool
  * descriptors; execution still goes through this harness's sandbox and permission path.
  */
-function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
+function createClaudeSurfaceTools(
+    sandbox?: HappyToolSandbox,
+    processes?: HappyHarnessBackgroundProcesses,
+): AnyAgentTool[] {
+    const background = createBackgroundBashManager(processes);
     const bash = defineAgentTool({
         name: 'Bash',
         description: `Executes a command using the Unix shell listed in the environment and returns its output.
@@ -594,6 +694,7 @@ function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
 - Environment variables and shell functions do not carry over between commands.
 - Prefer the dedicated file and search tools over shell equivalents when one fits.
 - \`timeout\` is in milliseconds: default ${String(DEFAULT_BASH_TIMEOUT_MS)}, max ${String(MAX_BASH_TIMEOUT_MS)}.
+- \`run_in_background\` runs the command detached: it keeps running across turns and returns a background task id immediately.
 
 # Git
 - Interactive flags such as \`git rebase -i\` and \`git add -i\` are not supported.
@@ -610,6 +711,9 @@ function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
             description: Type.Optional(Type.String({
                 description: 'Clear, concise description of what this command does in active voice.',
             })),
+            run_in_background: Type.Optional(Type.Boolean({
+                description: 'Set to true to run this command in the background and return a task id immediately.',
+            })),
             dangerouslyDisableSandbox: Type.Optional(Type.Boolean({
                 description: 'Request reviewed execution outside the workspace sandbox in Auto mode when the sandbox blocks necessary work.',
             })),
@@ -623,6 +727,9 @@ function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
             timed_out: Type.Boolean(),
             aborted: Type.Boolean(),
             wallTimeSeconds: Type.Number(),
+            backgroundTaskId: Type.Optional(Type.String()),
+            process_id: Type.Optional(Type.String()),
+            status: Type.Optional(Type.Union([Type.Literal('running'), Type.Literal('exited')])),
         }),
         shouldReviewInAutoMode: () => true,
         async execute(ctx, args) {
@@ -634,6 +741,22 @@ function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
                 throw new Error('This session is read-only.');
             }
             const startedAt = Date.now();
+            if (args.run_in_background === true) {
+                const started = await background.start(ctx, args.command, sandbox);
+                return {
+                    command: args.command,
+                    stdout: '',
+                    stderr: '',
+                    exit_code: null,
+                    exitCode: null,
+                    timed_out: false,
+                    aborted: false,
+                    wallTimeSeconds: Number(((Date.now() - startedAt) / 1000).toFixed(3)),
+                    backgroundTaskId: started.session.id,
+                    process_id: started.session.id,
+                    status: 'running' as const,
+                };
+            }
             const result = await runBash(ctx, args.command, timeoutMs, sandbox);
             return {
                 command: args.command,
@@ -647,6 +770,12 @@ function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
             };
         },
         toLLM(result) {
+            if (result.backgroundTaskId) {
+                return [{
+                    type: 'text',
+                    text: `Background process started with ID: ${result.backgroundTaskId}. Use TaskOutput to read its output or TaskStop to stop it.`,
+                }];
+            }
             const parts: string[] = [];
             if (result.stdout) parts.push(result.stdout);
             if (result.stderr) parts.push(result.stderr);
@@ -657,7 +786,7 @@ function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
             }
             return [{ type: 'text', text: parts.length > 0 ? truncate(parts.join('\n')) : '(no output)' }];
         },
-        isError: (result) => result.exit_code !== 0 || result.timed_out || result.aborted,
+        isError: (result) => result.backgroundTaskId === undefined && (result.exit_code !== 0 || result.timed_out || result.aborted),
     });
 
     const readTool = defineAgentTool({
@@ -1046,7 +1175,86 @@ Usage:
         },
     });
 
-    return [bash, readTool, editTool, writeTool, globTool, grepTool];
+    const taskOutput = defineAgentTool({
+        name: 'TaskOutput',
+        description: 'Read output from a running or completed background Bash task.',
+        parameters: Type.Object({
+            task_id: Type.String({ description: 'The background task identifier.' }),
+            block: Type.Optional(Type.Boolean({
+                default: true,
+                description: 'Whether to wait for the task to finish.',
+            })),
+            timeout: Type.Optional(Type.Number({
+                description: 'Maximum wait in milliseconds.',
+                default: 30000,
+                minimum: 0,
+                maximum: 600000,
+            })),
+        }),
+        returnType: Type.Object({
+            task_id: Type.String(),
+            status: Type.Union([Type.Literal('running'), Type.Literal('exited')]),
+            exit_code: Type.Union([Type.Number(), Type.Null()]),
+            stdout: Type.String(),
+            stderr: Type.String(),
+            started_at: Type.Number(),
+            ended_at: Type.Union([Type.Number(), Type.Null()]),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(ctx, args) {
+            const session = background.get(ctx, args.task_id);
+            if (args.block !== false) {
+                const timeout = Math.min(600_000, Math.max(0, args.timeout ?? 30_000));
+                await background.waitForExit(session, timeout);
+            }
+            return background.snapshot(session);
+        },
+        toLLM(result) {
+            const parts: string[] = [];
+            if (result.stdout) parts.push(result.stdout);
+            if (result.stderr) parts.push(result.stderr);
+            parts.push(`[status ${result.status}${result.exit_code === null ? '' : ` exit ${result.exit_code}`}]`);
+            return [{ type: 'text', text: truncate(parts.join('\n')) }];
+        },
+    });
+
+    const taskStop = defineAgentTool({
+        name: 'TaskStop',
+        description: 'Stop a running background Bash task by its identifier.',
+        parameters: Type.Object({
+            task_id: Type.String({ description: 'The background task identifier.' }),
+        }, { additionalProperties: false }),
+        returnType: Type.Object({
+            task_id: Type.String(),
+            stopped: Type.Boolean(),
+            status: Type.Literal('exited'),
+            exit_code: Type.Union([Type.Number(), Type.Null()]),
+            ended_at: Type.Union([Type.Number(), Type.Null()]),
+        }),
+        shouldReviewInAutoMode: () => true,
+        async execute(ctx, args) {
+            const session = background.get(ctx, args.task_id);
+            const stopped = await background.stop(session);
+            return {
+                task_id: session.id,
+                stopped: session.ended,
+                status: 'exited' as const,
+                exit_code: stopped.exitCode,
+                ended_at: stopped.endedAt,
+            };
+        },
+        toLLM(result) {
+            return [{
+                type: 'text',
+                text: result.stopped
+                    ? `Stopped background task ${result.task_id}.`
+                    : `Could not confirm background task ${result.task_id} stopped.`,
+            }];
+        },
+        isError: (result) => !result.stopped,
+    });
+
+    return [bash, readTool, editTool, writeTool, globTool, grepTool, taskOutput, taskStop];
 }
 
 const CODEX_MAX_EXEC_OUTPUT_CHARS = 1_000_000;
@@ -1095,10 +1303,10 @@ type CodexPatchOperation =
         readonly hunks: CodexPatchHunk[];
     };
 
-const trackedCodexChildren = new Set<ChildProcessWithoutNullStreams>();
+const trackedCodexChildren = new Set<ChildProcess>();
 let codexChildCleanupRegistered = false;
 
-function signalCodexChild(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+function signalCodexChild(child: ChildProcess, signal: NodeJS.Signals): void {
     const pid = child.pid;
     if (pid === undefined) return;
     try {
@@ -1116,7 +1324,7 @@ function signalCodexChild(child: ChildProcessWithoutNullStreams, signal: NodeJS.
     }
 }
 
-function trackCodexChild(child: ChildProcessWithoutNullStreams): void {
+function trackCodexChild(child: ChildProcess): void {
     trackedCodexChildren.add(child);
     child.once('close', () => trackedCodexChildren.delete(child));
     if (codexChildCleanupRegistered) return;
@@ -1125,6 +1333,154 @@ function trackCodexChild(child: ChildProcessWithoutNullStreams): void {
         for (const running of trackedCodexChildren) signalCodexChild(running, 'SIGTERM');
         trackedCodexChildren.clear();
     });
+}
+
+type BackgroundBashSession = {
+    readonly id: string;
+    readonly child: ChildProcess;
+    readonly command: string;
+    readonly agentIdRaw?: string;
+    readonly startedAt: number;
+    output: string;
+    stderrOutput: string;
+    ended: boolean;
+    exitCode: number | null;
+    endedAt: number | null;
+    readonly waiters: Set<() => void>;
+};
+
+/**
+ * One per-surface manager for Claude/legacy Bash `run_in_background` commands.
+ *
+ * The process is owned by this session process, not by the tool call that started it: it keeps
+ * running across turns, appears in the Agent API activity list, and can be stopped by TaskStop /
+ * kill_bash or by `DELETE /v0/agents/:id/processes/:processId`.
+ */
+function createBackgroundBashManager(processes?: HappyHarnessBackgroundProcesses) {
+    const sessions = new Map<string, BackgroundBashSession>();
+
+    const notify = (session: BackgroundBashSession): void => {
+        for (const waiter of [...session.waiters]) waiter();
+    };
+    const append = (session: BackgroundBashSession, chunk: string, channel: 'stdout' | 'stderr'): void => {
+        if (chunk.length === 0) return;
+        if (channel === 'stdout') {
+            session.output += chunk;
+            if (session.output.length > MAX_TOOL_OUTPUT_CHARS * 2) {
+                session.output = session.output.slice(-MAX_TOOL_OUTPUT_CHARS * 2);
+            }
+        } else {
+            session.stderrOutput += chunk;
+            if (session.stderrOutput.length > MAX_TOOL_OUTPUT_CHARS * 2) {
+                session.stderrOutput = session.stderrOutput.slice(-MAX_TOOL_OUTPUT_CHARS * 2);
+            }
+        }
+        notify(session);
+    };
+    const settle = (session: BackgroundBashSession, exitCode: number | null): void => {
+        if (session.ended) return;
+        session.ended = true;
+        session.exitCode = exitCode;
+        session.endedAt = Date.now();
+        notify(session);
+        processes?.exited({ id: session.id, exitCode, endedAt: session.endedAt });
+    };
+    const waitForExit = (session: BackgroundBashSession, timeoutMs: number): Promise<void> =>
+        new Promise<void>((resolve) => {
+            if (session.ended || timeoutMs <= 0) {
+                resolve();
+                return;
+            }
+            let timer: ReturnType<typeof setTimeout>;
+            const done = () => {
+                clearTimeout(timer);
+                session.waiters.delete(done);
+                resolve();
+            };
+            session.waiters.add(done);
+            timer = setTimeout(done, timeoutMs);
+            timer.unref?.();
+        });
+    const stop = async (session: BackgroundBashSession): Promise<{ exitCode: number | null; endedAt: number }> => {
+        if (!session.ended) {
+            signalCodexChild(session.child, 'SIGTERM');
+            await waitForExit(session, 1000);
+            if (!session.ended) {
+                signalCodexChild(session.child, 'SIGKILL');
+                await waitForExit(session, 1000);
+            }
+        }
+        if (!session.ended) settle(session, null);
+        return { exitCode: session.exitCode, endedAt: session.endedAt ?? Date.now() };
+    };
+    const get = (ctx: Context, taskId: string): BackgroundBashSession => {
+        const session = sessions.get(taskId);
+        const caller = agentId(ctx);
+        if (
+            !session
+            || (caller !== undefined && session.agentIdRaw !== undefined && caller !== session.agentIdRaw)
+        ) {
+            throw new Error(`Unknown background process: ${taskId}`);
+        }
+        return session;
+    };
+    const snapshot = (session: BackgroundBashSession) => ({
+        task_id: session.id,
+        status: session.ended ? 'exited' as const : 'running' as const,
+        exit_code: session.exitCode,
+        stdout: truncate(session.output),
+        stderr: truncate(session.stderrOutput),
+        started_at: session.startedAt,
+        ended_at: session.endedAt,
+    });
+    const start = async (
+        ctx: Context,
+        command: string,
+        sandbox?: HappyToolSandbox,
+    ): Promise<{ session: BackgroundBashSession; snapshot: ReturnType<typeof snapshot> }> => {
+        const cwd = workspaceRoot(ctx);
+        const spawnCommand = sandbox ? await sandbox.wrapBash(command) : command;
+        const child = spawn('bash', ['-lc', spawnCommand], {
+            cwd,
+            env: process.env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            detached: process.platform !== 'win32',
+        });
+        trackCodexChild(child);
+        const id = createId();
+        const startedAt = Date.now();
+        const rawAgentId = agentId(ctx);
+        const session: BackgroundBashSession = {
+            id,
+            child,
+            command,
+            ...(rawAgentId !== undefined ? { agentIdRaw: rawAgentId } : {}),
+            startedAt,
+            output: '',
+            stderrOutput: '',
+            ended: false,
+            exitCode: null,
+            endedAt: null,
+            waiters: new Set(),
+        };
+        sessions.set(id, session);
+        child.stdout?.on('data', (chunk: Buffer) => append(session, chunk.toString(), 'stdout'));
+        child.stderr?.on('data', (chunk: Buffer) => append(session, chunk.toString(), 'stderr'));
+        child.on('error', (error) => {
+            append(session, `${error.message}\n`, 'stderr');
+            settle(session, null);
+        });
+        child.on('close', (code) => settle(session, code));
+        processes?.started({
+            id,
+            ...(rawAgentId !== undefined ? { agentIdRaw: rawAgentId } : {}),
+            command,
+            startedAt,
+            stop: () => stop(session),
+        });
+        return { session, snapshot: snapshot(session) };
+    };
+    return { start, get, stop, waitForExit, snapshot };
 }
 
 function isPatchFileHeader(line: string): boolean {

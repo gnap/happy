@@ -428,6 +428,12 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Child Run',
         });
     }
+    if (text.includes('run background claude')) {
+        return toolCallEvents('call-bg-claude-1', 'Bash', {
+            command: 'printf claude-bg; sleep 30',
+            run_in_background: true,
+        });
+    }
     if (text.includes('run background exec')) {
         return toolCallEvents('call-bg-exec-1', 'exec_command', {
             cmd: 'printf bg-ready; sleep 30',
@@ -1363,6 +1369,47 @@ describe('runHappyAgent integration', () => {
                 processes: [{ id: '1', status: 'exited', endedAt: expect.any(Number) }],
             },
         });
+        expect((await agentApi!({ op: 'getAgent' })).result.agent.processes).toEqual({ running: 0 });
+    });
+
+    it('tracks Claude Bash background tasks in Agent API activity and stops them by process id', async () => {
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+
+        session.sendUserMessage(
+            { type: 'text', text: 'run background claude' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        let running: any = null;
+        for (let attempt = 0; attempt < 400; attempt += 1) {
+            const answer = await agentApi!({ op: 'getActivity' });
+            running = answer?.result?.processes?.find((entry: any) => entry.status === 'running') ?? null;
+            if (running) break;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(running).toMatchObject({
+            agentId: session.sessionId,
+            command: 'printf claude-bg; sleep 30',
+            status: 'running',
+            exitCode: null,
+            endedAt: null,
+            startedAt: expect.any(Number),
+            version: expect.any(String),
+        });
+        expect(typeof running.id).toBe('string');
+        expect((await agentApi!({ op: 'getAgent' })).result.agent.processes).toEqual({ running: 1 });
+
+        const stopped = await agentApi!({ op: 'stopProcess', processId: running.id });
+        expect(stopped).toMatchObject({
+            ok: true,
+            result: { process: { id: running.id, status: 'exited', endedAt: expect.any(Number) } },
+        });
+        const settled = await agentApi!({ op: 'getActivity' });
+        expect(settled.result.processes).toMatchObject([{ id: running.id, status: 'exited' }]);
         expect((await agentApi!({ op: 'getAgent' })).result.agent.processes).toEqual({ running: 0 });
     });
 

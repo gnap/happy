@@ -11,6 +11,8 @@ const READ_TOOLS = new Set([
     'Glob',
     'Grep',
     'view_image',
+    'TaskOutput',
+    'bash_output',
     // Happy platform tools: session title, A2A inbox, and local bridge messaging.
     'change_title',
     'get_a2a_message_uri',

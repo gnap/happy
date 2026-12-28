@@ -21,6 +21,10 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('exec_command')).toBe('shell');
         expect(happyToolAccess('apply_patch')).toBe('write');
         expect(happyToolAccess('view_image')).toBe('read');
+        expect(happyToolAccess('TaskOutput')).toBe('read');
+        expect(happyToolAccess('bash_output')).toBe('read');
+        expect(happyToolAccess('TaskStop')).toBe('shell');
+        expect(happyToolAccess('kill_bash')).toBe('shell');
         expect(happyToolAccess('write_stdin')).toBe('shell');
         expect(happyToolAccess('kill_session')).toBe('shell');
         expect(happyToolAccess('unknown_tool')).toBe('shell');

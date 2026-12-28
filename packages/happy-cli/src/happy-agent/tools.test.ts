@@ -191,7 +191,7 @@ describe('Happy harness tools', () => {
         const root = await makeWorkspace();
         const ctx = ctxFor(root, 'workspace_write');
         const tools = createHappyHarnessTools({ surface: 'claude' });
-        expect(tools.map((tool) => tool.name)).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep']);
+        expect(tools.map((tool) => tool.name)).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'TaskOutput', 'TaskStop']);
 
         const writeResult = await run(toolNamed(tools, 'Write'), ctx, {
             file_path: 'src/hello.ts',
@@ -239,6 +239,96 @@ describe('Happy harness tools', () => {
         };
         expect(bash.exit_code).toBe(0);
         expect(bash.stdout).toContain('value = 2');
+    });
+
+    it('runs Claude Bash in the background and exposes TaskOutput/TaskStop with the registry', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const registry = new HappyHarnessProcessRegistry({ resolveAgentId: () => 'session-1' });
+        const tools = createHappyHarnessTools({ surface: 'claude', processes: registry });
+        const started = await run(toolNamed(tools, 'Bash'), ctx, {
+            command: 'printf claude-bg; sleep 30',
+            run_in_background: true,
+        }) as { backgroundTaskId?: string; process_id?: string; status?: string; exit_code: number | null };
+        expect(started.backgroundTaskId).toBeTypeOf('string');
+        expect(started.process_id).toBe(started.backgroundTaskId);
+        expect(started.status).toBe('running');
+        expect(started.exit_code).toBeNull();
+        expect(registry.list('session-1')).toMatchObject([{
+            id: started.backgroundTaskId,
+            agentId: 'session-1',
+            command: 'printf claude-bg; sleep 30',
+            status: 'running',
+        }]);
+
+        let output: { task_id: string; status: string; stdout: string } | null = null;
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+            output = await run(toolNamed(tools, 'TaskOutput'), ctx, {
+                task_id: started.backgroundTaskId,
+                block: false,
+            }) as { task_id: string; status: string; stdout: string };
+            if (output.stdout.includes('claude-bg')) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(output).toMatchObject({ task_id: started.backgroundTaskId, status: 'running' });
+        expect(output?.stdout).toContain('claude-bg');
+
+        const stopped = await run(toolNamed(tools, 'TaskStop'), ctx, {
+            task_id: started.backgroundTaskId,
+        }) as { task_id: string; stopped: boolean; status: string };
+        expect(stopped).toMatchObject({
+            task_id: started.backgroundTaskId,
+            stopped: true,
+            status: 'exited',
+        });
+        expect(registry.list('session-1')[0]).toMatchObject({
+            id: started.backgroundTaskId,
+            status: 'exited',
+            endedAt: expect.any(Number),
+        });
+    });
+
+    it('runs legacy bash in the background and exposes bash_output/kill_bash with the registry', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const registry = new HappyHarnessProcessRegistry({ resolveAgentId: () => 'session-1' });
+        const tools = createHappyHarnessTools({ processes: registry });
+        const started = await run(toolNamed(tools, 'bash'), ctx, {
+            command: 'printf legacy-bg; sleep 30',
+            run_in_background: true,
+        }) as { backgroundTaskId?: string; process_id?: string; status?: string; exit_code: number | null };
+        expect(started.backgroundTaskId).toBeTypeOf('string');
+        expect(started.process_id).toBe(started.backgroundTaskId);
+        expect(started.status).toBe('running');
+        expect(started.exit_code).toBeNull();
+        expect(registry.list('session-1')).toMatchObject([{
+            id: started.backgroundTaskId,
+            agentId: 'session-1',
+            command: 'printf legacy-bg; sleep 30',
+            status: 'running',
+        }]);
+
+        let output: { task_id: string; status: string; stdout: string } | null = null;
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+            output = await run(toolNamed(tools, 'bash_output'), ctx, {
+                task_id: started.backgroundTaskId,
+                block: false,
+            }) as { task_id: string; status: string; stdout: string };
+            if (output.stdout.includes('legacy-bg')) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(output).toMatchObject({ task_id: started.backgroundTaskId, status: 'running' });
+        expect(output?.stdout).toContain('legacy-bg');
+
+        const stopped = await run(toolNamed(tools, 'kill_bash'), ctx, {
+            task_id: started.backgroundTaskId,
+        }) as { task_id: string; stopped: boolean; status: string };
+        expect(stopped).toMatchObject({ task_id: started.backgroundTaskId, stopped: true, status: 'exited' });
+        expect(registry.list('session-1')[0]).toMatchObject({
+            id: started.backgroundTaskId,
+            status: 'exited',
+            endedAt: expect.any(Number),
+        });
     });
 
     it('classifies provider kinds to their native tool surface', () => {
