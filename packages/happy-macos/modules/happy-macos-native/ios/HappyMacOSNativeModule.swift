@@ -1681,6 +1681,26 @@ extension HappyMacOSNativeModule {
     return optionResult == 0 && soError == 0
   }
 
+  private static func routePortValue(_ raw: Any?) -> Int? {
+    guard let raw, !(raw is Bool) else { return nil }
+    if let number = raw as? NSNumber {
+      guard String(cString: number.objCType) != "c" else { return nil }
+      let port = number.intValue
+      guard number.doubleValue == Double(port) else { return nil }
+      return port
+    }
+    if let spec = raw as? [String: Any] {
+      if let only = spec["only"] {
+        guard let hosts = only as? [String] else { return nil }
+        guard hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+          return nil
+        }
+      }
+      return routePortValue(spec["port"])
+    }
+    return nil
+  }
+
   private static func routeProxy(route: String) throws -> String? {
     let name = route.trimmingCharacters(in: .whitespacesAndNewlines)
     if name.isEmpty || name == "direct" {
@@ -1701,13 +1721,8 @@ extension HappyMacOSNativeModule {
     }
     guard let dictionary = parsed as? [String: Any],
           let raw = dictionary[name],
-          let number = raw as? NSNumber,
-          !(raw is Bool),
-          String(cString: number.objCType) != "c" else {
-      throw HappyMacOAuthError("route \"\(name)\" is not served by this machine")
-    }
-    let port = number.intValue
-    guard number.doubleValue == Double(port), (1...65535).contains(port) else {
+          let port = routePortValue(raw),
+          (1...65535).contains(port) else {
       throw HappyMacOAuthError("route \"\(name)\" is not served by this machine")
     }
     if !canConnectTcp(port: port, timeout: oauthRouteConnectTimeout) {

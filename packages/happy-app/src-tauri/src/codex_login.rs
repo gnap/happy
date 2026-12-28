@@ -132,6 +132,27 @@ fn find_codex() -> Result<PathBuf, String> {
     Err("Codex CLI not found. Install it (npm i -g @openai/codex, or brew install codex) or set HAPPY_CODEX_BIN.".to_string())
 }
 
+/// The port a route entry in `proxy-routes.json` points at.
+///
+/// The daemon accepts both a bare port and the scoped object shape
+/// `{ "port": 57316, "only": ["api.example.com"] }`; OAuth uses the same file and must accept the
+/// same entries, while still dropping malformed specs the daemon would not listen on.
+fn route_port(value: &serde_json::Value) -> Option<u64> {
+    let port = if let Some(port) = value.as_u64() {
+        port
+    } else {
+        let spec = value.as_object()?;
+        if let Some(only) = spec.get("only") {
+            let hosts = only.as_array()?;
+            if hosts.iter().any(|host| host.as_str().map(|value| value.trim().is_empty()).unwrap_or(true)) {
+                return None;
+            }
+        }
+        spec.get("port")?.as_u64()?
+    };
+    (1..=65535).contains(&port).then_some(port)
+}
+
 /// The loopback proxy a named route is served on, after proving something is listening.
 ///
 /// A route name is the profile's whole statement; the port and the hop behind it belong to the
@@ -149,7 +170,7 @@ fn route_proxy(route: &str) -> Result<Option<String>, String> {
         serde_json::from_str(&text).map_err(|error| format!("{} is not valid JSON: {error}", table.display()))?;
     let port = parsed
         .get(name)
-        .and_then(|value| value.as_u64())
+        .and_then(route_port)
         .filter(|port| (1..=65535).contains(port))
         .ok_or_else(|| format!("route \"{name}\" is not served by this machine"))?;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
@@ -819,5 +840,22 @@ mod tests {
         assert!(!is_usable_auth("not json"));
         assert!(is_usable_auth(r#"{"tokens":{"access_token":"a","refresh_token":"r"}}"#));
         assert!(is_usable_auth(r#"{"OPENAI_API_KEY":"sk-x"}"#));
+    }
+
+    #[test]
+    fn reads_bare_and_scoped_route_ports() {
+        let parsed: serde_json::Value = serde_json::from_str(
+            r#"{
+                "personal": 57315,
+                "scoped": {"port": 57316, "only": ["api.example.com", ".example.org"]},
+                "bad-only": {"port": 57317, "only": "api.example.com"},
+                "bad-port": {"port": 0}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.get("personal").and_then(route_port), Some(57315));
+        assert_eq!(parsed.get("scoped").and_then(route_port), Some(57316));
+        assert_eq!(parsed.get("bad-only").and_then(route_port), None);
+        assert_eq!(parsed.get("bad-port").and_then(route_port), None);
     }
 }
