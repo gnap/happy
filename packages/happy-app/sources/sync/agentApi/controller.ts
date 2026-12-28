@@ -168,6 +168,10 @@ export class AgentApiSessionController {
         await this.store.refreshMessages();
     }
 
+    async loadOlder(): Promise<void> {
+        await this.store.loadOlder();
+    }
+
     stop(): void {
         this.stopped = true;
         this.stream?.close();

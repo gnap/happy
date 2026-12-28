@@ -24,6 +24,9 @@ function state(runs: AgentWireRun[]): AgentApiSessionState {
         lastCursor: null,
         lastSyncedAt: 1,
         messageEventSeq: {},
+        hasMore: false,
+        loadingOlder: false,
+        olderError: null,
     };
 }
 
@@ -98,18 +101,22 @@ describe('Happy Harness transcript adapter', () => {
         expect(summary.kind === 'turn-summary' ? summary.reason : 'wrong').toBeUndefined();
 
         const shown = buildHappyHarnessRows(state([run]), { shownRunIds: new Set(['turn:t1']) });
-        const toolSection = shown.find((row) => row.kind === 'tool-section');
-        expect(toolSection?.kind).toBe('tool-section');
-        if (toolSection && toolSection.kind === 'tool-section') {
-            expect(toolSection.messages).toHaveLength(2);
-            expect(toolSection.messages[0]!.tool).toMatchObject({
+        const shownSections = shown.filter((row) => row.kind === 'tool-section');
+        // Opening traces cancels grouping: every call stands on its own row.
+        expect(shownSections).toHaveLength(2);
+        if (shownSections[0]?.kind === 'tool-section') {
+            expect(shownSections[0].messages).toHaveLength(1);
+            expect(shownSections[0].messages[0]!.tool).toMatchObject({
                 name: 'read_file',
                 callId: 'c1',
                 state: 'completed',
                 input: { path: 'a.ts' },
                 result: 'ok',
             });
-            expect(toolSection.messages[1]!.tool).toMatchObject({ name: 'bash', state: 'running' });
+        }
+        if (shownSections[1]?.kind === 'tool-section') {
+            expect(shownSections[1].messages).toHaveLength(1);
+            expect(shownSections[1].messages[0]!.tool).toMatchObject({ name: 'bash', state: 'running' });
         }
         expect(shown.find((row) => row.kind === 'trace-toggle')).toMatchObject({ hidden: false });
     });
@@ -181,16 +188,21 @@ describe('Happy Harness transcript adapter', () => {
         };
         const testState = state([run]);
         const rows = buildHappyHarnessRows(testState);
-        // The question request is asking, not work: it stays visible while traces fold.
-        const questionSection = rows.find((row) => row.kind === 'tool-section');
-        expect(questionSection).toBeDefined();
-        if (questionSection && questionSection.kind === 'tool-section') {
-            expect(questionSection.messages[0]!.tool).toMatchObject({
+        // The question request is asking, not work, and the inline image is a result step:
+        // both stand on their own rows and stay visible while traces fold.
+        const sections = rows.filter((row) => row.kind === 'tool-section');
+        expect(sections).toHaveLength(2);
+        if (sections[0]?.kind === 'tool-section') {
+            expect(sections[0].messages).toHaveLength(1);
+            expect(sections[0].messages[0]!.tool).toMatchObject({
                 name: 'request_user_input',
                 state: 'running',
                 input: { question: 'Proceed?' },
             });
-            expect(questionSection.messages[1]!.presentation).toMatchObject({
+        }
+        if (sections[1]?.kind === 'tool-section') {
+            expect(sections[1].messages).toHaveLength(1);
+            expect(sections[1].messages[0]!.presentation).toMatchObject({
                 type: 'media',
                 items: [{ kind: 'image', mimeType: 'image/png', data: 'YWJj' }],
             });
@@ -358,6 +370,118 @@ describe('Happy Harness transcript adapter', () => {
         if (leaf?.kind === 'tool-call') {
             expect((leaf as any).presentation).toMatchObject({ type: 'file_diff', files: [{ path: 'src/a.ts' }] });
         }
+    });
+
+    it('keeps result steps visible closed and ungroups them from tool sections', () => {
+        const run: AgentWireRun = {
+            id: 'turn:results',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 500,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: {}, result: 'ok' },
+                        {
+                            type: 'tool_call', id: 'c2', name: 'present_files', status: 'completed', arguments: {}, result: {},
+                            presentation: { type: 'media', items: [{ kind: 'image', name: 'shot.png', mimeType: 'image/png' }] },
+                        },
+                        { type: 'tool_call', id: 'c3', name: 'show_page', status: 'completed', arguments: {}, result: {}, presentation: { type: 'page', url: 'http://localhost:5173/', title: 'Dev', display: null } },
+                        { type: 'tool_call', id: 'c4', name: 'bash', status: 'completed', arguments: { command: 'ls' }, result: 'ok' },
+                        { type: 'text', text: 'Done.' },
+                    ],
+                    runId: 'turn:results',
+                }),
+            ],
+        };
+        const fixture = state([run]);
+        const ios = buildHappyHarnessRows(fixture, { isIOS: true });
+        const iosCards = ios.filter((row) => row.kind === 'tool-section');
+        expect(iosCards).toHaveLength(1);
+        expect(iosCards[0]!.kind === 'tool-section' ? iosCards[0]!.messages.map((item) => item.tool.name) : []).toEqual(['present_files']);
+        expect(ios.some((row) => row.kind === 'tool-section' && row.messages.some((item) => item.tool.name === 'read_file' || item.tool.name === 'bash'))).toBe(false);
+        expect(ios.find((row) => row.kind === 'trace-toggle')).toMatchObject({ toolCount: 4, hidden: true });
+        expect(ios.some((row) => row.kind === 'message' && row.message.kind === 'agent-text' && row.message.text === 'Done.')).toBe(true);
+
+        const desktop = buildHappyHarnessRows(fixture);
+        const desktopCards = desktop.filter((row) => row.kind === 'tool-section');
+        expect(desktopCards.map((row) => row.kind === 'tool-section' ? row.messages.map((item) => item.tool.name) : []))
+            .toEqual([['present_files'], ['show_page']]);
+
+        const opened = buildHappyHarnessRows(fixture, { shownRunIds: new Set(['turn:results']), isIOS: true });
+        const openedNames = opened
+            .filter((row) => row.kind === 'tool-section')
+            .map((row) => row.kind === 'tool-section' ? row.messages.map((item) => item.tool.name) : []);
+        expect(openedNames).toEqual([['read_file'], ['present_files'], ['show_page'], ['bash']]);
+        expect(opened.every((row) => row.kind !== 'tool-section' || row.messages.length === 1)).toBe(true);
+    });
+
+    it('keeps only the last tool call standing in a closed tool-only turn', () => {
+        const run: AgentWireRun = {
+            id: 'turn:tool-only',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 300,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: {}, result: 'a' },
+                        { type: 'tool_call', id: 'c2', name: 'bash', status: 'completed', arguments: { command: 'ls' }, result: 'b' },
+                    ],
+                    runId: 'turn:tool-only',
+                }),
+            ],
+        };
+        const closed = buildHappyHarnessRows(state([run]));
+        const sections = closed.filter((row) => row.kind === 'tool-section');
+        expect(sections).toHaveLength(1);
+        expect(sections[0]!.kind === 'tool-section' ? sections[0]!.messages.map((item) => item.tool.name) : []).toEqual(['bash']);
+        expect(closed.map((row) => row.kind)).toEqual(['trace-toggle', 'tool-section', 'turn-summary']);
+        const trace = closed.find((row) => row.kind === 'trace-toggle');
+        expect(trace).toMatchObject({ hidden: true, toolCount: 2 });
+
+        const opened = buildHappyHarnessRows(state([run]), { shownRunIds: new Set(['turn:tool-only']) });
+        expect(opened.filter((row) => row.kind === 'tool-section').map((row) =>
+            row.kind === 'tool-section' ? row.messages.map((item) => item.tool.name) : [])).toEqual([['read_file'], ['bash']]);
+    });
+
+    it('keeps questions and delegations standalone and visible while folding neighboring calls', () => {
+        const run: AgentWireRun = {
+            id: 'turn:questions',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 300,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [
+                        { type: 'tool_call', id: 'c1', name: 'read_file', status: 'completed', arguments: {}, result: 'a' },
+                        {
+                            type: 'tool_call', id: 'c2', name: 'request_user_input', status: 'completed', arguments: {}, result: {},
+                            presentation: {
+                                type: 'user_input',
+                                questions: [{ id: 'q1', header: 'Reviewer', question: 'Who?', multiSelect: false, options: [] }],
+                                answers: { q1: ['Steve'] },
+                            },
+                        },
+                        { type: 'tool_call', id: 'c3', name: 'create_agent', status: 'completed', arguments: {}, result: {}, presentation: { type: 'agent_spawn', model: null } },
+                        { type: 'tool_call', id: 'c4', name: 'read_file', status: 'completed', arguments: {}, result: 'b' },
+                        { type: 'text', text: 'Done.' },
+                    ],
+                    runId: 'turn:questions',
+                }),
+            ],
+        };
+        const rows = buildHappyHarnessRows(state([run]), { isIOS: true });
+        const sections = rows.filter((row) => row.kind === 'tool-section');
+        expect(sections.map((row) => row.kind === 'tool-section' ? row.messages.map((item) => item.tool.name) : []))
+            .toEqual([['request_user_input'], ['create_agent']]);
+        expect(rows.find((row) => row.kind === 'trace-toggle')).toMatchObject({ toolCount: 4, hidden: true });
     });
 
     it('reports the latest live run and skips standalone summaries', () => {

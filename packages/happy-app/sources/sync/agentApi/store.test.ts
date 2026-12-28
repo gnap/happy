@@ -504,6 +504,119 @@ describe('AgentApiSessionStore', () => {
         expect(oldDaemon.getState().availability).toBe('unsupported');
     });
 
+    it('loads older history before the oldest run and keeps live state across pages', async () => {
+        const requests: URL[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            const parsed = new URL(url);
+            requests.push(parsed);
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (parsed.pathname.endsWith('/messages')) {
+                const before = parsed.searchParams.get('before');
+                if (before === 'turn:t4') {
+                    return new Response(JSON.stringify({ runs: [run('turn:t2'), run('turn:t3')], hasMore: true }), { status: 200 });
+                }
+                if (before === 'turn:t2') {
+                    return new Response(JSON.stringify({ runs: [run('turn:t1')], hasMore: false }), { status: 200 });
+                }
+                return new Response(JSON.stringify({ runs: [run('turn:t4', { messages: [{ id: 'm4', role: 'user', createdAt: 1, metadata: {}, content: [{ type: 'text', text: 'four' }], status: 'accepted', delivery: 'queue', mode: null, runId: 'turn:t4' }] }), run('turn:t5')], hasMore: true, cursor: '7' }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        expect(store.getState()).toMatchObject({ hasMore: true, loadingOlder: false, olderError: null, lastCursor: '7' });
+
+        await store.loadOlder(2);
+        const olderRequest = requests.filter((request) => request.searchParams.get('before')).at(-1)!;
+        expect(olderRequest.searchParams.get('before')).toBe('turn:t4');
+        expect(olderRequest.searchParams.get('limit')).toBe('2');
+        expect(store.getState().runs.map((item) => item.id)).toEqual(['turn:t2', 'turn:t3', 'turn:t4', 'turn:t5']);
+        expect(store.getState().runs[2]!.messages?.[0]?.id).toBe('m4');
+        expect(store.getState()).toMatchObject({ hasMore: true, loadingOlder: false, olderError: null, lastCursor: '7' });
+
+        await store.loadOlder(2);
+        expect(store.getState().runs.map((item) => item.id)).toEqual(['turn:t1', 'turn:t2', 'turn:t3', 'turn:t4', 'turn:t5']);
+        expect(store.getState().hasMore).toBe(false);
+        // No older page is requested once the daemon says there is none.
+        const countBefore = requests.length;
+        await store.loadOlder(2);
+        expect(requests.length).toBe(countBefore);
+    });
+
+    it('keeps loaded older pages when refreshing the latest window', async () => {
+        let latestRuns = [run('turn:t4'), run('turn:t5')];
+        let latestHasMore = true;
+        const fetchImpl = vi.fn(async (url: string) => {
+            const parsed = new URL(url);
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (parsed.pathname.endsWith('/messages')) {
+                const before = parsed.searchParams.get('before');
+                if (before === 'turn:t4') {
+                    return new Response(JSON.stringify({ runs: [run('turn:t2'), run('turn:t3')], hasMore: false }), { status: 200 });
+                }
+                return new Response(JSON.stringify({ runs: latestRuns, hasMore: latestHasMore, cursor: '9' }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        await store.loadOlder();
+        expect(store.getState()).toMatchObject({
+            hasMore: false,
+            runs: [{ id: 'turn:t2' }, { id: 'turn:t3' }, { id: 'turn:t4' }, { id: 'turn:t5' }],
+        });
+
+        // New runs arrive while the reader is reconnoitring; refresh keeps the older pages and
+        // retains the fact that everything older is already loaded.
+        latestRuns = [run('turn:t5', { status: 'completed', endedAt: 200 }), run('turn:t6')];
+        latestHasMore = true;
+        await store.refreshMessages();
+        expect(store.getState().runs.map((item) => item.id)).toEqual([
+            'turn:t2', 'turn:t3', 'turn:t4', 'turn:t5', 'turn:t6',
+        ]);
+        expect(store.getState().runs.find((item) => item.id === 'turn:t5')).toMatchObject({ status: 'completed' });
+        expect(store.getState().hasMore).toBe(false);
+        expect(store.getState().lastCursor).toBe('9');
+    });
+
+    it('keeps a paging failure on the transcript and retries cleanly', async () => {
+        let failOlder = true;
+        const fetchImpl = vi.fn(async (url: string) => {
+            const parsed = new URL(url);
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (parsed.pathname.endsWith('/messages')) {
+                if (parsed.searchParams.get('before')) {
+                    if (failOlder) return new Response('offline', { status: 503 });
+                    return new Response(JSON.stringify({ runs: [run('turn:t1')], hasMore: false }), { status: 200 });
+                }
+                return new Response(JSON.stringify({ runs: [run('turn:t2')], hasMore: true }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        await store.loadOlder();
+        expect(store.getState()).toMatchObject({
+            availability: 'available',
+            loadingOlder: false,
+            hasMore: true,
+        });
+        expect(store.getState().olderError).toContain('503');
+        expect(store.getState().runs.map((item) => item.id)).toEqual(['turn:t2']);
+
+        failOlder = false;
+        await store.loadOlder();
+        expect(store.getState()).toMatchObject({
+            hasMore: false,
+            loadingOlder: false,
+            olderError: null,
+        });
+        expect(store.getState().runs.map((item) => item.id)).toEqual(['turn:t1', 'turn:t2']);
+    });
+
     it('loads pending questions from bootstrap and answers them through the question endpoint', async () => {
         const pending = {
             id: 'q1',

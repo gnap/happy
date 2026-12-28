@@ -448,14 +448,42 @@ function messageLeaves(message: AgentWireMessage): Message[] {
     return [];
 }
 
-function isAlwaysVisibleTool(message: HappyHarnessToolCallMessage): boolean {
-    if (message.opaqueBlock) return true;
+const QUESTION_TOOL_NAMES = new Set(['askuserquestion', 'request_user_input', 'ask_user_question']);
+const DELEGATION_TOOL_NAMES = new Set(['create_agent', 'spawn_agent', 'spawn_subagent', 'create_subtask', 'task', 'agent']);
+const STANDALONE_PRESENTATION_TYPES = new Set([
+    'media', 'artifact', 'gen_ui', 'page', 'preview', 'agent_spawn', 'user_input',
+]);
+
+/**
+ * A tool row official clients never merge into a tool section: result cards that draw their
+ * own body (media/artifact/Gen UI/page), a delegation, a question, an opaque legacy block or a
+ * file attachment. These keep their own row and end a run of one-line calls.
+ */
+function isStandaloneTool(message: HappyHarnessToolCallMessage): boolean {
+    if (message.opaqueBlock || message.tool.name === 'file') return true;
     const name = message.tool.name.toLowerCase();
-    if (name === 'create_agent' || name === 'askuserquestion' || name === 'request_user_input' || name === 'ask_user_question') {
+    if (QUESTION_TOOL_NAMES.has(name) || DELEGATION_TOOL_NAMES.has(name)) return true;
+    const type = message.presentation?.type;
+    return typeof type === 'string' && STANDALONE_PRESENTATION_TYPES.has(type);
+}
+
+/**
+ * A closed settled turn keeps result steps visible (official iOS `tool.isResult` keeps
+ * file_diff/media/artifact/gen_ui; Desktop also keeps page/preview). The App follows its
+ * decided unified fold for file_diff, so only media/artifact/gen_ui stay on both platforms
+ * and page/preview stay on Desktop/Web.
+ */
+function keepsClosedTool(message: HappyHarnessToolCallMessage, isIOS: boolean): boolean {
+    if (message.opaqueBlock || message.tool.name === 'file') return true;
+    const name = message.tool.name.toLowerCase();
+    if (QUESTION_TOOL_NAMES.has(name) || DELEGATION_TOOL_NAMES.has(name)) return true;
+    const type = message.presentation?.type;
+    if (type === 'agent_spawn' || type === 'user_input' || type === 'media'
+        || type === 'artifact' || type === 'gen_ui') {
         return true;
     }
-    const type = message.presentation?.type;
-    return type === 'agent_spawn' || type === 'user_input';
+    if (!isIOS && (type === 'page' || type === 'preview')) return true;
+    return false;
 }
 
 function copyTextForRun(run: AgentWireRun): string | undefined {
@@ -530,6 +558,10 @@ export function buildHappyHarnessRows(
     const rows: HappyHarnessRow[] = [];
     for (const run of state.runs) {
         const runLive = run.status === 'running';
+        const runCouldSettle = !runLive && run.kind !== 'standalone' && typeof run.endedAt === 'number';
+        // View traces opens a settled turn, which cancels grouping (official opened semantics):
+        // every call stands on its own row.
+        const runOpened = runCouldSettle && shownRunIds.has(run.id);
         let tools: HappyHarnessToolCallMessage[] = [];
         const runRows: HappyHarnessRow[] = [];
         const flushTools = (): void => {
@@ -543,13 +575,27 @@ export function buildHappyHarnessRows(
             });
             tools = [];
         };
+        const pushStandaloneTool = (tool: HappyHarnessToolCallMessage): void => {
+            runRows.push({
+                kind: 'tool-section',
+                id: `tool-section:${run.id}:${tool.id}`,
+                runId: run.id,
+                runLive,
+                messages: [tool],
+            });
+        };
         let hasAgentOrService = false;
         for (const message of run.messages ?? []) {
             if (message.role === 'agent' || message.role === 'service') hasAgentOrService = true;
             const leaves = messageLeaves(message);
             for (const leaf of leaves) {
                 if (leaf.kind === 'tool-call') {
-                    tools.push(leaf);
+                    if (runOpened || isStandaloneTool(leaf)) {
+                        flushTools();
+                        pushStandaloneTool(leaf);
+                    } else {
+                        tools.push(leaf);
+                    }
                     continue;
                 }
                 flushTools();
@@ -581,25 +627,48 @@ export function buildHappyHarnessRows(
         const hasTraces = settled && (toolCount > 0 || foldsIntermediateText);
         const traceHidden = hasTraces && !shownRunIds.has(run.id);
 
-        let retainedToolSectionId: string | undefined;
+        let retainedToolMessageId: string | undefined;
         if (traceHidden && !finalTextRow) {
             // A tool-only settled turn keeps its last step standing, matching the legacy fold.
-            retainedToolSectionId = toolSections[toolSections.length - 1]?.id;
+            // If that step lives in a grouped run of one-line calls, only the last call is
+            // retained — never the group's summary standing in for it.
+            for (let index = toolSections.length - 1; index >= 0 && retainedToolMessageId === undefined; index -= 1) {
+                const section = toolSections[index]!;
+                retainedToolMessageId = section.messages[section.messages.length - 1]?.id;
+            }
         }
 
-        const visibleRunRows = traceHidden
-            ? runRows.filter((row) => {
+        let visibleRunRows: HappyHarnessRow[];
+        if (traceHidden) {
+            visibleRunRows = [];
+            for (const row of runRows) {
                 if (row.kind === 'tool-section') {
-                    if (row.id === retainedToolSectionId) return true;
-                    if (row.messages.some(isAlwaysVisibleTool)) return true;
-                    return false;
+                    const keepsRow = row.messages.some((tool) => keepsClosedTool(tool, isIOS));
+                    const keepsRetained = retainedToolMessageId !== undefined
+                        && row.messages.some((tool) => tool.id === retainedToolMessageId);
+                    if (!keepsRow && !keepsRetained) continue;
+                    const keptMessages = row.messages.filter((tool) =>
+                        keepsClosedTool(tool, isIOS) || tool.id === retainedToolMessageId);
+                    if (keptMessages.length === row.messages.length) {
+                        visibleRunRows.push(row);
+                    } else {
+                        visibleRunRows.push({
+                            ...row,
+                            id: `${row.id}:${keepsRetained ? 'retained' : 'visible'}`,
+                            messages: keptMessages,
+                        });
+                    }
+                    continue;
                 }
-                if (row.kind === 'message' && row.message.kind === 'agent-text' && foldsIntermediateText) {
-                    return row.id === finalTextRow?.id;
+                if (row.kind === 'message' && row.message.kind === 'agent-text' && foldsIntermediateText
+                    && row.id !== finalTextRow?.id) {
+                    continue;
                 }
-                return true;
-            })
-            : runRows;
+                visibleRunRows.push(row);
+            }
+        } else {
+            visibleRunRows = runRows;
+        }
 
         if (hasTraces) {
             const totalTokens = happyHarnessRunTotalTokens(run);
@@ -615,9 +684,13 @@ export function buildHappyHarnessRows(
                 (row.kind === 'message' && row.message.kind === 'agent-text' && !row.message.isThinking && row.message.text.trim().length > 0)
                 || row.kind === 'tool-section',
             );
-            if (traceHidden && isIOS && finalTextRow) {
+            if (traceHidden && finalTextRow && isIOS) {
                 const finalIndex = visibleRunRows.findIndex((row) => row.id === finalTextRow.id);
                 if (finalIndex !== -1) insertIndex = finalIndex;
+            } else if (traceHidden && !finalTextRow && retainedToolMessageId) {
+                const retainedIndex = visibleRunRows.findIndex((row) =>
+                    row.kind === 'tool-section' && row.messages.some((tool) => tool.id === retainedToolMessageId));
+                if (retainedIndex !== -1) insertIndex = retainedIndex;
             }
             if (insertIndex < 0) insertIndex = visibleRunRows.length;
             visibleRunRows.splice(insertIndex, 0, traceRow);

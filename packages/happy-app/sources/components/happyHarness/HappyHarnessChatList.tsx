@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { FlatList, Platform, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -129,6 +129,16 @@ export const HappyHarnessChatList = React.memo((props: {
                 : hasFreshText
                     ? t('session.working')
                     : t('session.thinking');
+    const olderController = props.agentApiController ?? sync.getAgentApiSession(props.session.id);
+    const requestOlder = React.useCallback((force: boolean) => {
+        if (!olderController || props.state.loadingOlder) return;
+        if (!props.state.hasMore && !props.state.olderError) return;
+        if (props.state.olderError && !force) return;
+        void olderController.loadOlder();
+    }, [olderController, props.state.loadingOlder, props.state.hasMore, props.state.olderError]);
+    const handleEndReached = React.useCallback(() => {
+        requestOlder(false);
+    }, [requestOlder]);
     const messagesById = React.useMemo(() => {
         const map = new Map<string, Message>();
         for (const row of rows) {
@@ -405,11 +415,38 @@ export const HappyHarnessChatList = React.memo((props: {
         </>
     ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id, props.agentApiController, liveLabel]);
 
-    const listFooter = React.useMemo(() => (
-        props.hideTopSpacer
+    const listFooter = React.useMemo(() => {
+        const older = props.state.loadingOlder ? (
+            <View testID="happy-harness-older-loading" style={styles.olderLoading}>
+                <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+            </View>
+        ) : (props.state.hasMore || props.state.olderError) ? (
+            <View style={styles.olderPaging}>
+                <Pressable
+                    testID="happy-harness-load-older"
+                    onPress={() => requestOlder(true)}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.olderPagingButton, pressed && { opacity: 0.6 }]}
+                >
+                    <Text style={[styles.olderPagingLabel, { color: theme.colors.textSecondary }]}>
+                        {props.state.olderError ? t('common.retry') : t('session.loadOlder')}
+                    </Text>
+                </Pressable>
+            </View>
+        ) : null;
+        const spacer = props.hideTopSpacer
             ? <View style={{ height: props.topExtra ?? 0 }} />
-            : <HappyHarnessListTop topExtra={props.topExtra} />
-    ), [props.hideTopSpacer, props.topExtra]);
+            : <HappyHarnessListTop topExtra={props.topExtra} />;
+        return <>{older}{spacer}</>;
+    }, [
+        props.state.loadingOlder,
+        props.state.hasMore,
+        props.state.olderError,
+        props.hideTopSpacer,
+        props.topExtra,
+        requestOlder,
+        theme.colors.textSecondary,
+    ]);
 
     return (
         <View style={styles.root} testID="happy-harness-transcript">
@@ -423,6 +460,8 @@ export const HappyHarnessChatList = React.memo((props: {
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'none'}
                 renderItem={renderItem}
+                onEndReached={handleEndReached}
+                onEndReachedThreshold={0.3}
                 onScroll={handleScroll}
                 onScrollBeginDrag={handleScrollBeginDrag}
                 onScrollEndDrag={resumeFollowIfAtBottom}
@@ -583,6 +622,24 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 14,
         lineHeight: 20,
         ...Typography.ui('regular'),
+    },
+    olderLoading: {
+        paddingVertical: 16,
+        alignItems: 'center',
+    },
+    olderPaging: {
+        paddingVertical: 12,
+        alignItems: 'center',
+    },
+    olderPagingButton: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 8,
+    },
+    olderPagingLabel: {
+        fontSize: 13,
+        lineHeight: 18,
+        ...Typography.ui('medium'),
     },
     jumpLayer: {
         position: 'absolute',

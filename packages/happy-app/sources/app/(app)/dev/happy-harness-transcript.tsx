@@ -135,6 +135,9 @@ const state: AgentApiSessionState = {
     lastCursor: '5',
     lastSyncedAt: now,
     messageEventSeq: {},
+    hasMore: false,
+    loadingOlder: false,
+    olderError: null,
 };
 
 const presentationTypes = [

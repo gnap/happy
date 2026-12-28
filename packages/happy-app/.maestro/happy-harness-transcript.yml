@@ -42,17 +42,10 @@ appId: ${APP_ID}
     id: "agent-turn-traces"
 - extendedWaitUntil:
     visible:
-      id: "happy-harness-tool-section-toggle"
-    timeout: 30000
-- waitForAnimationToEnd
-- takeScreenshot: "happy-harness-transcript-traces"
-- tapOn:
-    id: "happy-harness-tool-section-toggle"
-- extendedWaitUntil:
-    visible:
       id: "tool-call-call-1"
     timeout: 30000
 - waitForAnimationToEnd
+- takeScreenshot: "happy-harness-transcript-traces"
 - assertVisible:
     id: "tool-call-call-2"
 - takeScreenshot: "happy-harness-transcript-tools"

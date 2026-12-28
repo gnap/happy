@@ -1520,14 +1520,12 @@ test('Happy Harness transcript renders Agent API runs, turn fold, grouped tools 
     await screenshot(page, 'happy-harness-transcript-collapsed');
 
     await traceToggle.click();
-    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toBeVisible();
-    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toContainText('Read');
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toHaveCount(0);
     await expect(traceToggle).toContainText('Hide traces');
-    await screenshot(page, 'happy-harness-transcript-traces');
-
-    await page.getByTestId('happy-harness-tool-section-toggle').click();
     await expect(page.getByTestId('tool-call-call-1')).toBeVisible();
     await expect(page.getByTestId('tool-call-call-2')).toBeVisible();
+    await screenshot(page, 'happy-harness-transcript-traces');
+
     await expect(page.getByTestId('tool-call-call-1-verb')).toHaveText('Read');
     await expect(page.getByTestId('tool-call-call-1-subject')).toHaveText('first.ts');
     await expect(page.getByTestId('tool-call-call-1')).toHaveAttribute('aria-label', 'Read first.ts');
@@ -1541,8 +1539,12 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await page.goto('/dev/happy-harness-transcript?presentations=1');
     await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByText('All typed presentations rendered.')).toBeVisible();
+    // Result cards stand on their own rows while the turn is closed; one-line calls fold.
+    await expect(page.getByTestId('happy-harness-presentation-media')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-presentation-exploration')).toHaveCount(0);
     await page.getByTestId('agent-turn-traces').click();
-    await page.getByTestId('happy-harness-tool-section-toggle').click();
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toHaveCount(0);
     const types = [
         'exploration',
         'exec_command',
@@ -1631,6 +1633,23 @@ test('Happy Harness untyped tool details render official ToolDetail sections', a
     await expect(review).toContainText('Outside the workspace boundary');
     await expect(page.getByText(/cannot contain a nested/)).toHaveCount(0);
     await screenshot(page, 'happy-harness-tool-detail-review');
+});
+
+test('Happy Harness loads older Agent API history from the paging footer', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-paging');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Newest answer.')).toBeVisible();
+    await expect(page.getByText('Older answer from history.')).toHaveCount(0);
+    const loadOlder = page.getByTestId('happy-harness-load-older');
+    await expect(loadOlder).toBeVisible();
+    await expect(loadOlder).toContainText('Retry');
+    await loadOlder.click();
+    await expect(page.getByTestId('happy-harness-older-loading')).toBeVisible();
+    await expect(page.getByText('Older answer from history.')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('Newest answer.')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-load-older')).toHaveCount(0);
+    await screenshot(page, 'happy-harness-history-paging');
 });
 
 test('Happy Harness rich presentation details render diff, audio and Gen UI', async ({ context, page }) => {
