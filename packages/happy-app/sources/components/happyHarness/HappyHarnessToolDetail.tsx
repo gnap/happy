@@ -9,7 +9,8 @@ import { DiffText } from '@/components/diff/DiffText';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ToolDiffView } from '@/components/tools/ToolDiffView';
 import { useLazyToolInput } from '@/components/tools/views/useLazyToolInput';
-import { encodeFilePathParam } from '@/utils/filePathParam';
+import { sessionFileHref } from '@/utils/filePathParam';
+import { parseSessionFileReference } from '@/utils/sessionFileLinks';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 import { layout } from '@/components/layout';
 import { Typography } from '@/constants/Typography';
@@ -333,10 +334,12 @@ export const HappyHarnessToolDetail = React.memo(function HappyHarnessToolDetail
     const openFile = React.useCallback((event: { stopPropagation?: () => void }, path: string) => {
         event.stopPropagation?.();
         if (!props.sessionId || !path) return;
-        router.push((
-            `/session/${props.sessionId}/file?path=${encodeFilePathParam(path)}`
-            + (props.subagentId ? `&subagent=${encodeURIComponent(props.subagentId)}` : '')
-        ) as any);
+        const reference = parseSessionFileReference(path);
+        router.push(sessionFileHref(props.sessionId, reference.path, {
+            line: reference.line,
+            column: reference.column,
+            subagentId: props.subagentId,
+        }) as any);
     }, [props.sessionId, props.subagentId, router]);
 
     const renderSection = (section: HappyHarnessToolDetailSection, index: number): React.ReactElement => {

@@ -1462,6 +1462,16 @@ test('a non-image attachment renders as a file card', async ({ context, page }) 
     await screenshot(page, 'message-file-attachment');
 });
 
+test('a markdown file reference opens the viewer at its line and column', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/messages-demo');
+
+    const reference = page.getByText('src/sync/sync.ts:1535:21', { exact: true });
+    await expect(reference).toBeVisible({ timeout: 60_000 });
+    await reference.click();
+    await expect(page).toHaveURL(/\/session\/[^/]+\/file\?path=[^&]+&line=1535&column=21/);
+});
+
 test('safeguard events render the model, fallback and reason', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/messages-demo');
@@ -2363,6 +2373,21 @@ test('the file viewer keeps a line gutter and a wrap switch', async ({ context, 
     await screenshot(page, 'file-viewer-fixture');
 });
 
+test('a requested file line shows in the header and scrolls the source to it', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/file-viewer?line=750&column=12');
+
+    await expect(page.getByTestId('file-viewer-demo')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('file-viewer-demo-header')).toHaveText('demo.ts:750:12');
+    // 20pt rows, 16pt content padding, two rows of lead: (750 - 1) * 20 + 16 - 40.
+    const scroll = page.getByTestId('file-viewer-demo-scroll');
+    await expect.poll(
+        () => scroll.evaluate((element) => Math.round((element as HTMLElement).scrollTop)),
+        { timeout: 10_000 },
+    ).toBe(14956);
+    await screenshot(page, 'file-viewer-line-focus');
+});
+
 test('the diff view keeps fixed old and new number columns', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/diff-view');
@@ -2503,7 +2528,15 @@ test('file attachment events render as bare attachments instead of tool cards', 
     expect(box).not.toBeNull();
     expect(Math.round(box!.width)).toBe(160);
     expect(Math.round(box!.height)).toBe(120);
+    // The dev fixture has no blob key for this session, so the image shows its failed state
+    // with an explicit retry rather than a silent blank box.
+    await expect(page.getByTestId('file-attachment-demo-image-failed')).toBeVisible();
+    await expect(page.getByTestId('file-attachment-demo-image-retry')).toBeVisible();
+
     await doc.scrollIntoViewIfNeeded();
+    await doc.click();
+    await expect(page.getByTestId('file-attachment-demo-doc-status')).toContainText('Download failed');
+    await expect(page.getByTestId('file-attachment-demo-doc-action')).toContainText('Retry');
     await screenshot(page, 'file-attachments');
 });
 

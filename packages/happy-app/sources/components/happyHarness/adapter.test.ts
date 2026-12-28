@@ -541,7 +541,11 @@ describe('Happy Harness transcript adapter', () => {
         const pendingRow = rows.find((row) => row.runId === 'pending');
         expect(pendingRow?.kind).toBe('message');
         if (pendingRow?.kind === 'message' && pendingRow.message.kind === 'user-text') {
-            expect(pendingRow.message.files?.[0]).toMatchObject({ name: 'notes.pdf', data: 'JWx2' });
+            expect(pendingRow.message.files?.[0]).toMatchObject({
+                name: 'notes.pdf',
+                data: 'JWx2',
+                ref: 'notes.pdf',
+            });
         }
     });
 
@@ -560,6 +564,34 @@ describe('Happy Harness transcript adapter', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ kind: 'message', runId: 'pending', message: { kind: 'user-text', text: 'steer now' } });
         expect(findHappyHarnessMessage(fixture, 'pending-1')?.kind).toBe('user-text');
+    });
+
+    it('keeps the encrypted ref on a file block whose bytes were not inlined', () => {
+        const fixture = state([]);
+        fixture.pending = [message({
+            id: 'pending-ref-file',
+            role: 'user',
+            content: [
+                { type: 'text', text: 'see attached' },
+                { type: 'file', attachment: 'attachment-ref-1', name: 'report.pdf', mimeType: 'application/pdf', size: 2048 },
+            ],
+            status: 'pending',
+            delivery: 'queue',
+            mode: null,
+            runId: null,
+        })];
+        const rows = buildHappyHarnessRows(fixture);
+        const pendingRow = rows.find((row) => row.runId === 'pending');
+        expect(pendingRow?.kind).toBe('message');
+        if (pendingRow?.kind === 'message' && pendingRow.message.kind === 'user-text') {
+            expect(pendingRow.message.files?.[0]).toMatchObject({
+                name: 'report.pdf',
+                mimeType: 'application/pdf',
+                size: 2048,
+                data: '',
+                ref: 'attachment-ref-1',
+            });
+        }
     });
 
     it('keeps retired ui, action and quick_replies blocks as opaque history rows', () => {

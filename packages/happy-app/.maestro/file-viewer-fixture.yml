@@ -24,7 +24,8 @@ appId: ${APP_ID}
     element:
       id: "dev-file-viewer-fixture"
     direction: DOWN
-    timeout: 30000
+    timeout: 60000
+    visibilityPercentage: 50
 - tapOn:
     id: "dev-file-viewer-fixture"
 - extendedWaitUntil:
@@ -39,3 +40,20 @@ appId: ${APP_ID}
     id: "file-viewer-demo-wrap"
 - assertVisible: "Wrap: on"
 - takeScreenshot: "file-viewer-fixture"
+- tapOn: "Back|返回"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-file-viewer-line"
+    direction: DOWN
+    timeout: 60000
+    visibilityPercentage: 50
+- tapOn:
+    id: "dev-file-viewer-line"
+- extendedWaitUntil:
+    visible:
+      id: "file-viewer-demo-header"
+    timeout: 30000
+- assertVisible: "demo.ts:750:12"
+- waitForAnimationToEnd
+- takeScreenshot: "file-viewer-line-focus"

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { View, Text, ActivityIndicator, Pressable, Platform } from "react-native";
+import { View, Text, Pressable, Platform } from "react-native";
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { MarkdownView } from "./markdown/MarkdownView";
@@ -16,7 +16,7 @@ import { Option } from './markdown/MarkdownView';
 import { useOutboxEntry, useSetting, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { encodeFilePathParam } from '@/utils/filePathParam';
+import { sessionFileHref } from '@/utils/filePathParam';
 import { formatMessageTime } from '@/sync/messageDividers';
 import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { captureRef } from 'react-native-view-shot';
@@ -26,7 +26,8 @@ import { getAvailablePermissionModes } from './modelModeOptions';
 import { getBuiltInProfile } from '@/sync/profileUtils';
 import { Modal } from '@/modal';
 import { compactionNoticeSubject } from '@/utils/compactionNotice';
-import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
+import { AttachmentPreviewModal, isImageAttachment } from './AttachmentPreviewModal';
+import { AttachmentFileCard } from './AttachmentFileCard';
 import {
   failureActionForMessage,
   failureResolutionFromMetadata,
@@ -46,8 +47,8 @@ import {
  */
 function useFilePress(sessionId: string) {
   const router = useRouter();
-  return React.useCallback((path: string) => {
-    router.push(`/session/${sessionId}/file?path=${encodeFilePathParam(path)}`);
+  return React.useCallback((path: string, line?: number, column?: number) => {
+    router.push(sessionFileHref(sessionId, path, { line, column }) as any);
   }, [router, sessionId]);
 }
 
@@ -295,47 +296,13 @@ function UserTextBlock(props: {
                     />
                   </Pressable>
                 ) : (
-                  <Pressable
+                  <AttachmentFileCard
                     key={i}
                     testID={`user-attachment-file-${i}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={file.name || t('files.file')}
-                    onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
-                    style={({ pressed }) => [{
-                      width: 240,
-                      maxWidth: '100%',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 10,
-                      paddingHorizontal: 10,
-                      paddingVertical: 8,
-                      borderRadius: 10,
-                      backgroundColor: theme.colors.surface,
-                      opacity: pressed ? 0.75 : 1,
-                    }]}
-                  >
-                    <View style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 8,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      backgroundColor: theme.colors.surfacePressed,
-                    }}>
-                      <Ionicons name={attachmentIcon(file)} size={19} color={theme.colors.textSecondary} />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text numberOfLines={1} ellipsizeMode="middle" style={{ fontSize: 14, color: theme.colors.text, ...Typography.ui('medium') }}>
-                        {file.name}
-                      </Text>
-                      <Text numberOfLines={1} style={{ marginTop: 1, fontSize: 11, color: theme.colors.textSecondary, ...Typography.ui('regular') }}>
-                        {formatAttachmentSize(file.size)}
-                      </Text>
-                    </View>
-                    {isSending
-                      ? <ActivityIndicator testID="user-attachment-sending" size="small" color={theme.colors.textSecondary} />
-                      : <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />}
-                  </Pressable>
+                    file={file}
+                    sessionId={props.sessionId}
+                    sending={isSending}
+                  />
                 )
               ))}
             </View>

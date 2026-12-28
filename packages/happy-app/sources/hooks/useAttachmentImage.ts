@@ -44,7 +44,13 @@ function detectImageMime(bytes: Uint8Array): string {
     return 'image/png';
 }
 
-export async function loadAttachmentDataUri(sessionId: string, ref: string): Promise<string | null> {
+/**
+ * Download and decrypt one attachment blob. Null covers every "not available
+ * here" case (signed out, no blob key, network or MAC failure) the same way
+ * the original image hook did; callers surface it as a failed download with a
+ * retry.
+ */
+export async function loadAttachmentBytes(sessionId: string, ref: string): Promise<Uint8Array | null> {
     const credentials = sync.getCredentials();
     if (!credentials) return null;
     const blobKey = sync.encryption?.getSessionBlobKey(sessionId);
@@ -54,22 +60,37 @@ export async function loadAttachmentDataUri(sessionId: string, ref: string): Pro
         const encrypted = await downloadEncryptedAttachment(credentials, sessionId, ref);
         const decrypted = decryptBlob(encrypted, blobKey);
         if (!decrypted) return null;
-        const mime = detectImageMime(decrypted);
-        return `data:${mime};base64,${encodeBase64(decrypted)}`;
+        return decrypted;
     } catch (err) {
-        console.warn('[attachment-image] load failed:', err instanceof Error ? err.message : String(err));
+        console.warn('[attachment] load failed:', err instanceof Error ? err.message : String(err));
         return null;
     }
+}
+
+export function attachmentBytesToDataUri(bytes: Uint8Array, mimeType?: string): string {
+    const mime = mimeType && mimeType.toLowerCase().startsWith('image/')
+        ? mimeType.toLowerCase()
+        : detectImageMime(bytes);
+    return `data:${mime};base64,${encodeBase64(bytes)}`;
+}
+
+export async function loadAttachmentDataUri(sessionId: string, ref: string): Promise<string | null> {
+    const bytes = await loadAttachmentBytes(sessionId, ref);
+    if (!bytes) return null;
+    return attachmentBytesToDataUri(bytes);
 }
 
 export type AttachmentImageState = {
     uri: string | null;
     loading: boolean;
     error: string | null;
+    /** Try the download again after a failure. */
+    retry: () => void;
 };
 
 export function useAttachmentImage(sessionId: string, ref: string | undefined): AttachmentImageState {
-    const [state, setState] = React.useState<AttachmentImageState>(() => {
+    const [attempt, setAttempt] = React.useState(0);
+    const [state, setState] = React.useState<Omit<AttachmentImageState, 'retry'>>(() => {
         if (!ref) return { uri: null, loading: false, error: null };
         const cached = cache.get(ref);
         return cached
@@ -114,7 +135,11 @@ export function useAttachmentImage(sessionId: string, ref: string | undefined): 
         });
 
         return () => { cancelled = true; };
-    }, [sessionId, ref]);
+    }, [sessionId, ref, attempt]);
 
-    return state;
+    const retry = React.useCallback(() => {
+        setAttempt((value) => value + 1);
+    }, []);
+
+    return { ...state, retry };
 }

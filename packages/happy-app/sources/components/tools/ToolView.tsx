@@ -2,7 +2,8 @@ import * as React from 'react';
 import { Platform, Text, View, TouchableOpacity, Pressable, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
-import { encodeFilePathParam } from '@/utils/filePathParam';
+import { sessionFileHref } from '@/utils/filePathParam';
+import { parseSessionFileReference } from '@/utils/sessionFileLinks';
 import { Image } from 'expo-image';
 import { getToolViewComponent } from './views/_all';
 import { FileView } from './views/FileView';
@@ -401,7 +402,11 @@ export const ToolView = ((props: ToolViewProps) => {
                         style={styles.compactOpenFile}
                         onPress={() => {
                             if (sessionId && openableFilePath) {
-                                router.push(`/session/${sessionId}/file?path=${encodeFilePathParam(openableFilePath)}`);
+                                const reference = parseSessionFileReference(openableFilePath);
+                                router.push(sessionFileHref(sessionId, reference.path, {
+                                    line: reference.line,
+                                    column: reference.column,
+                                }) as any);
                             }
                         }}
                         hitSlop={8}

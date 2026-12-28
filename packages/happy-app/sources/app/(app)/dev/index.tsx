@@ -788,6 +788,13 @@ export default function DevScreen() {
                     testID="dev-file-viewer-fixture"
                 />
                 <Item
+                    title="File Viewer Line Focus"
+                    subtitle="Opens the fixture at line 750, column 12"
+                    icon={<Ionicons name="locate-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/file-viewer?line=750&column=12')}
+                    testID="dev-file-viewer-line"
+                />
+                <Item
                     title="Diff View Fixture"
                     subtitle="Fixed old/new gutters and the wrap switch"
                     icon={<Ionicons name="git-compare-outline" size={28} color="#5856D6" />}

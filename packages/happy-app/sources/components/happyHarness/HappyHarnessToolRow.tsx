@@ -5,7 +5,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { hapticsLight } from '@/components/haptics';
-import { encodeFilePathParam } from '@/utils/filePathParam';
+import { sessionFileHref } from '@/utils/filePathParam';
+import { parseSessionFileReference } from '@/utils/sessionFileLinks';
 import { t } from '@/text';
 import { toolTranslate } from './toolTranslate';
 import { Typography } from '@/constants/Typography';
@@ -63,10 +64,12 @@ export const HappyHarnessToolRow = React.memo(function HappyHarnessToolRow(props
     const openFile = React.useCallback((event: { stopPropagation?: () => void }) => {
         event.stopPropagation?.();
         if (!props.sessionId || !words.openableFilePath) return;
-        router.push((
-            `/session/${props.sessionId}/file?path=${encodeFilePathParam(words.openableFilePath)}`
-            + (props.subagentId ? `&subagent=${encodeURIComponent(props.subagentId)}` : '')
-        ) as any);
+        const reference = parseSessionFileReference(words.openableFilePath);
+        router.push(sessionFileHref(props.sessionId, reference.path, {
+            line: reference.line,
+            column: reference.column,
+            subagentId: props.subagentId,
+        }) as any);
     }, [props.sessionId, props.subagentId, words.openableFilePath, router]);
     const copySubject = React.useCallback(() => {
         if (words.subject.length === 0) return;

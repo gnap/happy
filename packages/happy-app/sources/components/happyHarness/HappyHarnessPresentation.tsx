@@ -13,7 +13,8 @@ import { toolTranslate } from './toolTranslate';
 import { formatAttachmentSize } from '@/components/AttachmentPreviewModal';
 import { DiffText } from '@/components/diff/DiffText';
 import { storage } from '@/sync/storage';
-import { encodeFilePathParam } from '@/utils/filePathParam';
+import { sessionFileHref } from '@/utils/filePathParam';
+import { parseSessionFileReference } from '@/utils/sessionFileLinks';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -318,7 +319,12 @@ function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: 
             accessibilityLabel={t('session.openFile')}
             onPress={(event) => {
               event.stopPropagation?.();
-              router.push(`/session/${props.sessionId}/file?path=${encodeFilePathParam(sourcePath)}`);
+              if (!props.sessionId) return;
+              const reference = parseSessionFileReference(sourcePath);
+              router.push(sessionFileHref(props.sessionId, reference.path, {
+                line: reference.line,
+                column: reference.column,
+              }) as any);
             }}
             hitSlop={8}
           >
@@ -602,7 +608,12 @@ function DetailBody(props: {
     const openFile = (event: { stopPropagation?: () => void }, path: string) => {
       event.stopPropagation?.();
       if (!props.sessionId || !path) return;
-      router.push(`/session/${props.sessionId}/file?path=${encodeFilePathParam(path)}${props.subagentId ? `&subagent=${encodeURIComponent(props.subagentId)}` : ''}`);
+      const reference = parseSessionFileReference(path);
+      router.push(sessionFileHref(props.sessionId, reference.path, {
+        line: reference.line,
+        column: reference.column,
+        subagentId: props.subagentId,
+      }) as any);
     };
     return (
       <View style={styles.body}>

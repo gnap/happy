@@ -234,6 +234,7 @@ function userMessageLeaves(message: AgentWireMessage): Message[] {
                     size: block.size ?? 0,
                     mimeType: block.mimeType ?? 'application/octet-stream',
                     data: typeof blockData === 'string' ? blockData : '',
+                    ...(block.attachment ? { ref: block.attachment } : {}),
                     ...(block.width ? { width: block.width } : {}),
                     ...(block.height ? { height: block.height } : {}),
                 });

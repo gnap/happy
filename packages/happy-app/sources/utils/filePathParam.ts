@@ -33,3 +33,26 @@ export function decodeFilePathParam(encoded: string): string {
         return encoded;
     }
 }
+
+/** The session file route for a path, optionally with the line/column a reference named. */
+export function sessionFileHref(
+    sessionId: string,
+    path: string,
+    options?: {
+        line?: number | null;
+        column?: number | null;
+        subagentId?: string | null;
+    },
+): string {
+    let href = `/session/${sessionId}/file?path=${encodeFilePathParam(path)}`;
+    if (options?.line !== undefined && options.line !== null && options.line > 0) {
+        href += `&line=${options.line}`;
+        if (options.column !== undefined && options.column !== null && options.column > 0) {
+            href += `&column=${options.column}`;
+        }
+    }
+    if (options?.subagentId) {
+        href += `&subagent=${encodeURIComponent(options.subagentId)}`;
+    }
+    return href;
+}

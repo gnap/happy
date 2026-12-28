@@ -11,6 +11,8 @@
  * a URL, or shell punctuation is prose about code rather than a path.
  */
 
+import { parseSessionFileReference, type SessionFileReference } from '@/utils/sessionFileLinks';
+
 const KNOWN_EXTENSIONS = new Set([
     'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts',
     'py', 'rb', 'go', 'rs', 'java', 'kt', 'kts', 'swift', 'c', 'h', 'cc', 'cpp', 'hpp', 'cs', 'php',
@@ -31,7 +33,12 @@ const KNOWN_NAMES = new Set([
 
 const UNSAFE = /[\s<>*?|"'`:;,()[\]{}]/;
 
-export function filePathFromInlineCode(raw: string): string | null {
+/**
+ * An inline-code span that names a file, together with the line/column the
+ * writer pointed at (`src/a.ts:12:5`). The location is carried through to the
+ * viewer so a reference opens where it meant, not merely at the file.
+ */
+export function fileReferenceFromInlineCode(raw: string): SessionFileReference | null {
     const text = raw.trim();
     if (!text || text.length > 300) {
         return null;
@@ -40,13 +47,13 @@ export function filePathFromInlineCode(raw: string): string | null {
         return null;
     }
     // `src/a.ts:12` and `src/a.ts:12:5` point at a location inside a file, which is the file.
-    // Stripped before the punctuation check, because the suffix itself is full of colons.
-    const withoutLocation = text.replace(/(?::\d+){1,2}$/, '');
+    // Parsed before the punctuation check, because the suffix itself is full of colons.
+    const reference = parseSessionFileReference(text);
     // Prose about code ("run `git status`", "the `foo bar` case") is not a path.
-    if (UNSAFE.test(withoutLocation)) {
+    if (UNSAFE.test(reference.path)) {
         return null;
     }
-    const candidate = withoutLocation.replace(/^\.\//, '');
+    const candidate = reference.path.replace(/^\.\//, '');
     if (!candidate || candidate.startsWith('~')) {
         return null;
     }
@@ -63,5 +70,12 @@ export function filePathFromInlineCode(raw: string): string | null {
     if (candidate.endsWith('/')) {
         return null;
     }
-    return candidate;
+    return {
+        ...reference,
+        path: candidate,
+    };
+}
+
+export function filePathFromInlineCode(raw: string): string | null {
+    return fileReferenceFromInlineCode(raw)?.path ?? null;
 }

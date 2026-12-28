@@ -23,7 +23,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { KATEX_CSS_FULL } from './katex-css-full';
 import { t } from '@/text';
 import { isRunningInTauri } from '@/utils/platform';
-import { filePathFromInlineCode } from './filePathSpans';
+import { fileReferenceFromInlineCode } from './filePathSpans';
 
 // Option type for callback
 export type Option = {
@@ -37,7 +37,7 @@ export type Option = {
  * message (which knows its session), while the spans are several components deep and also render
  * inside lists, headers and tables.
  */
-const FilePressContext = React.createContext<((path: string) => void) | null>(null);
+const FilePressContext = React.createContext<((path: string, line?: number, column?: number) => void) | null>(null);
 
 async function openMarkdownLink(url: string) {
     try {
@@ -53,7 +53,7 @@ export const MarkdownView = React.memo((props: {
     markdown: string;
     onOptionPress?: (option: Option) => void;
     /** Called for an inline-code span that names a file, when the caller can open one. */
-    onFilePress?: (path: string) => void;
+    onFilePress?: (path: string, line?: number, column?: number) => void;
     /** Open the Select Text screen on long press even when markdownCopyV2 is off. */
     forceTextSelection?: boolean;
     /**
@@ -430,13 +430,13 @@ function RenderSpans(props: { spans: MarkdownSpan[], baseStyle?: any }) {
             // A path in inline code becomes something to press: the agent names a file, and the
             // reader should not have to find it again through the file browser.
             if (!span.url && onFilePress && span.styles.includes('code')) {
-                const filePath = filePathFromInlineCode(span.text);
-                if (filePath) {
+                const fileReference = fileReferenceFromInlineCode(span.text);
+                if (fileReference) {
                     return (
                         <Text
                             key={index}
                             selectable
-                            onPress={() => onFilePress(filePath)}
+                            onPress={() => onFilePress(fileReference.path, fileReference.line, fileReference.column)}
                             style={[props.baseStyle, span.styles.map(s => (style as any)[s]), style.filePath]}
                         >
                             {span.text}

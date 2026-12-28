@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filePathFromInlineCode } from './filePathSpans';
+import { filePathFromInlineCode, fileReferenceFromInlineCode } from './filePathSpans';
 
 describe('filePathFromInlineCode', () => {
     it('recognises the paths the agent writes', () => {
@@ -10,9 +10,33 @@ describe('filePathFromInlineCode', () => {
         expect(filePathFromInlineCode('docs/README')).toBe('docs/README');
     });
 
-    it('drops a line or column suffix, which names a place inside the same file', () => {
+    it('drops a line or column suffix in the path-only helper', () => {
         expect(filePathFromInlineCode('src/sync/sync.ts:1535')).toBe('src/sync/sync.ts');
         expect(filePathFromInlineCode('src/sync/sync.ts:1535:21')).toBe('src/sync/sync.ts');
+    });
+
+    it('keeps the requested line, column and range for the viewer', () => {
+        expect(fileReferenceFromInlineCode('src/sync/sync.ts:1535')).toEqual({
+            path: 'src/sync/sync.ts',
+            line: 1535,
+            endLine: 1535,
+        });
+        expect(fileReferenceFromInlineCode('src/sync/sync.ts:1535:21')).toEqual({
+            path: 'src/sync/sync.ts',
+            line: 1535,
+            endLine: 1535,
+            column: 21,
+        });
+        expect(fileReferenceFromInlineCode('src/sync/sync.ts:10-20')).toEqual({
+            path: 'src/sync/sync.ts',
+            line: 10,
+            endLine: 20,
+        });
+        expect(fileReferenceFromInlineCode('./src/sync/sync.ts#L1535')).toEqual({
+            path: 'src/sync/sync.ts',
+            line: 1535,
+            endLine: 1535,
+        });
     });
 
     it('leaves prose, commands and URLs alone', () => {
