@@ -74,6 +74,12 @@ export type AgentApiSendBody = {
     [key: string]: unknown;
 };
 
+export type AgentApiSlashCommandBody = {
+    arguments?: string;
+    mode: unknown;
+    mutationId?: string;
+};
+
 const okObjectSchema = z.object({}).passthrough();
 const agentApiQuestionResponseSchema = z.object({
     question: agentWireQuestionSchema.optional(),
@@ -372,6 +378,20 @@ export class HappyAgentApiClient {
             this.options,
             this.withSubagent(agentApiAgentPath(agentId, 'compact')),
             { method: 'POST', body: JSON.stringify({}) },
+            okObjectSchema,
+        );
+    }
+
+    /** `POST /v0/agents/:agentId/slash-commands/:name` — run one provided command. */
+    async invokeSlashCommand(
+        agentId: string,
+        name: string,
+        body: AgentApiSlashCommandBody,
+    ): Promise<Record<string, unknown>> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, `slash-commands/${encodeURIComponent(name)}`)),
+            { method: 'POST', body: JSON.stringify(body) },
             okObjectSchema,
         );
     }

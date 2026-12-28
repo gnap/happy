@@ -842,9 +842,16 @@ export class AgentApiSessionStore {
             const accepted = response.message && response.message.role === 'user'
                 ? response.message
                 : optimistic;
+            // The SSE stream can accept this message into a run before the HTTP response lands.
+            // Re-adding it to pending then would draw a second copy beside the accepted one.
+            const acceptedIds = new Set([optimisticId, accepted.id]);
+            const alreadyInRun = this.state.runs.some((run) =>
+                (run.messages ?? []).some((message) => acceptedIds.has(message.id)));
             this.setState({
                 ...this.state,
-                pending: upsertPending(this.state.pending, accepted),
+                pending: alreadyInRun
+                    ? removePending(this.state.pending, acceptedIds)
+                    : upsertPending(this.state.pending, accepted),
                 error: null,
             });
             return accepted;
@@ -993,6 +1000,13 @@ export class AgentApiSessionStore {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
         await this.options.client.compact(this.agentId);
+    }
+
+    async invokeSlashCommand(name: string, body: { arguments?: string; mode: unknown }): Promise<void> {
+        if (this.state.availability !== 'available') {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
+        }
+        await this.options.client.invokeSlashCommand(this.agentId, name, body);
     }
 
     applyEvent(envelope: AgentWireEventEnvelope): void {

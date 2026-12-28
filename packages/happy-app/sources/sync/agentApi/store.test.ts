@@ -877,6 +877,49 @@ describe('AgentApiSessionStore', () => {
         expect(store.getState().availability).toBe('available');
     });
 
+    it('does not re-add a pending bubble when the send response lands after SSE acceptance', async () => {
+        let resolveSend: ((response: Response) => void) | null = null;
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '0' }), { status: 200 });
+            if (url.endsWith('/send')) {
+                return await new Promise<Response>((resolve) => { resolveSend = resolve; });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+
+        const sendPromise = store.send({ id: 'local-race', text: 'hello', delivery: 'steer', mode });
+        expect(store.getState().pending.map((message) => message.id)).toEqual(['local-race']);
+        store.applyEvent({
+            type: 'run.started',
+            cursor: '1',
+            payload: { run: run('turn:t1'), acceptedMessageIds: ['local-race'] },
+        });
+        expect(store.getState().pending).toEqual([]);
+        expect(store.getState().runs[0]?.messages?.[0]?.id).toBe('local-race');
+
+        await vi.waitFor(() => expect(resolveSend).toBeTypeOf('function'));
+        resolveSend!(new Response(JSON.stringify({
+            message: {
+                id: 'local-race',
+                role: 'user',
+                createdAt: 101,
+                metadata: {},
+                content: [{ type: 'text', text: 'hello' }],
+                status: 'pending',
+                delivery: 'steer',
+                mode,
+                runId: null,
+            },
+        }), { status: 200 }));
+        await sendPromise;
+        expect(store.getState().pending).toEqual([]);
+        expect(store.getState().runs[0]?.messages?.filter((message) => message.id === 'local-race')).toHaveLength(1);
+    });
+
     it('keeps an optimistic pending bubble across a snapshot that has not seen it yet', async () => {
         let latestRuns: AgentWireRun[] = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
