@@ -34,9 +34,9 @@ appId: ${APP_ID}
     id: "profile-agent-picker"
 - extendedWaitUntil:
     visible:
-      id: "profile-agent-agy"
+      id: "profile-choice-menu-agy"
     timeout: 15000
 - tapOn:
-    id: "profile-agent-agy"
+    id: "profile-choice-menu-agy"
 - assertVisible: ".*Antigravity.*"
 - takeScreenshot: "profile-antigravity"

@@ -75,6 +75,7 @@ import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
 import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
+import type { AgentApiSessionState } from './agentApi/store';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
@@ -10731,6 +10732,16 @@ class Sync {
      */
     getAgentApiSession(sessionId: string): AgentApiSessionController | undefined {
         return this.agentApi.get(sessionId);
+    }
+
+    /** Active or last-rendered Agent API state, so a returning session does not flash legacy UI. */
+    getAgentApiSessionState(sessionId: string): AgentApiSessionState | undefined {
+        return this.agentApi.getState(sessionId);
+    }
+
+    /** Whether this session currently has a daemon/relay target for the Agent API. */
+    hasAgentApiTarget(sessionId: string): boolean {
+        return this.agentWireTargetFor(sessionId) !== null;
     }
 
     /** Create a short-lived controller for one Happy Harness child agent transcript view. */

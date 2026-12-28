@@ -1160,6 +1160,10 @@ async function ensureWeb() {
         APP_ENV: 'development',
         EXPO_PUBLIC_ENABLE_SESSION_PROTOCOL_SEND: '1',
         EXPO_PUBLIC_HAPPY_SERVER_URL: serverUrl,
+        // `--host localhost` resolves to ::1 first on this Node; the loop's URLs are
+        // 127.0.0.1, so bind IPv4 and advertise that host to the web bundle.
+        REACT_NATIVE_PACKAGER_HOSTNAME: '127.0.0.1',
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, '--dns-result-order=ipv4first'].filter(Boolean).join(' '),
     };
     delete webEnv.CI;
     // The loop is local-only: never advertise the LAN address for its web Metro.

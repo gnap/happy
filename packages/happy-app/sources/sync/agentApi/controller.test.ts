@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentApiSessionController, AgentApiSessions } from './controller';
 import type { AgentApiFetch } from './client';
+import { createAgentApiInitialState, type AgentApiSessionState } from './store';
 import type { AgentApiEventStreamOptions } from './stream';
 
 const mode = {
@@ -187,6 +188,51 @@ describe('AgentApiSessions', () => {
         await waitFor(() => attempt === 2);
         expect(retryWanted).toBe(1);
         await waitFor(() => sessions.activeSessionIds().length === 1);
+        sessions.closeAll('done');
+    });
+
+    it('retains the last snapshot across a visibility switch and seeds the next controller', async () => {
+        const cached: AgentApiSessionState = {
+            ...createAgentApiInitialState('agent-1'),
+            availability: 'available',
+            bootstrap: bootstrap as AgentApiSessionState['bootstrap'],
+            runs: [],
+        };
+        const initialStates: Array<AgentApiSessionState | undefined> = [];
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            createController: ((_input: unknown, options?: { initialState?: AgentApiSessionState }) => {
+                initialStates.push(options?.initialState);
+                const state = options?.initialState ?? cached;
+                return {
+                    store: {
+                        getState: () => state,
+                        subscribe: vi.fn(() => () => {}),
+                    },
+                    start: vi.fn(async () => 'available' as const),
+                    stop: vi.fn(),
+                };
+            }) as never,
+        });
+        const sessionTarget = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: 'http://10.0.0.2:55673',
+            machineKey: new Uint8Array(32),
+        };
+        sessions.wantOnly([sessionTarget]);
+        await waitFor(() => sessions.activeSessionIds().length === 1);
+        expect(sessions.getState('agent-1')).toBe(cached);
+
+        sessions.wantOnly([]);
+        expect(sessions.activeSessionIds()).toEqual([]);
+        expect(sessions.getState('agent-1')).toBe(cached);
+
+        sessions.wantOnly([sessionTarget]);
+        expect(initialStates[1]).toBe(cached);
         sessions.closeAll('done');
     });
 });

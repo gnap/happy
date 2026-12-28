@@ -8,8 +8,10 @@ import type { AgentApiSessionController } from '@/sync/agentApi/controller';
  * Subscribe to the Happy Harness Agent API store for one session.
  *
  * The manager version changes when a controller is created/removed or when its store updates, so
- * React re-renders on both initial load and live events. Returns null until the session has an
- * active controller (non-happy-agent sessions never do).
+ * React re-renders on both initial load and live events. It returns the last snapshot retained
+ * across a visibility switch too, letting a returning session paint the Happy Harness transcript
+ * immediately rather than briefly showing the legacy fallback (non-happy-agent sessions never have
+ * a store).
  */
 export function useHappyHarnessAgentApiState(sessionId: string): AgentApiSessionState | null {
     useSyncExternalStore(
@@ -17,7 +19,7 @@ export function useHappyHarnessAgentApiState(sessionId: string): AgentApiSession
         sync.getAgentApiSessionVersion,
         sync.getAgentApiSessionVersion,
     );
-    return sync.getAgentApiSession(sessionId)?.store.getState() ?? null;
+    return sync.getAgentApiSessionState(sessionId) ?? null;
 }
 
 
