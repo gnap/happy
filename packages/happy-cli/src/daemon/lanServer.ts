@@ -1125,7 +1125,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ? { ...request, subagent: (request as { subagent?: string }).subagent ?? resolved.subagent }
       : request;
     const answer = await opts.onAgentApiRequest({ sessionId: resolved.sessionId, request: targeted });
-    if (answer.ok && (request.op === 'bootstrap' || request.op === 'messages')) {
+    if (answer.ok && (request.op === 'bootstrap' || request.op === 'messages' || request.op === 'getActivity')) {
       rememberAgentApiChildren(resolved.sessionId, answer.result);
     }
     return answer;
@@ -1140,6 +1140,44 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   const withAgentApiCursor = (result: unknown, cursor: string): unknown => {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return result ?? {};
     return { ...(result as Record<string, unknown>), cursor };
+  };
+
+  const withAgentLastCursor = (result: unknown, cursor: string): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const record = result as Record<string, unknown>;
+    const agent = record.agent;
+    if (!agent || typeof agent !== 'object' || Array.isArray(agent)) return result;
+    return { ...record, agent: { ...(agent as Record<string, unknown>), lastCursor: cursor } };
+  };
+
+  const withActivityCursor = (result: unknown, cursor: string): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const record = result as Record<string, unknown>;
+    const subagents = Array.isArray(record.subagents)
+      ? record.subagents.map((agent) => (
+        agent && typeof agent === 'object' && !Array.isArray(agent)
+          ? { ...(agent as Record<string, unknown>), lastCursor: cursor }
+          : agent
+      ))
+      : record.subagents;
+    return { ...record, subagents };
+  };
+
+  const resolveConfigAgent = (
+    queryAgentId: unknown,
+  ): { agentId?: string } | { status: number; error: string } => {
+    if (typeof queryAgentId === 'string' && queryAgentId.length > 0) {
+      const resolved = resolveAgentApiSession(queryAgentId);
+      if ('error' in resolved) return { status: resolved.status, error: resolved.error };
+      return { agentId: queryAgentId };
+    }
+    const live = opts.getSessions().find((candidate) => (
+      candidate.agent === 'happy-agent' && candidate.isAlive
+    ));
+    const agentId = live
+      ? (live.happySessionId ?? live.serverSessionId ?? live.sessionUid ?? live.tag)
+      : undefined;
+    return agentId ? { agentId } : {};
   };
 
   const sendAgentApiFailure = (reply: any, answer: Extract<AgentApiResponse, { ok: false }>) => {
@@ -1176,29 +1214,144 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const query = request.query as { agentId?: unknown };
-    let targetAgentId: string | undefined;
-    if (typeof query.agentId === 'string' && query.agentId.length > 0) {
-      const resolved = resolveAgentApiSession(query.agentId);
-      if ('error' in resolved) {
-        return reply.code(resolved.status).send({ error: resolved.error });
-      }
-      targetAgentId = query.agentId;
-    } else {
-      const live = opts.getSessions().find((candidate) => (
-        candidate.agent === 'happy-agent' && candidate.isAlive
-      ));
-      targetAgentId = live
-        ? (live.happySessionId ?? live.serverSessionId ?? live.sessionUid ?? live.tag)
-        : undefined;
-    }
-    if (targetAgentId) {
-      const answer = await callAgentApi(targetAgentId, { op: 'config' });
+    const target = resolveConfigAgent(query.agentId);
+    if ('error' in target) return reply.code(target.status).send({ error: target.error });
+    if (target.agentId) {
+      const answer = await callAgentApi(target.agentId, { op: 'config' });
       if (answer.ok && answer.result && typeof answer.result === 'object') {
         lastAgentApiConfig = answer.result;
         return reply.send(answer.result);
       }
     }
     return reply.send(lastAgentApiConfig ?? emptyHappyHarnessDaemonConfig());
+  });
+
+  app.patch('/v0/config', { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const query = request.query as { agentId?: unknown };
+    const target = resolveConfigAgent(query.agentId);
+    if ('error' in target) return reply.code(target.status).send({ error: target.error });
+    if (!target.agentId) {
+      return reply.code(409).send({ error: 'no live Happy Harness runtime to configure' });
+    }
+    const answer = await callAgentApi(target.agentId, { op: 'patchConfig', body: request.body });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    if (answer.result && typeof answer.result === 'object') {
+      lastAgentApiConfig = answer.result;
+    }
+    return reply.send(answer.result ?? {});
+  });
+
+  app.get('/v0/agents/:agentId', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'getAgent',
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentLastCursor(answer.result, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/read', { bodyLimit: 16 * 1024 }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'readAgent',
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentLastCursor(answer.result ?? {}, cursor));
+  });
+
+  for (const [suffix, op] of [
+    ['archive', 'archiveAgent'],
+    ['unarchive', 'unarchiveAgent'],
+  ] as const) {
+    app.post(`/v0/agents/:agentId/${suffix}`, { bodyLimit: 16 * 1024 }, async (request, reply) => {
+      if (!requireToken(request)) {
+        return reply.code(401).send({ error: 'unauthorized' });
+      }
+      const { agentId } = request.params as { agentId: string };
+      const cursor = agentApiCursorFor(agentId);
+      const answer = await callAgentApi(agentId, {
+        op,
+        body: request.body,
+        ...withSubagentQuery(request),
+      });
+      if (!answer.ok) return sendAgentApiFailure(reply, answer);
+      return reply.send(withAgentLastCursor(answer.result ?? {}, cursor));
+    });
+  }
+
+  for (const [suffix, op] of [
+    ['reorder', 'reorderAgent'],
+    ['subtask-reorder', 'reorderSubtask'],
+  ] as const) {
+    app.post(`/v0/agents/:agentId/${suffix}`, { bodyLimit: 16 * 1024 }, async (request, reply) => {
+      if (!requireToken(request)) {
+        return reply.code(401).send({ error: 'unauthorized' });
+      }
+      const { agentId } = request.params as { agentId: string };
+      const cursor = agentApiCursorFor(agentId);
+      const answer = await callAgentApi(agentId, {
+        op,
+        body: request.body,
+        ...withSubagentQuery(request),
+      });
+      if (!answer.ok) return sendAgentApiFailure(reply, answer);
+      return reply.send(withAgentLastCursor(answer.result ?? {}, cursor));
+    });
+  }
+
+  app.get('/v0/agents/:agentId/activity', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'getActivity',
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withActivityCursor(answer.result ?? { subagents: [], processes: [] }, cursor));
+  });
+
+  app.get('/v0/agents/:agentId/usage', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'getUsage',
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { context: null, usage: {} });
+  });
+
+  app.delete('/v0/agents/:agentId/processes/:processId', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, processId } = request.params as { agentId: string; processId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'stopProcess',
+      processId,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
   });
 
   app.get('/v0/agents/:agentId/bootstrap', async (request, reply) => {
@@ -1215,7 +1368,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ...(typeof subagent === 'string' && subagent.length > 0 ? { subagent } : {}),
     });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
-    return reply.send(withAgentApiCursor(answer.result, cursor));
+    return reply.send(withAgentApiCursor(withAgentLastCursor(answer.result, cursor), cursor));
   });
 
   app.get('/v0/agents/:agentId/messages', async (request, reply) => {
@@ -1271,7 +1424,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ...withSubagentQuery(request),
     });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
-    return reply.code(202).send(withAgentApiCursor(answer.result ?? {}, cursor));
+    return reply.code(202).send(withAgentApiCursor(withAgentLastCursor(answer.result ?? {}, cursor), cursor));
   });
 
   app.post('/v0/agents/:agentId/abort', async (request, reply) => {
@@ -1399,7 +1552,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const cursor = agentApiCursorFor(agentId);
     const answer = await callAgentApi(agentId, { op: 'compact', ...withSubagentQuery(request) });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
-    return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
+    return reply.send(withAgentApiCursor(withAgentLastCursor(answer.result ?? {}, cursor), cursor));
   });
 
   const sendAgentApiEventToSubscriber = (

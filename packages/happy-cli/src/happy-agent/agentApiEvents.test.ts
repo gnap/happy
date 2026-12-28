@@ -160,6 +160,13 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     });
   });
 
+  it('emits a valid config.updated invalidation after a runtime config patch', () => {
+    const { instance, events } = producer();
+    instance.onConfigUpdated();
+    validate(events);
+    expect(events).toEqual([{ type: 'config.updated', payload: {} }]);
+  });
+
   it('captures the official standalone compaction response while the row is running', () => {
     const { instance } = producer();
     instance.onEnvelope(envelope('c1', 300, {

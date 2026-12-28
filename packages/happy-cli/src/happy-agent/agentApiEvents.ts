@@ -304,10 +304,20 @@ export class HappyHarnessAgentApiEventProducer {
     }
   }
 
-  private emitAgentUpdated(changes: Record<string, unknown>, agentId = this.mainSessionId()): void {
+  private emitAgentUpdated(
+    changes: Record<string, unknown>,
+    agentId = this.mainSessionId(),
+    meta?: { previousVersion?: string; version?: string; mutationId?: string },
+  ): void {
     this.emit({
       type: 'agent.updated',
-      payload: { agentId, changes },
+      payload: {
+        agentId,
+        changes,
+        ...(meta?.previousVersion !== undefined ? { previousVersion: meta.previousVersion } : {}),
+        ...(meta?.version !== undefined ? { version: meta.version } : {}),
+        ...(meta?.mutationId !== undefined ? { mutationId: meta.mutationId } : {}),
+      },
     });
   }
 
@@ -342,10 +352,14 @@ export class HappyHarnessAgentApiEventProducer {
     };
   }
 
-  /** Public for mode/config updates that do not arrive as a session envelope. */
-  onAgentUpdated(changes: Record<string, unknown>, agentId?: string): void {
+  /** Public for mode/config and Agent API mutation updates that do not arrive as a session envelope. */
+  onAgentUpdated(
+    changes: Record<string, unknown>,
+    agentId?: string,
+    meta?: { previousVersion?: string; version?: string; mutationId?: string },
+  ): void {
     if (Object.keys(changes).length === 0) return;
-    this.emitAgentUpdated(changes, agentId);
+    this.emitAgentUpdated(changes, agentId, meta);
   }
 
   onSubagentCreated(agent: AgentWireAgent): void {
@@ -382,6 +396,10 @@ export class HappyHarnessAgentApiEventProducer {
       type: 'agent.context.updated',
       payload: { ...(agentId ? { agentId } : {}), context },
     });
+  }
+
+  onConfigUpdated(): void {
+    this.emit({ type: 'config.updated', payload: {} });
   }
 
   onDraftUpdated(agentId: string, draft: AgentWireDraft | null): void {

@@ -776,6 +776,7 @@ export const agentWireMessageDeltaSchema = z.object({
 export type AgentWireMessageDelta = z.infer<typeof agentWireMessageDeltaSchema>;
 
 export const agentWireKnownEventSchema = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('config.updated'), cursor: z.string().nullish(), payload: z.object({}).passthrough() }).passthrough(),
     z.object({ type: z.literal('message.created'), cursor: z.string().nullish(), payload: agentWireMessageChangePayloadSchema }).passthrough(),
     z.object({ type: z.literal('message.updated'), cursor: z.string().nullish(), payload: agentWireMessageChangePayloadSchema }).passthrough(),
     z.object({ type: z.literal('message.partial'), cursor: z.string().nullish(), payload: agentWireMessageChangePayloadSchema }).passthrough(),

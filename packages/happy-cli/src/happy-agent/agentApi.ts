@@ -22,19 +22,42 @@ import type { MessageMeta, UserMessage } from '@/api/types';
 import type { AgentWireMessage } from '@slopus/happy-wire';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 
+export type AgentApiBackgroundProcess = {
+  id: string;
+  agentId: string;
+  command: string;
+  status: 'running' | 'exited';
+  exitCode: number | null;
+  version: string;
+  startedAt: number;
+  endedAt: number | null;
+};
+
+export type AgentApiAgentUpdateMeta = {
+  previousVersion: string;
+  version: string;
+  mutationId?: string;
+};
+
 export type HappyHarnessAgentApiOptions = {
   sessionId: string | (() => string);
   workspaceId: string;
   getTitle?: () => string | null;
+  /** Main agent's birth time, used for the official agent snapshot. */
+  getCreatedAt?: () => number;
   getMode: (agentId?: string) => AgentWireMode;
   isWorking: (agentId?: string) => boolean;
   getSubagents?: () => AgentWireAgent[];
+  getProcesses?: (agentId?: string) => AgentApiBackgroundProcess[];
+  stopProcess?: (processId: string, agentId?: string) => Promise<AgentApiBackgroundProcess>;
   getContext?: (agentId?: string) => AgentWireContextUsage | null;
   getDraft?: () => AgentWireDraft | null;
   saveDraft?: (draft: AgentWireDraftValue | null, updatedAt?: number) => Promise<AgentWireDraft>;
   getSlashCommands?: (agentId?: string) => AgentWireSlashCommand[];
   getQuestions?: (subagent?: string) => AgentWireQuestion[];
   answerQuestion?: (questionId: string, answers: Record<string, string[]>, subagent?: string) => Promise<AgentWireQuestion>;
+  /** Called after Agent API mutations so live clients receive the same changes their response carries. */
+  onAgentUpdated?: (agentId: string, changes: Record<string, unknown>, meta: AgentApiAgentUpdateMeta) => void;
   readEntries: (subagent?: string) => Promise<LegacySessionProjectionEntry[]>;
   deliverUserMessage: (
     message: UserMessage,
@@ -59,6 +82,8 @@ export type HappyHarnessAgentApiOptions = {
   startCompaction?: (subagent?: string) => Promise<void>;
   /** Official daemon config catalog, built from this focused runtime's active profile. */
   getConfig?: () => unknown;
+  /** Apply a validated `PATCH /v0/config` to the focused runtime's config. */
+  patchConfig?: (patch: unknown) => Promise<unknown> | unknown;
   now?: () => number;
 };
 
@@ -104,6 +129,65 @@ function appPermissionMode(mode: unknown): MessageMeta['permissionMode'] | undef
 }
 
 const MAX_SLASH_COMMAND_ARGUMENTS_LENGTH = 1_000_000;
+
+function mutationIdFromBody(body: unknown): { ok: true; mutationId?: string } | { ok: false } {
+  if (body === undefined || body === null) return { ok: true };
+  const record = asRecord(body);
+  if (!record) return { ok: false };
+  if (record.mutationId === undefined) return { ok: true };
+  return typeof record.mutationId === 'string'
+    ? { ok: true, mutationId: record.mutationId }
+    : { ok: false };
+}
+
+function reorderRequestFromBody(body: unknown): { ok: true; afterId: string | null; mutationId?: string } | { ok: false } {
+  const record = asRecord(body);
+  if (!record) return { ok: false };
+  const afterId = record.afterId;
+  if (afterId !== null && (typeof afterId !== 'string' || afterId.length === 0)) return { ok: false };
+  const mutation = mutationIdFromBody(record);
+  if (!mutation.ok) return { ok: false };
+  return {
+    ok: true,
+    afterId,
+    ...(mutation.mutationId !== undefined ? { mutationId: mutation.mutationId } : {}),
+  };
+}
+
+const ORDER_DIGITS = '0123456789';
+
+/** Port of Happy Agent's decimal fractional order key, compared as plain strings. */
+function orderKeyDecimalBetween(before: string | null, after: string | null): string {
+  const lower = before ?? '';
+  if (after !== null && lower >= after) throw new Error('Order keys are out of order.');
+  let prefix = '';
+  for (let index = 0; ; index += 1) {
+    const low = index < lower.length ? lower.charCodeAt(index) - 48 : 0;
+    const high = after !== null && index < after.length ? after.charCodeAt(index) - 48 : 10;
+    if (high - low > 1) return `${prefix}${ORDER_DIGITS[low + Math.floor((high - low) / 2)]!}`;
+    if (high - low === 1) return `${prefix}${ORDER_DIGITS[low]!}${orderKeyAbove(lower.slice(index + 1))}`;
+    prefix += ORDER_DIGITS[low]!;
+  }
+}
+
+function orderKeyBefore(first: string | null): string {
+  return orderKeyDecimalBetween(null, first === null ? null : decimalOrNull(first));
+}
+
+function orderKeyAbove(rest: string): string {
+  let prefix = '';
+  for (let index = 0; ; index += 1) {
+    const digit = index < rest.length ? rest.charCodeAt(index) - 48 : 0;
+    if (digit < 9) return `${prefix}${ORDER_DIGITS[digit + Math.floor((10 - digit) / 2)]!}`;
+    prefix += '9';
+  }
+}
+
+function decimalOrNull(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9]+$/u.test(value) && value.length > 0
+    ? value
+    : null;
+}
 
 function parseAgentWireMode(value: unknown): AgentWireMode | null {
   const mode = asRecord(value);
@@ -382,15 +466,171 @@ export async function readLegacyAgentProjectionEntries(options: {
  */
 export class HappyHarnessAgentApi {
   private readonly now: () => number;
+  private readonly createdAt: number;
+  private versionCounter = 0;
+  private readonly agentVersions = new Map<string, string>();
+  private readonly agentOverrides = new Map<string, Record<string, unknown>>();
 
   constructor(private readonly options: HappyHarnessAgentApiOptions) {
     this.now = options.now ?? Date.now;
+    this.createdAt = options.getCreatedAt?.() ?? this.now();
   }
 
   private mainSessionId(): string {
     return typeof this.options.sessionId === 'function'
       ? this.options.sessionId()
       : this.options.sessionId;
+  }
+
+  private versionFor(agentId: string, updatedAt: number): string {
+    const existing = this.agentVersions.get(agentId);
+    if (existing !== undefined) return existing;
+    const initial = `${String(updatedAt).padStart(13, '0')}-0000`;
+    this.agentVersions.set(agentId, initial);
+    return initial;
+  }
+
+  private bumpAgentVersion(agentId: string): { previousVersion: string; version: string } {
+    const at = this.now();
+    const previousVersion = this.versionFor(agentId, at);
+    const version = `${String(at).padStart(13, '0')}-${String(++this.versionCounter).padStart(4, '0')}`;
+    this.agentVersions.set(agentId, version);
+    return { previousVersion, version };
+  }
+
+  private presentAgent(base: AgentWireAgent, isChild: boolean): AgentWireAgent {
+    const override = this.agentOverrides.get(base.id) ?? {};
+    const merged = { ...base, ...override } as AgentWireAgent;
+    const updatedAt = typeof merged.updatedAt === 'number' ? merged.updatedAt : this.now();
+    const version = this.versionFor(base.id, updatedAt);
+    const processes = this.options.getProcesses?.(isChild ? base.id : undefined) ?? [];
+    const rawSubagents = isChild ? [] : (this.options.getSubagents?.() ?? []);
+    const runningSubagents = isChild
+      ? 0
+      : rawSubagents.filter((candidate) => (
+        candidate.status === 'working'
+        || candidate.status === 'running'
+        || this.options.isWorking(candidate.id) === true
+      )).length;
+    return {
+      ...merged,
+      archivedAt: merged.archivedAt === undefined ? null : merged.archivedAt,
+      createdAt: typeof merged.createdAt === 'number'
+        ? merged.createdAt
+        : (isChild ? updatedAt : this.createdAt),
+      lastCursor: typeof merged.lastCursor === 'string' ? merged.lastCursor : '',
+      orderKey: merged.orderKey === undefined
+        ? (isChild ? null : this.mainSessionId())
+        : merged.orderKey,
+      processes: merged.processes === undefined
+        ? { running: processes.filter((process) => process.status === 'running').length }
+        : merged.processes,
+      subagents: merged.subagents === undefined
+        ? { running: runningSubagents, total: isChild ? 0 : rawSubagents.length }
+        : merged.subagents,
+      title: merged.title === undefined ? null : merged.title,
+      titleStatus: merged.titleStatus === 'ready' || merged.titleStatus === 'idle'
+        ? merged.titleStatus
+        : (merged.title ? 'ready' : 'idle'),
+      unread: merged.unread === undefined ? null : merged.unread,
+      updatedAt,
+      version,
+    };
+  }
+
+  private agentSnapshot(subagentId?: string): AgentWireAgent | null {
+    const now = this.now();
+    const questions = this.options.getQuestions?.(subagentId) ?? [];
+    if (subagentId) {
+      const child = this.options.getSubagents?.().find((candidate) => candidate.id === subagentId);
+      if (!child) return null;
+      return this.presentAgent({
+        ...child,
+        parentAgentId: child.parentAgentId ?? this.mainSessionId(),
+        canSendMessages: child.canSendMessages ?? true,
+        pendingQuestionId: questions[0]?.id ?? null,
+        status: this.options.isWorking(subagentId) ? 'working' : (child.status ?? 'idle'),
+        updatedAt: child.updatedAt ?? now,
+      }, true);
+    }
+    return this.presentAgent({
+      id: this.mainSessionId(),
+      workspaceId: this.options.workspaceId,
+      parentAgentId: null,
+      title: this.options.getTitle?.() ?? null,
+      status: this.options.isWorking() ? 'working' : 'idle',
+      pendingQuestionId: questions[0]?.id ?? null,
+      canSendMessages: true,
+      updatedAt: now,
+    }, false);
+  }
+
+  private agentResponse(subagentId?: string): {
+    agent: AgentWireAgent;
+    slashCommands: AgentWireSlashCommand[];
+    profiles: [];
+  } | null {
+    const agent = this.agentSnapshot(subagentId);
+    if (!agent) return null;
+    return {
+      agent,
+      slashCommands: subagentId ? [] : (this.options.getSlashCommands?.() ?? []),
+      profiles: [],
+    };
+  }
+
+  private mutateAgent(
+    subagentId: string | undefined,
+    changes: Record<string, unknown>,
+    mutationId?: string,
+  ): ReturnType<HappyHarnessAgentApi['agentResponse']> {
+    const agentId = subagentId ?? this.mainSessionId();
+    const before = this.agentSnapshot(subagentId);
+    if (!before) return null;
+    const updatedAt = this.now();
+    const previous = this.agentOverrides.get(agentId) ?? {};
+    this.agentOverrides.set(agentId, { ...previous, ...changes, updatedAt });
+    const { previousVersion, version } = this.bumpAgentVersion(agentId);
+    this.options.onAgentUpdated?.(agentId, { ...changes, updatedAt }, {
+      previousVersion,
+      version,
+      ...(mutationId !== undefined ? { mutationId } : {}),
+    });
+    return this.agentResponse(subagentId);
+  }
+
+  private nextOrderKey(
+    subagentId: string | undefined,
+    afterId: string | null,
+    field: 'orderKey' | 'subtaskOrderKey',
+  ): string {
+    const targetId = subagentId ?? this.mainSessionId();
+    const rawChildren = this.options.getSubagents?.() ?? [];
+    const agents = subagentId
+      ? rawChildren.map((child) => this.presentAgent(child, true))
+      : [this.agentSnapshot()].filter((agent): agent is AgentWireAgent => agent !== null);
+    const keyOf = (agentId: string): string | null => {
+      const override = this.agentOverrides.get(agentId)?.[field];
+      if (decimalOrNull(override) !== null) return decimalOrNull(override);
+      const agent = agents.find((candidate) => candidate.id === agentId);
+      return agent ? decimalOrNull(agent[field]) : null;
+    };
+    if (afterId === null) {
+      const firstKey = agents
+        .filter((agent) => agent.id !== targetId)
+        .map((agent) => decimalOrNull(agent[field]))
+        .filter((key): key is string => key !== null)
+        .sort()[0] ?? null;
+      return orderKeyBefore(firstKey);
+    }
+    const afterKey = keyOf(afterId);
+    if (afterKey === null) return orderKeyDecimalBetween(null, null);
+    const nextKey = agents
+      .filter((agent) => agent.id !== targetId && agent.id !== afterId)
+      .map((agent) => decimalOrNull(agent[field]))
+      .filter((key): key is string => key !== null && key > afterKey)
+      .sort()[0] ?? null;
+    return orderKeyDecimalBetween(afterKey, nextKey);
   }
 
   async handle(request: AgentApiRequest): Promise<AgentApiResponse> {
@@ -403,6 +643,122 @@ export class HappyHarnessAgentApi {
       }
       case 'messages':
         return { ok: true, result: await this.messages(request) };
+      case 'getAgent': {
+        const response = this.agentResponse(request.subagent);
+        return response
+          ? { ok: true, result: response }
+          : { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
+      case 'readAgent': {
+        const parsed = mutationIdFromBody(request.body);
+        if (!parsed.ok) return { ok: false, error: 'mutationId must be a string', reason: 'invalid' };
+        const response = this.mutateAgent(request.subagent, { unread: null }, parsed.mutationId);
+        return response
+          ? { ok: true, result: response }
+          : { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
+      case 'archiveAgent': {
+        const parsed = mutationIdFromBody(request.body);
+        if (!parsed.ok) return { ok: false, error: 'mutationId must be a string', reason: 'invalid' };
+        if (!this.agentSnapshot(request.subagent)) {
+          return { ok: false, error: 'subagent not found', reason: 'absent' };
+        }
+        const response = this.mutateAgent(
+          request.subagent,
+          { archivedAt: this.now() },
+          parsed.mutationId,
+        );
+        await Promise.resolve(this.options.abort(request.subagent)).catch(() => undefined);
+        return response
+          ? { ok: true, result: response }
+          : { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
+      case 'unarchiveAgent': {
+        const parsed = mutationIdFromBody(request.body);
+        if (!parsed.ok) return { ok: false, error: 'mutationId must be a string', reason: 'invalid' };
+        const response = this.mutateAgent(request.subagent, { archivedAt: null }, parsed.mutationId);
+        return response
+          ? { ok: true, result: response }
+          : { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
+      case 'reorderAgent':
+      case 'reorderSubtask': {
+        const parsed = reorderRequestFromBody(request.body);
+        if (!parsed.ok) {
+          return { ok: false, error: 'afterId must be a string or null', reason: 'invalid' };
+        }
+        if (!this.agentSnapshot(request.subagent)) {
+          return { ok: false, error: 'subagent not found', reason: 'absent' };
+        }
+        const field = request.op === 'reorderSubtask' ? 'subtaskOrderKey' : 'orderKey';
+        const orderKey = this.nextOrderKey(request.subagent, parsed.afterId, field);
+        const response = this.mutateAgent(
+          request.subagent,
+          { [field]: orderKey },
+          parsed.mutationId,
+        );
+        return response
+          ? { ok: true, result: response }
+          : { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
+      case 'getActivity': {
+        if (request.subagent && !this.agentSnapshot(request.subagent)) {
+          return { ok: false, error: 'subagent not found', reason: 'absent' };
+        }
+        const rawSubagents = this.options.getSubagents?.() ?? [];
+        const subagents = (request.subagent
+          ? rawSubagents.filter((child) => child.parentAgentId === request.subagent)
+          : rawSubagents)
+          .map((child) => this.presentAgent(child, true))
+          .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
+        const processes = [...(this.options.getProcesses?.(request.subagent) ?? [])]
+          .sort((left, right) => right.startedAt - left.startedAt);
+        return { ok: true, result: { subagents, processes } };
+      }
+      case 'getUsage': {
+        if (request.subagent && !this.agentSnapshot(request.subagent)) {
+          return { ok: false, error: 'subagent not found', reason: 'absent' };
+        }
+        return {
+          ok: true,
+          result: {
+            context: this.options.getContext?.(request.subagent) ?? null,
+            usage: {},
+          },
+        };
+      }
+      case 'stopProcess': {
+        if (!this.agentSnapshot(request.subagent)) {
+          return { ok: false, error: 'subagent not found', reason: 'absent' };
+        }
+        if (!this.options.stopProcess) {
+          return { ok: false, error: 'process stopping is unavailable', reason: 'error' };
+        }
+        try {
+          const process = await this.options.stopProcess(request.processId, request.subagent);
+          return { ok: true, result: { process } };
+        } catch (error) {
+          const text = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            error: text,
+            reason: /not found|unknown process|no such process/i.test(text) ? 'absent' : 'error',
+          };
+        }
+      }
+      case 'patchConfig':
+        try {
+          if (!this.options.patchConfig) throw new Error('configuration is unavailable');
+          return { ok: true, result: await this.options.patchConfig(request.body) };
+        } catch (error) {
+          const text = error instanceof Error ? error.message : String(error);
+          const reason = (error as { reason?: unknown } | null)?.reason;
+          return {
+            ok: false,
+            error: text,
+            reason: reason === 'invalid' ? 'invalid' : reason === 'conflict' ? 'conflict' : 'error',
+          };
+        }
       case 'send': {
         const body = asRecord(request.body);
         const message = userMessageFromSendBody(request.body);
@@ -673,42 +1029,24 @@ export class HappyHarnessAgentApi {
   }
 
   private bootstrap(subagentId?: string): AgentWireBootstrap | null {
-    const now = this.now();
     const questions = this.options.getQuestions?.(subagentId) ?? [];
-    let agent: AgentWireAgent;
-    if (subagentId) {
-      const child = this.options.getSubagents?.().find((candidate) => candidate.id === subagentId);
-      if (!child) return null;
-      agent = {
-        ...child,
-        parentAgentId: child.parentAgentId ?? this.mainSessionId(),
-        canSendMessages: child.canSendMessages ?? true,
-        pendingQuestionId: questions[0]?.id ?? null,
-        status: this.options.isWorking(subagentId) ? 'working' : (child.status ?? 'idle'),
-        updatedAt: child.updatedAt ?? now,
-      };
-    } else {
-      agent = {
-        id: this.mainSessionId(),
-        workspaceId: this.options.workspaceId,
-        parentAgentId: null,
-        title: this.options.getTitle?.() ?? null,
-        status: this.options.isWorking() ? 'working' : 'idle',
-        pendingQuestionId: questions[0]?.id ?? null,
-        canSendMessages: true,
-        updatedAt: now,
-      };
-    }
-    return {
+    const agent = this.agentSnapshot(subagentId);
+    if (!agent) return null;
+    const subagents = subagentId
+      ? []
+      : (this.options.getSubagents?.() ?? []).map((child) => this.presentAgent(child, true));
+    const result = {
       agent,
       mode: this.options.getMode(subagentId),
       draft: subagentId ? null : (this.options.getDraft?.() ?? null),
       pending: [],
-      subagents: subagentId ? [] : (this.options.getSubagents?.() ?? []),
+      subagents,
       context: this.options.getContext?.(subagentId) ?? null,
       slashCommands: subagentId ? [] : (this.options.getSlashCommands?.() ?? []),
       questions,
+      profiles: [],
     };
+    return result;
   }
 
   private async messages(request: Extract<AgentApiRequest, { op: 'messages' }>): Promise<AgentWireMessagesResponse> {

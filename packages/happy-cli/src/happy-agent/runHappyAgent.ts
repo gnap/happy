@@ -87,7 +87,7 @@ import { createHappyHarnessMcpRuntime, type HappyHarnessMcpRuntime } from './mcp
 import { goalPromptFor, goalToActiveGoal, parseHappyGoalCommand, type HappyHarnessGoal, type HappyHarnessGoalStatus } from './goals';
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
-import { buildHappyHarnessDaemonConfig } from './daemonConfig';
+import { buildHappyHarnessDaemonConfig, HappyHarnessConfigPatchStore } from './daemonConfig';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
@@ -2173,6 +2173,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         pendingCompactionTriggers.set(mainAgentId, 'manual');
         await harnessAgent.compact(agentSystemCtx);
     };
+    const configPatchStore = new HappyHarnessConfigPatchStore(
+        () => buildHappyHarnessDaemonConfig(runtime),
+    );
     const happyHarnessAgentApi = new HappyHarnessAgentApi({
         sessionId: () => session.sessionId,
         workspaceId: metadata.path,
@@ -2209,6 +2212,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             };
         }),
         getContext: (agentId) => agentContextFor(agentId),
+        getProcesses: () => [],
+        stopProcess: async (processId) => {
+            throw new Error(`Unknown process ${processId}.`);
+        },
+        onAgentUpdated: (agentId, changes, meta) => {
+            agentApiEvents?.onAgentUpdated(changes, agentId, meta);
+        },
         getDraft: () => currentDraft,
         saveDraft: async (value: AgentWireDraftValue | null, updatedAt?: number) => {
             const currentAt = currentDraft?.updatedAt ?? null;
@@ -2273,7 +2283,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (agentId === undefined) throw new Error('Agent is not ready');
             return await waitForCompactionStart(agentId, () => startCompaction(subagent));
         },
-        getConfig: () => buildHappyHarnessDaemonConfig(runtime),
+        getConfig: () => configPatchStore.current(),
+        patchConfig: (patch) => {
+            const outcome = configPatchStore.patch(patch);
+            if (!outcome.ok) {
+                const error = new Error(outcome.error) as Error & { reason?: 'invalid' | 'conflict' };
+                error.reason = outcome.reason;
+                throw error;
+            }
+            agentApiEvents?.onConfigUpdated();
+            return { config: outcome.config };
+        },
     });
     agentApiHandler = (request) => happyHarnessAgentApi.handle(request);
     happyServer = await startHappyServer(() => session, {

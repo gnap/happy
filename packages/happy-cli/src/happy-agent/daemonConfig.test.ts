@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { HappyHarnessRuntimeConfig } from './harnessEnv';
 import { CLAUDE_MODEL_OPTIONS, claudeModelForEnv } from './modelTiers';
-import { buildHappyHarnessDaemonConfig, emptyHappyHarnessDaemonConfig } from './daemonConfig';
+import { buildHappyHarnessDaemonConfig, emptyHappyHarnessDaemonConfig, HappyHarnessConfigPatchStore } from './daemonConfig';
 
 function deepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeConfig {
     return {
@@ -83,5 +83,69 @@ describe('Happy Harness daemon config', () => {
         expect(config.providers.happy).toMatchObject({ enabled: false, models: [], type: 'happy' });
         expect(config.features.workspaces).toBe(true);
         expect(config.settings.toolResultRetentionDays).toBe(30);
+    });
+});
+
+
+describe('Happy Harness config patch store', () => {
+    it('applies mutable groups, preserves them across runtime rebuilds, and refuses unsupported fields', () => {
+        let env: NodeJS.ProcessEnv = {
+            ANTHROPIC_MODEL: 'deepseek-flash[1m]',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-opus[1m]',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-flash[1m]',
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: '900000',
+        };
+        const store = new HappyHarnessConfigPatchStore(() => buildHappyHarnessDaemonConfig(deepSeekRuntime(env)));
+        const patched = store.patch({
+            defaults: { modelId: 'deepseek-flash', permissionMode: 'workspace_write' },
+            features: { workflows: true },
+            network: { allowedDomains: ['example.com'], allowedPorts: [443], allowLocalBinding: false },
+            node: { name: 'Harness Box' },
+            permissions: { protectedPaths: ['secrets/'] },
+            providers: { happy: { enabled: false } },
+            settings: { showReasoning: false, toolResultRetentionDays: 14 },
+            theme: { accent: '#123456', primary: '#654321' },
+            workspace: { sync: ['.env'], keepWorktreesOnArchive: true },
+            mutationId: 'm1',
+        });
+        expect(patched.ok).toBe(true);
+        if (!patched.ok) return;
+        expect(patched.config.defaults).toMatchObject({
+            modelId: 'deepseek-flash',
+            permissionMode: 'workspace_write',
+        });
+        expect(patched.config.features.workflows).toBe(true);
+        expect(patched.config.network.allowedDomains).toEqual(['example.com']);
+        expect(patched.config.node).toEqual({ avatar: null, name: 'Harness Box' });
+        expect(patched.config.permissions.protectedPaths).toEqual(['secrets/']);
+        expect(patched.config.providers.happy.enabled).toBe(false);
+        expect(patched.config.settings).toMatchObject({ showReasoning: false, toolResultRetentionDays: 14 });
+        expect(patched.config.theme).toMatchObject({ accent: '#123456', primary: '#654321' });
+        expect(patched.config.workspace.sync).toEqual(['.env']);
+        expect(store.current().config).toMatchObject({
+            node: { name: 'Harness Box', avatar: null },
+            providers: { happy: { enabled: false } },
+            settings: { showReasoning: false },
+        });
+
+        // A profile switch rebuilds models from the new runtime; runtime overrides remain.
+        env = { ...env, ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-next[1m]' };
+        expect(store.current().config.models['deepseek-next']).toBeDefined();
+        expect(store.current().config.settings.showReasoning).toBe(false);
+        expect(store.current().config.node?.name).toBe('Harness Box');
+
+        expect(store.patch({ voice: { systemPrompt: 'x' } })).toMatchObject({
+            ok: false,
+            reason: 'conflict',
+        });
+        expect(store.patch({ defaults: { modelId: 'missing-model' } })).toMatchObject({
+            ok: false,
+            reason: 'invalid',
+        });
+        expect(store.patch({ settings: { showReasoning: 'no' } })).toMatchObject({
+            ok: false,
+            reason: 'invalid',
+        });
+        expect(store.patch({ unknownGroup: {} })).toMatchObject({ ok: false, reason: 'invalid' });
     });
 });

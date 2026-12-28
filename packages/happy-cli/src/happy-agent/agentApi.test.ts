@@ -407,6 +407,135 @@ describe('HappyHarnessAgentApi', () => {
         expect(compact).not.toHaveBeenCalled();
     });
 
+    it('serves the remaining official agent routes and reflects mutations in snapshots', async () => {
+        const updates: Array<{ agentId: string; changes: Record<string, unknown>; meta: any }> = [];
+        const processes = [{
+            id: 'p1',
+            agentId: 'session-1',
+            command: 'sleep 60',
+            status: 'running' as const,
+            exitCode: null,
+            version: 'v1',
+            startedAt: 10,
+            endedAt: null,
+        }];
+        const stopProcess = vi.fn(async (processId: string, agentId?: string) => ({
+            ...processes[0],
+            id: processId,
+            agentId: agentId ?? 'session-1',
+            status: 'exited' as const,
+            exitCode: 0,
+            endedAt: 20,
+        }));
+        const patchConfig = vi.fn(async () => ({
+            config: { defaults: { providerId: 'happy' } },
+        }));
+        const slashCommands = [{ name: 'compact', hasArguments: false, description: 'Compact', kind: 'compaction' }];
+        const { api, abort } = makeApi({
+            getProcesses: () => processes,
+            stopProcess,
+            patchConfig,
+            getSlashCommands: () => slashCommands,
+            onAgentUpdated: (agentId, changes, meta) => updates.push({ agentId, changes, meta }),
+        });
+
+        const initial = await api.handle({ op: 'getAgent' });
+        expect(initial).toMatchObject({
+            ok: true,
+            result: {
+                agent: {
+                    id: 'session-1',
+                    archivedAt: null,
+                    createdAt: 1234,
+                    lastCursor: '',
+                    orderKey: 'session-1',
+                    processes: { running: 1 },
+                    subagents: { running: 1, total: 1 },
+                    titleStatus: 'ready',
+                    unread: null,
+                    version: expect.any(String),
+                },
+                profiles: [],
+                slashCommands,
+            },
+        });
+        if (!initial.ok) return;
+        const initialVersion = (initial.result as any).agent.version;
+
+        const read = await api.handle({ op: 'readAgent', body: { mutationId: 'm-read' } });
+        expect(read).toMatchObject({ ok: true, result: { agent: { id: 'session-1', unread: null } } });
+        expect(updates.at(-1)).toMatchObject({
+            agentId: 'session-1',
+            changes: { unread: null, updatedAt: 1234 },
+            meta: { previousVersion: initialVersion, mutationId: 'm-read' },
+        });
+        const readVersion = updates.at(-1)!.meta.version;
+        expect(readVersion).not.toBe(initialVersion);
+
+        const archived = await api.handle({ op: 'archiveAgent', body: { mutationId: 'm-archive' } });
+        expect(archived).toMatchObject({ ok: true, result: { agent: { archivedAt: 1234 } } });
+        expect(abort).toHaveBeenCalledWith(undefined);
+        expect(updates.at(-1)).toMatchObject({
+            changes: { archivedAt: 1234 },
+            meta: { mutationId: 'm-archive', previousVersion: readVersion },
+        });
+        const unarchived = await api.handle({ op: 'unarchiveAgent', body: {} });
+        expect(unarchived).toMatchObject({ ok: true, result: { agent: { archivedAt: null } } });
+
+        const reordered = await api.handle({ op: 'reorderAgent', body: { afterId: null, mutationId: 'm-order' } });
+        expect(reordered).toMatchObject({ ok: true, result: { agent: { orderKey: expect.any(String) } } });
+        expect(updates.at(-1)).toMatchObject({
+            changes: { orderKey: expect.any(String) },
+            meta: { mutationId: 'm-order' },
+        });
+        const subtask = await api.handle({
+            op: 'reorderSubtask',
+            subagent: 'child-1',
+            body: { afterId: null, mutationId: 'm-sub' },
+        });
+        expect(subtask).toMatchObject({
+            ok: true,
+            result: { agent: { id: 'child-1', subtaskOrderKey: expect.any(String) } },
+        });
+
+        const activity = await api.handle({ op: 'getActivity' });
+        expect(activity).toMatchObject({
+            ok: true,
+            result: {
+                subagents: [{ id: 'child-1', parentAgentId: 'agent-main', version: expect.any(String) }],
+                processes,
+            },
+        });
+        expect(await api.handle({ op: 'getUsage' })).toMatchObject({
+            ok: true,
+            result: { context: null, usage: {} },
+        });
+        const stopped = await api.handle({ op: 'stopProcess', processId: 'p1' });
+        expect(stopped).toMatchObject({ ok: true, result: { process: { id: 'p1', status: 'exited' } } });
+        expect(stopProcess).toHaveBeenCalledWith('p1', undefined);
+
+        const patched = await api.handle({ op: 'patchConfig', body: { settings: { showReasoning: false } } });
+        expect(patched).toMatchObject({ ok: true, result: { config: { defaults: { providerId: 'happy' } } } });
+        expect(patchConfig).toHaveBeenCalledWith({ settings: { showReasoning: false } });
+
+        expect(await api.handle({ op: 'reorderAgent', body: { afterId: 5 } }))
+            .toMatchObject({ ok: false, reason: 'invalid' });
+        expect(await api.handle({ op: 'reorderAgent', subagent: 'missing', body: { afterId: null } }))
+            .toMatchObject({ ok: false, reason: 'absent' });
+    });
+
+    it('maps config patch and process failures to their Agent API reasons', async () => {
+        const conflict = Object.assign(new Error('cannot change voice'), { reason: 'conflict' });
+        const api = makeApi({
+            patchConfig: async () => { throw conflict; },
+            stopProcess: async () => { throw new Error('Unknown process p9.'); },
+        }).api;
+        expect(await api.handle({ op: 'patchConfig', body: { voice: {} } }))
+            .toMatchObject({ ok: false, error: 'cannot change voice', reason: 'conflict' });
+        expect(await api.handle({ op: 'stopProcess', processId: 'p9' }))
+            .toMatchObject({ ok: false, reason: 'absent' });
+    });
+
     it('serves pending questions in bootstrap and answers them through the question op', async () => {
         const question = {
             id: 'q1',

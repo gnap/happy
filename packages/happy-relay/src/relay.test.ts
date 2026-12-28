@@ -1058,6 +1058,61 @@ describe('relay Agent API streaming', () => {
         });
     });
 
+    it('forwards the remaining /v0 agent routes and PATCH config over the generic HTTP bridge', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'http') {
+                d.ws.send(JSON.stringify({
+                    t: 'http-res',
+                    id: msg.id,
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                    body: Buffer.from(JSON.stringify({
+                        method: msg.method,
+                        path: msg.path,
+                        body: msg.body ? JSON.parse(Buffer.from(msg.body, 'base64').toString()) : null,
+                    })).toString('base64'),
+                }));
+            }
+        });
+        const base = `http://127.0.0.1:${relay.port}/r/${d.tag}`;
+        const headers = { authorization: 'Bearer test', 'content-type': 'application/json' };
+        expect(await (await fetch(`${base}/v0/agents/happy-1`, { headers })).json()).toMatchObject({
+            method: 'GET',
+            path: '/v0/agents/happy-1',
+            body: null,
+        });
+        expect(await (await fetch(`${base}/v0/agents/happy-1/archive`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ mutationId: 'm-archive' }),
+        })).json()).toMatchObject({
+            method: 'POST',
+            path: '/v0/agents/happy-1/archive',
+            body: { mutationId: 'm-archive' },
+        });
+        expect(await (await fetch(`${base}/v0/config`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ settings: { showReasoning: false } }),
+        })).json()).toMatchObject({
+            method: 'PATCH',
+            path: '/v0/config',
+            body: { settings: { showReasoning: false } },
+        });
+        expect(await (await fetch(`${base}/v0/agents/happy-1/processes/p1`, {
+            method: 'DELETE',
+            headers,
+        })).json()).toMatchObject({
+            method: 'DELETE',
+            path: '/v0/agents/happy-1/processes/p1',
+            body: null,
+        });
+    });
+
     it('streams the official /v0/events/stream path through shttp frames', async () => {
         relay = startRelay({ port: 0 });
         const d = await connectDaemon(relay.port, undefined, true, undefined, ['agent-api-sse']);

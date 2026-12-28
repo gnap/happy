@@ -2336,6 +2336,161 @@ describe('lanServer Happy Harness Agent API', () => {
         }
     });
 
+    it('forwards the remaining official agent routes and PATCH config', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: any }> = [];
+        const agent = { id: 'happy-1', workspaceId: '/work/happy', status: 'idle', version: 'v1' };
+        const process = {
+            id: 'proc-1',
+            agentId: 'happy-1',
+            command: 'sleep 60',
+            status: 'running',
+            exitCode: null,
+            version: 'p1',
+            startedAt: 10,
+            endedAt: null,
+        };
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            switch (request.op) {
+                case 'getAgent':
+                    return {
+                        ok: true,
+                        result: {
+                            agent: { ...agent, lastCursor: '' },
+                            slashCommands: [{ name: 'compact', hasArguments: false, description: 'Compact', kind: 'compaction' }],
+                            profiles: [],
+                        },
+                    };
+                case 'readAgent':
+                    return { ok: true, result: { agent: { ...agent, unread: null }, slashCommands: [], profiles: [] } };
+                case 'archiveAgent':
+                    return { ok: true, result: { agent: { ...agent, archivedAt: 100 } } };
+                case 'unarchiveAgent':
+                    return { ok: true, result: { agent: { ...agent, archivedAt: null } } };
+                case 'reorderAgent':
+                    return { ok: true, result: { agent: { ...agent, orderKey: '5' } } };
+                case 'reorderSubtask':
+                    return { ok: true, result: { agent: { ...agent, id: sessionId, subtaskOrderKey: '5' } } };
+                case 'getActivity':
+                    return {
+                        ok: true,
+                        result: {
+                            subagents: [{ id: 'child-1', workspaceId: '/work/happy', status: 'working', updatedAt: 12 }],
+                            processes: [process],
+                        },
+                    };
+                case 'getUsage':
+                    return { ok: true, result: { context: { contextWindow: 1_000_000, contextTokens: 10, modelId: 'm', providerId: 'happy', approximate: false }, usage: {} } };
+                case 'stopProcess':
+                    return { ok: true, result: { process: { ...process, status: 'exited', exitCode: 0, endedAt: 20 } } };
+                case 'patchConfig':
+                    return {
+                        ok: true,
+                        result: {
+                            config: {
+                                defaults: { providerId: 'happy', modelId: 'deepseek-flash' },
+                                settings: { showReasoning: false },
+                            },
+                        },
+                    };
+                default:
+                    return { ok: false, error: 'bad op', reason: 'invalid' };
+            }
+        };
+        const jsonHeaders = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        });
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/agents/happy-1'))).status).toBe(401);
+            expect((await fetch(url('/v0/agents/sess-1'), authorized(token))).status).toBe(403);
+
+            const read = await fetch(url('/v0/agents/happy-1'), authorized(token));
+            expect(read.status).toBe(200);
+            expect(await read.json()).toMatchObject({
+                agent: { id: 'happy-1', lastCursor: '0' },
+                slashCommands: [{ name: 'compact' }],
+                profiles: [],
+            });
+
+            for (const [suffix, body] of [
+                ['read', { mutationId: 'm-read' }],
+                ['archive', { mutationId: 'm-archive' }],
+                ['unarchive', {}],
+                ['reorder', { afterId: null, mutationId: 'm-order' }],
+                ['subtask-reorder', { afterId: null, mutationId: 'm-subtask' }],
+            ] as const) {
+                const res = await fetch(url(`/v0/agents/happy-1/${suffix}`), {
+                    ...authorized(token),
+                    method: 'POST',
+                    headers: jsonHeaders(token),
+                    body: JSON.stringify(body),
+                });
+                expect(res.status, suffix).toBe(200);
+                expect(await res.json()).toMatchObject({ agent: { id: 'happy-1', lastCursor: '0' } });
+            }
+
+            const activity = await fetch(url('/v0/agents/happy-1/activity'), authorized(token));
+            expect(activity.status).toBe(200);
+            expect(await activity.json()).toMatchObject({
+                subagents: [{ id: 'child-1', lastCursor: '0' }],
+                processes: [{ id: 'proc-1' }],
+            });
+
+            const usage = await fetch(url('/v0/agents/happy-1/usage'), authorized(token));
+            expect(usage.status).toBe(200);
+            expect(await usage.json()).toMatchObject({
+                context: { contextWindow: 1_000_000, contextTokens: 10 },
+                usage: {},
+            });
+
+            const stopped = await fetch(url('/v0/agents/happy-1/processes/proc-1'), {
+                ...authorized(token),
+                method: 'DELETE',
+            });
+            expect(stopped.status).toBe(200);
+            expect(await stopped.json()).toMatchObject({ process: { id: 'proc-1', status: 'exited' } });
+
+            const patch = await fetch(url('/v0/config'), {
+                ...authorized(token),
+                method: 'PATCH',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ settings: { showReasoning: false }, mutationId: 'm-config' }),
+            });
+            expect(patch.status).toBe(200);
+            expect(await patch.json()).toMatchObject({ config: { settings: { showReasoning: false } } });
+
+            expect(calls.map((call) => call.request.op)).toEqual([
+                'getAgent',
+                'readAgent',
+                'archiveAgent',
+                'unarchiveAgent',
+                'reorderAgent',
+                'reorderSubtask',
+                'getActivity',
+                'getUsage',
+                'stopProcess',
+                'patchConfig',
+            ]);
+            expect(calls[1]!.request).toEqual({ op: 'readAgent', body: { mutationId: 'm-read' } });
+            expect(calls[4]!.request).toEqual({
+                op: 'reorderAgent',
+                body: { afterId: null, mutationId: 'm-order' },
+            });
+            expect(calls[7]!.request).toEqual({ op: 'getUsage' });
+            expect(calls[8]!.request).toEqual({ op: 'stopProcess', processId: 'proc-1' });
+            expect(calls[9]!.request).toEqual({
+                op: 'patchConfig',
+                body: { settings: { showReasoning: false }, mutationId: 'm-config' },
+            });
+        } finally {
+            if (SESSIONS.at(-1)?.happySessionId === 'happy-1') SESSIONS.pop();
+        }
+    });
+
     it('forwards bootstrap, messages, send and abort to the session process', async () => {
         SESSIONS.push(HAPPY_SESSION);
         const calls: Array<{ sessionId: string; request: unknown }> = [];

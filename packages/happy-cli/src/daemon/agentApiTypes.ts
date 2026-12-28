@@ -12,6 +12,16 @@ export type AgentApiRequest =
   | { op: 'retryFailedTurn'; subagent?: string; messageId: string; body?: unknown }
   | { op: 'switchAndContinue'; subagent?: string; messageId: string; body?: unknown }
   | { op: 'config' }
+  | { op: 'patchConfig'; body: unknown }
+  | { op: 'getAgent'; subagent?: string }
+  | { op: 'readAgent'; body?: unknown; subagent?: string }
+  | { op: 'archiveAgent'; body?: unknown; subagent?: string }
+  | { op: 'unarchiveAgent'; body?: unknown; subagent?: string }
+  | { op: 'reorderAgent'; body: unknown; subagent?: string }
+  | { op: 'reorderSubtask'; body: unknown; subagent?: string }
+  | { op: 'getActivity'; subagent?: string }
+  | { op: 'getUsage'; subagent?: string }
+  | { op: 'stopProcess'; processId: string; subagent?: string }
   | { op: 'compact'; subagent?: string }
   | { op: 'invokeSlashCommand'; name: string; body: unknown; subagent?: string };
 

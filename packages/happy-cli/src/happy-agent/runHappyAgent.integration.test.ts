@@ -1330,6 +1330,63 @@ describe('runHappyAgent integration', () => {
             },
         });
 
+        const patched = await agentApi!({
+            op: 'patchConfig',
+            body: {
+                defaults: { permissionMode: 'workspace_write' },
+                node: { name: 'Harness Node' },
+                providers: { happy: { enabled: false } },
+                settings: { showReasoning: false },
+                theme: { accent: '#123456' },
+            },
+        });
+        expect(patched).toMatchObject({
+            ok: true,
+            result: {
+                config: {
+                    defaults: { permissionMode: 'workspace_write' },
+                    node: { avatar: null, name: 'Harness Node' },
+                    providers: { happy: { enabled: false } },
+                    settings: { showReasoning: false },
+                    theme: { accent: '#123456' },
+                },
+            },
+        });
+        expect(await agentApi!({ op: 'config' })).toMatchObject({
+            ok: true,
+            result: {
+                config: {
+                    node: { name: 'Harness Node' },
+                    providers: { happy: { enabled: false } },
+                    settings: { showReasoning: false },
+                },
+            },
+        });
+        expect(await agentApi!({ op: 'patchConfig', body: { voice: {} } }))
+            .toMatchObject({ ok: false, reason: 'conflict' });
+        expect(await agentApi!({ op: 'patchConfig', body: { defaults: { modelId: 'missing' } } }))
+            .toMatchObject({ ok: false, reason: 'invalid' });
+
+        const readAgent = await agentApi!({ op: 'getAgent' });
+        expect(readAgent).toMatchObject({
+            ok: true,
+            result: {
+                agent: {
+                    id: session.sessionId,
+                    archivedAt: null,
+                    unread: null,
+                    version: expect.any(String),
+                },
+                profiles: [],
+            },
+        });
+        expect(await agentApi!({ op: 'readAgent', body: { mutationId: 'm-read' } }))
+            .toMatchObject({ ok: true, result: { agent: { id: session.sessionId, unread: null } } });
+        expect(await agentApi!({ op: 'reorderAgent', body: { afterId: null, mutationId: 'm-order' } }))
+            .toMatchObject({ ok: true, result: { agent: { orderKey: expect.any(String) } } });
+        expect(await agentApi!({ op: 'getActivity' }))
+            .toMatchObject({ ok: true, result: { subagents: [], processes: [] } });
+
         const compacted = await agentApi!({ op: 'compact' });
         expect(compacted.ok).toBe(true);
         const result = compacted.result as any;
