@@ -111,7 +111,7 @@ export function ProfileEditForm({
     }>({ phase: 'idle' });
     const [agyCodeInput, setAgyCodeInput] = React.useState('');
     const agyLoginCancelled = React.useRef(false);
-    const canSignInToAgy = Platform.OS === 'web' && isRunningInTauri();
+    const canSignInToAgy = Platform.OS === 'macos' || (Platform.OS === 'web' && isRunningInTauri());
 
     // The profile's egress is the named route. The old "traffic through relay" switch was a
     // second control that the route branch ignored, so it is not offered here any more: a person
@@ -146,7 +146,7 @@ export function ProfileEditForm({
         message?: string;
     }>({ phase: 'idle' });
     const codexLoginCancelled = React.useRef(false);
-    const canSignInToCodex = Platform.OS === 'web' && isRunningInTauri();
+    const canSignInToCodex = Platform.OS === 'macos' || (Platform.OS === 'web' && isRunningInTauri());
 
     const [choiceMenu, setChoiceMenu] = React.useState<{ anchor?: ContextActionAnchor; items: ContextActionItem[] } | null>(null);
     const openChoiceMenu = React.useCallback((event: unknown, items: ContextActionItem[]) => {

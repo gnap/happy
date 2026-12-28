@@ -46,6 +46,41 @@ export type NativePickerResult<T> = {
     error?: string;
 };
 
+export type NativeCodexLoginPreflight = {
+    ok: boolean;
+    proxyUrl: string | null;
+    error: string | null;
+};
+
+export type NativeCodexLoginStarted = {
+    url: string;
+    code: string | null;
+    proxyUrl: string | null;
+};
+
+export type NativeCodexLoginResult = {
+    authJson: string;
+    savedAt: number;
+};
+
+export type NativeAgyLoginPreflight = {
+    ok: boolean;
+    proxyUrl: string | null;
+    error: string | null;
+};
+
+export type NativeAgyLoginStarted = {
+    url: string;
+    proxyUrl: string | null;
+};
+
+export type NativeAgyLoginResult = {
+    tokenJson: string;
+    savedAt: number;
+    email: string | null;
+    tier: string | null;
+};
+
 export type HappyMacOSNativeModule = {
     // NSPasteboard
     clipboardGetString(): string | null;
@@ -81,6 +116,21 @@ export type HappyMacOSNativeModule = {
     // Native NSOpenPanel pickers for expo-image-picker / expo-document-picker
     pickImage(options: Record<string, unknown>): Promise<NativePickerResult<PickedNativeImageAsset>>;
     pickFile(options: Record<string, unknown>): Promise<NativePickerResult<PickedNativeDocumentAsset>>;
+
+    // Profile OAuth sign-in (Codex device auth + Antigravity Google login)
+    codexLoginPreflight(route: string): Promise<NativeCodexLoginPreflight>;
+    codexLoginStart(route: string): Promise<NativeCodexLoginStarted>;
+    codexLoginFinish(): Promise<NativeCodexLoginResult>;
+    codexLoginCancel(): Promise<void>;
+    codexLoginOpenWindow(url: string, proxyUrl: string, code: string): Promise<void>;
+    codexLoginCloseWindow(): Promise<void>;
+    agyLoginPreflight(route: string): Promise<NativeAgyLoginPreflight>;
+    agyLoginStart(route: string): Promise<NativeAgyLoginStarted>;
+    agyLoginFinish(): Promise<NativeAgyLoginResult>;
+    agyLoginCancel(): Promise<void>;
+    agyLoginSubmitCode(code: string): Promise<void>;
+    agyLoginOpenWindow(url: string, proxyUrl: string): Promise<void>;
+    agyLoginCloseWindow(): Promise<void>;
 
     // Network path monitor (also consumed by expo-network compatibility)
     getPathState(): {

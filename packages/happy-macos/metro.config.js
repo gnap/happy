@@ -78,6 +78,30 @@ const config = mergeConfig(expoConfig, {
                 );
             }
 
+            if (platform === 'macos' && name === '@/sync/codexLogin') {
+                return context.resolveRequest(
+                    {
+                        ...context,
+                        originModulePath: projectPackage,
+                        nodeModulesPaths: [projectNodeModules],
+                    },
+                    path.join(projectRoot, 'src/compat/codexLogin.ts'),
+                    platform,
+                );
+            }
+
+            if (platform === 'macos' && name === '@/sync/agyLogin') {
+                return context.resolveRequest(
+                    {
+                        ...context,
+                        originModulePath: projectPackage,
+                        nodeModulesPaths: [projectNodeModules],
+                    },
+                    path.join(projectRoot, 'src/compat/agyLogin.ts'),
+                    platform,
+                );
+            }
+
             if (name.startsWith('@/')) {
                 return context.resolveRequest(
                     {
