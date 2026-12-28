@@ -116,6 +116,34 @@ describe('HappyHarnessAgentApi', () => {
         expect((light as any).result.runs[0].messages[0].content[0].result).toBeUndefined();
     });
 
+    it('returns the nearest older runs when a before page is bounded', async () => {
+        const entries: any[] = [];
+        for (let index = 1; index <= 6; index += 1) {
+            entries.push(
+                { id: `s${index}`, at: index * 10, body: { role: 'session', content: { id: `s${index}`, time: index * 10, role: 'agent', turn: `t${index}`, ev: { t: 'turn-start' } } } },
+                { id: `e${index}`, at: index * 10 + 3, body: { role: 'session', content: { id: `e${index}`, time: index * 10 + 3, role: 'agent', turn: `t${index}`, ev: { t: 'turn-end', status: 'completed' } } } },
+            );
+        }
+        const { api } = makeApi({ readEntries: async () => entries });
+        const latest = await api.handle({ op: 'messages', limit: 2 });
+        expect(latest.ok).toBe(true);
+        if (!latest.ok) return;
+        expect((latest.result as any).runs.map((run: any) => run.id)).toEqual(['turn:t5', 'turn:t6']);
+        expect((latest.result as any).hasMore).toBe(true);
+
+        const older = await api.handle({ op: 'messages', before: 'turn:t5', limit: 2 });
+        expect(older.ok).toBe(true);
+        if (!older.ok) return;
+        expect((older.result as any).runs.map((run: any) => run.id)).toEqual(['turn:t3', 'turn:t4']);
+        expect((older.result as any).hasMore).toBe(true);
+
+        const oldest = await api.handle({ op: 'messages', before: 'turn:t3', limit: 2 });
+        expect(oldest.ok).toBe(true);
+        if (!oldest.ok) return;
+        expect((oldest.result as any).runs.map((run: any) => run.id)).toEqual(['turn:t1', 'turn:t2']);
+        expect((oldest.result as any).hasMore).toBe(false);
+    });
+
     it('serves child agent bootstrap and projects only the child stream', async () => {
         const readEntries = vi.fn(async (_subagent?: string) => [
             {

@@ -330,17 +330,23 @@ export async function readLegacyAgentProjectionEntries(options: {
 }): Promise<LegacySessionProjectionEntry[]> {
   const entries: SessionLogEntry[] = [];
   let before: string | undefined;
-  const maxPages = options.maxPages ?? 20;
+  const maxPages = options.maxPages ?? 64;
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    // Filter the thread inside the log reader so entries from a busy sub-agent do not consume
+    // this page budget and evict earlier main-thread turns from the projected history.
     const page = readSessionLogPage({
       tag: options.tag,
       site: options.site,
       before,
-      maxEntries: 500,
+      maxEntries: 5_000,
+      maxBytes: 16 * 1024 * 1024,
+      ...(options.subagent !== undefined
+        ? { subagent: options.subagent }
+        : { mainThread: true }),
     });
-    if (page.entries.length === 0) break;
-    entries.unshift(...page.entries);
+    if (page.entries.length > 0) entries.unshift(...page.entries);
     if (!page.hasOlder) break;
+    if (page.older === before) break;
     before = page.older;
   }
   const collapsed = collapseSessionLogEntries(entries);
