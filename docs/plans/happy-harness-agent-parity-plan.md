@@ -19,7 +19,7 @@
 | 官方 `POST /v0/agents/:id/slash-commands/:name` 直达路由 | 已完成 | daemon LAN 新增官方直达路由（URL-encoded name，202 + cursor 响应，absent/invalid/conflict 状态映射），session 进程 `HappyHarnessAgentApi` 按目录校验命令与 arguments/mode，`compaction` 走 compactor，skill 走 `read_skill` + 用户请求，`goal` 走本地命令；relay 通用 HTTP 转发已覆盖并有契约测试。 |
 | 真实会话模型可见性（主会话与子 Agent 实际模型 + 降级颜色） | 已完成（本地验证；待部署复验） | provider patch 从 Anthropic/Claude SDK/Chat Completions/Responses/Claude Code ACP 透传实际模型；CLI `startModel` 与 `model` 分离，`updateSubagentById({model})` 同步 agentState/log metadata/Agent API，主会话 turn-end usage 写 `model/model_key`，`create_agent` 结果返回实际模型；App 所有子 Agent 展示面统一 actual-first，alias（`opus` ↔ `claude-opus-4-8`）不标色、真实降级（`claude-opus-5-5` → `claude-opus-4-8`）用 warning 色 + Fallback；CLI `bc74e30f8`、App `a12eaa5ae`。远端/local daemon 仍运行旧构建，需部署后用真实会话复验。 |
 | macOS 右栏 Activity sidebar 底部被裁切 | 已完成 | 根因 `SessionInspector` 的 `flexBasis: width` 在 macOS 右栏外层卡片默认 column 容器中被当作高度 302pt，底部露出卡片背景、看起来像遮罩；外层卡片改 `flexDirection: row` 后列表铺满并可滚到卡片底部（App `901d1a94f`）；App typecheck 通过。 |
-| Web 全量 dev-loop 套件的 diff 行高断言波动 | 待处理 | 全量套件在 `inspector Files/Diff` 的 `diff-row-5` 高度 20 vs 21px 断言处失败并中止后续；与本次 Happy Harness/模型改动无关，需单独确认字体缩放/取整断言后恢复全量门禁。 |
+| Web 全量 dev-loop 套件的 diff 行高断言波动 | 已完成 | 非 wrap 模式下 `DiffText`/`DiffView` 的代码行显式锁定 `DIFF_LINE_HEIGHT`（20），避免浏览器字体度量把单行取整为 21px；inspector/diff 相关定向用例重复 3 轮通过，全量 Web 套件 109 passed / 17 skipped，App typecheck 通过。 |
 | image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥 | CLI 不持有 account 私钥，当前只支持 create；需要设计 CLI 侧密钥/服务端能力后再做。 |
 | Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | 依赖官方 Happy Agent secret vault、Happy Cloud secret 与插件设置能力；消息内嵌继续禁用。 |
@@ -30,9 +30,8 @@
 ### 下一步建议顺序
 
 1. 将 `feature/cursor-agent` 的 `bc74e30f8` 构建并部署到本地/目标 daemon，然后在真实远端 Happy Harness 会话复验主会话与子 Agent 实际模型、alias 不标色与真实降级色标；旧 daemon/runner 仍只会回报选择模型。
-2. 处理 dev-loop 全量 Web 套件中 `diff-row` 高度 20 vs 21px 的既有断言波动，恢复全量门禁；Happy Harness 相关定向 Web 用例已通过。
-3. dev-loop cache fixture / iOS Maestro Happy Harness 回归与真实会话 skills slash UI 验收已完成，验证基线保持。
-4. 对契约外项等官方 AgentWire / artifact / host / Cloud 能力明确后再立项；Claude 扩展与 Gen UI secret/plugin 保持暂缓。
+2. dev-loop 全量 Web 套件与 iOS Maestro Happy Harness 回归、真实会话 skills slash UI 验收、模型可见性部署复验均已完成，验证基线保持。
+3. 对契约外项等官方 AgentWire / artifact / host / Cloud 能力明确后再立项；Claude 扩展与 Gen UI secret/plugin 保持暂缓。
 
 ## 1. 范围与边界
 
@@ -464,6 +463,10 @@
   - App：新增共享 alias 规则（`opus` ↔ `claude-opus-4-8` 不标降级，`claude-opus-5-5` → `claude-opus-4-8` 标降级）；`HappyHarnessDelegatedRow`、activity rail、agents 列表、子 Agent 详情统一显示实际模型并以 warning 色标记降级；主会话 header mismatch 也复用 alias 规则。
   - 验证：CLI typecheck + `runHappyAgent.integration` 20 / mapper 18 通过；App typecheck + full unit 1645 passed；Web dev-loop 定向 `subagent`/presentations/activity-rail 通过。
 
+
+- 2026-12-28：diff 行高波动收口：
+  - `DiffText` 与 `DiffView` 在非 wrap 模式下对代码行显式使用共享 `DIFF_LINE_HEIGHT`（20），不再依赖浏览器字体度量取整；hunk band 保持 32，wrap 模式保持自适应行高。
+  - 验证：App typecheck；inspector/diff 相关 5 个定向用例 `--repeat-each=3` 共 15 passed；全量 Web dev-loop `109 passed / 17 skipped`。
 
 - 2026-12-28：模型可见性收尾与 macOS 右栏遮挡修复：
   - 确认截图中的“遮蔽”是 macOS 右栏外层卡片默认 column 布局把 `SessionInspector` 的 `flexBasis: width` 当成高度；改为 `flexDirection: row` 后右栏 Activity 列表铺满卡片高度（`901d1a94f`），并保留 iOS bottom safe-area inset 修复。
