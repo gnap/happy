@@ -944,6 +944,9 @@ class Sync {
                     // Probing the hub on every return reconnects a socket stuck "connecting" instead
                     // of leaving the blue badge pulsing until the next heartbeat or another lock.
                     this.relayHub?.probeAfterResume();
+                    // A resumed screen may still be showing the snapshot painted before suspension.
+                    // Ask for the latest Agent API page now instead of waiting for a live event.
+                    this.agentApi.refreshActive();
                 }
                 if (resumedFromBackground && suspendedFor >= Sync.BACKGROUND_RECOVERY_MIN_MS) {
                     this.recoverFetchesAfterSuspend();
@@ -1568,6 +1571,10 @@ class Sync {
         // AgentWire follows the conversation on screen; opening it is the moment the per-session
         // stream becomes wanted (and any previous session's stream is dropped).
         this.reconcileAgentWireStreams();
+        // A controller kept alive for a detail view (or one that survived a suspension) may still
+        // hold a cached snapshot. Opening the session is also the moment to verify it against the
+        // daemon rather than trusting the cache until the next event arrives.
+        this.agentApi.refresh(sessionId);
         // The scheduler owns the fallback poll and the read order from here; setting the visible
         // session also wakes it once for the first read.
         this.readScheduler.setVisible(sessionId);
@@ -1689,6 +1696,7 @@ class Sync {
 
     /** Writes every pending save now, for the paths where a timer would not survive. */
     private flushPendingCacheSaves(): void {
+        this.agentApi.flushPendingPersists();
         const pending = Array.from(this.cacheSaveTimers.keys());
         for (const sessionId of pending) {
             const timer = this.cacheSaveTimers.get(sessionId);

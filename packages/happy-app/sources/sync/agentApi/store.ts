@@ -952,7 +952,7 @@ export class AgentApiSessionStore {
 
     applyEvent(envelope: AgentWireEventEnvelope): void {
         const next = reduceAgentApiEvent(this.state, envelope);
-        if (next !== this.state) this.setState(next);
+        if (next !== this.state) this.setState({ ...next, lastSyncedAt: this.now() });
     }
 
     reset(): void {
