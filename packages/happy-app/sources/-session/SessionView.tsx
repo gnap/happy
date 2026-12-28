@@ -37,6 +37,11 @@ import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { getProfileEnvironmentVariables } from '@/sync/settings';
 import { permissionModeToAgentWire } from '@/sync/messageMeta';
+import {
+    happyHarnessSlashText,
+    happyHarnessSlashToolRequest,
+    parseHappyHarnessSlashInvocation,
+} from '@/sync/agentApi/slashCommands';
 import type { AgentWireDraftValue } from '@slopus/happy-wire';
 import { getBuiltInProfile } from '@/sync/profileUtils';
 import { t } from '@/text';
@@ -918,6 +923,61 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         restore: !useHappyHarnessTranscript,
     });
 
+    const sendComposerText = React.useCallback((sentText: string, sentAttachments: ComposerAttachment[]) => {
+        const slashCatalog = useHappyHarnessTranscript
+            ? happyHarnessAgentApi?.bootstrap?.slashCommands ?? []
+            : [];
+        const invocation = useHappyHarnessTranscript && sentAttachments.length === 0
+            ? parseHappyHarnessSlashInvocation(sentText, slashCatalog)
+            : null;
+        const toolRequest = invocation ? happyHarnessSlashToolRequest(invocation.command) : null;
+        const outgoingText = invocation?.command.kind === 'skill'
+            ? happyHarnessSlashText(invocation.command, invocation.arguments)
+            : sentText;
+        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+        setMessage('');
+        setAttachments([]);
+        clearDraft();
+        const sentFiles = sentAttachments.length > 0 ? sentAttachments.map(a => ({
+            name: a.name,
+            size: a.size,
+            mimeType: a.mimeType,
+            data: a.data,
+            width: a.width,
+            height: a.height,
+        })) : undefined;
+        void sync.sendMessage(
+            sessionId,
+            outgoingText,
+            undefined,
+            undefined,
+            sentFiles,
+            undefined,
+            toolRequest ? { toolRequest } : undefined,
+        ).then((sent) => {
+            if (sent) {
+                trackMessageSent();
+                return;
+            }
+            // A refused send gets its text and attachments back, unless the composer
+            // has already moved on to a new message.
+            if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+            setMessage((current) => current.length === 0 ? sentText : current);
+            setAttachments((current) => current.length === 0 ? sentAttachments : current);
+        }).catch((error) => {
+            log.log(`chat send handler failed: ${error instanceof Error ? error.message : String(error)}`);
+            if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+            setMessage((current) => current.length === 0 ? sentText : current);
+            setAttachments((current) => current.length === 0 ? sentAttachments : current);
+        });
+    }, [
+        sessionId,
+        useHappyHarnessTranscript,
+        happyHarnessAgentApi?.bootstrap?.slashCommands,
+        markHappyHarnessDraftEdit,
+        clearDraft,
+    ]);
+
     // Handle dismissing CLI version warning
     const handleDismissCliWarning = React.useCallback(() => {
         if (machineId && cliVersion) {
@@ -1110,36 +1170,11 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             })()}
             onSend={() => {
                 if (message.trim() || attachments.length > 0) {
-                    const sentText = message;
-                    const sentAttachments = attachments;
-                    if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
-                    setMessage('');
-                    setAttachments([]);
-                    clearDraft();
-                    void sync.sendMessage(sessionId, sentText, undefined, undefined, sentAttachments.length > 0 ? sentAttachments.map(a => ({
-                        name: a.name,
-                        size: a.size,
-                        mimeType: a.mimeType,
-                        data: a.data,
-                        width: a.width,
-                        height: a.height,
-                    })) : undefined).then((sent) => {
-                        if (sent) {
-                            trackMessageSent();
-                            return;
-                        }
-                        // A refused send gets its text and attachments back, unless the composer
-                        // has already moved on to a new message.
-                        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
-                        setMessage((current) => current.length === 0 ? sentText : current);
-                        setAttachments((current) => current.length === 0 ? sentAttachments : current);
-                    }).catch((error) => {
-                        log.log(`chat send handler failed: ${error instanceof Error ? error.message : String(error)}`);
-                        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
-                        setMessage((current) => current.length === 0 ? sentText : current);
-                        setAttachments((current) => current.length === 0 ? sentAttachments : current);
-                    });
+                    sendComposerText(message, attachments);
                 }
+            }}
+            onSuggestionRun={(suggestion) => {
+                sendComposerText(suggestion.text, attachments);
             }}
             onAttach={async () => {
                 const img = await pickImage();

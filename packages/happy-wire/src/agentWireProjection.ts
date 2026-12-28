@@ -45,6 +45,15 @@ function userMessageBlocks(body: UnknownRecord): AgentWireBlock[] {
                 blocks.push({ type: 'text', text: block.text });
                 continue;
             }
+            if (block.type === 'tool_call_request' && typeof block.name === 'string') {
+                const args = asRecord(block.arguments);
+                blocks.push({
+                    type: 'tool_call_request',
+                    name: block.name,
+                    ...(args ? { arguments: args } : {}),
+                });
+                continue;
+            }
             if (block.type === 'file' && typeof block.name === 'string' && typeof block.mimeType === 'string') {
                 const mime = block.mimeType;
                 const data = typeof block.data === 'string' ? block.data : undefined;

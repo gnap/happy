@@ -12,7 +12,9 @@ export function useActiveSuggestions(
     handler: (query: string) => Promise<{
         key: string,
         text: string,
-        component: React.ElementType
+        component: React.ElementType,
+        run?: boolean,
+        command?: string,
     }[]>,
     options: SuggestionOptions = {}
 ) {
@@ -24,7 +26,7 @@ export function useActiveSuggestions(
 
     // State for suggestions
     const [state, setState] = React.useState<{
-        suggestions: { key: string, text: string, component: React.ElementType }[];
+        suggestions: { key: string, text: string, component: React.ElementType, run?: boolean, command?: string }[];
         selected: number,
     }>({
         suggestions: [],

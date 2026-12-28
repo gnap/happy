@@ -466,6 +466,13 @@ export default function DevScreen() {
                     testID="dev-composer-stop"
                 />
                 <Item
+                    title="Slash Command Fixture"
+                    subtitle="Skill palette, insertion and immediate commands"
+                    icon={<Ionicons name="code-slash-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/slash-commands')}
+                    testID="dev-slash-commands-fixture"
+                />
+                <Item
                     title="Usage Page"
                     subtitle="Annual activity grid, provider accounts and plan windows"
                     icon={<Ionicons name="stats-chart-outline" size={28} color="#007AFF" />}

@@ -1,0 +1,61 @@
+appId: ${APP_ID}
+---
+# Opens the Happy Harness slash command fixture on the dev-loop simulator and proves the
+# native palette, immediate no-argument command and skill insertion.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-slash-commands-fixture"
+    direction: DOWN
+    timeout: 60000
+    visibilityPercentage: 50
+- tapOn:
+    id: "dev-slash-commands-fixture"
+- extendedWaitUntil:
+    visible:
+      id: "slash-command-demo"
+    timeout: 30000
+- tapOn:
+    id: "composer-input"
+- inputText: "/"
+- extendedWaitUntil:
+    visible:
+      id: "command-suggestion-code-review"
+    timeout: 30000
+- takeScreenshot: "slash-command-palette"
+- tapOn:
+    id: "command-suggestion-compact"
+- extendedWaitUntil:
+    visible: "Ran /compact immediately"
+    timeout: 30000
+- takeScreenshot: "slash-command-compact-ran"
+- tapOn:
+    id: "composer-input"
+- inputText: "/"
+- extendedWaitUntil:
+    visible:
+      id: "command-suggestion-code-review"
+    timeout: 30000
+- tapOn:
+    id: "command-suggestion-code-review"
+- extendedWaitUntil:
+    visible: "Value: /code-review.*"
+    timeout: 30000
+- takeScreenshot: "slash-command-skill-inserted"

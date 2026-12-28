@@ -290,6 +290,10 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
     return true;
 }
 
+export type SendHappyHarnessOptions = {
+    toolRequest?: { name: string; arguments?: Record<string, unknown> };
+};
+
 class Sync {
     private static readonly BACKGROUND_SEND_TIMEOUT_MS = 30_000;
     private static readonly DESKTOP_SESSION_REFRESH_COOLDOWN_MS = 15_000;
@@ -2073,7 +2077,7 @@ class Sync {
         this.backgroundSendStartedAt = null;
     }
 
-    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>): Promise<boolean> {
+    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>, sendOptions?: SendHappyHarnessOptions): Promise<boolean> {
 
         // Get encryption
         const encryption = this.encryption.getSessionEncryption(sessionId);
@@ -2097,7 +2101,7 @@ class Sync {
             : undefined;
         if (agentApiController && agentApiController.store.getState().availability === 'available') {
             try {
-                await this.sendHappyHarnessMessage(agentApiController, session, sessionId, text, displayText, existingLocalId, files, extraMeta);
+                await this.sendHappyHarnessMessage(agentApiController, session, sessionId, text, displayText, existingLocalId, files, extraMeta, sendOptions);
                 return true;
             } catch (error) {
                 log.log(`📤 Happy Harness Agent API send failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
@@ -2276,6 +2280,7 @@ class Sync {
         existingLocalId: string | undefined,
         files: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[] | undefined,
         extraMeta: Record<string, unknown> | undefined,
+        sendOptions?: SendHappyHarnessOptions,
     ): Promise<void> {
         const state = controller.store.getState();
         const draft = state.bootstrap?.draft?.value ?? null;
@@ -2291,8 +2296,9 @@ class Sync {
             serviceTier: serviceTier !== undefined ? serviceTier : (draft?.serviceTier ?? appliedMode?.serviceTier ?? null),
             permissionMode: permissionModeToAgentWire(permissionMode),
         };
+        // The top-level `text` already carries the prompt; rich content carries only blocks the
+        // wire needs (files, images and a skill's tool_call_request) so the CLI does not store it twice.
         const content: Record<string, unknown>[] = [];
-        if (text.trim().length > 0) content.push({ type: 'text', text });
         for (const file of files ?? []) {
             if (file.mimeType.toLowerCase().startsWith('image/')) {
                 content.push({
@@ -2313,6 +2319,13 @@ class Sync {
                     ...(file.height !== undefined ? { height: file.height } : {}),
                 });
             }
+        }
+        if (sendOptions?.toolRequest) {
+            content.push({
+                type: 'tool_call_request',
+                name: sendOptions.toolRequest.name,
+                ...(sendOptions.toolRequest.arguments ? { arguments: sendOptions.toolRequest.arguments } : {}),
+            });
         }
         const localId = existingLocalId ?? randomUUID();
         const sentFrom = Platform.OS === 'web'

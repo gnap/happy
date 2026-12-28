@@ -5,11 +5,10 @@
 
 import Fuse from 'fuse.js';
 import { getSession, storage } from './storage';
+import { sync } from './sync';
+import { commandItemsFromSlashCatalog, type CommandItem } from './agentApi/slashCommandItems';
 
-export interface CommandItem {
-    command: string;        // The command without slash (e.g., "compact")
-    description?: string;   // Optional description of what the command does
-}
+export type { CommandItem } from './agentApi/slashCommandItems';
 
 interface SearchOptions {
     limit?: number;
@@ -80,8 +79,21 @@ const COMMAND_DESCRIPTIONS: Record<string, string> = {
     // Add more descriptions as needed
 };
 
+// Legacy sessions keep reading the session metadata list below.
+function getAgentApiCommands(sessionId: string): CommandItem[] | null {
+    const sessionState = sync.getAgentApiSession(sessionId)?.store.getState();
+    if (!sessionState || sessionState.availability !== 'available' || !sessionState.bootstrap) {
+        return null;
+    }
+    const commands = sessionState.bootstrap.slashCommands;
+    if (!Array.isArray(commands)) return null;
+    return commandItemsFromSlashCatalog(commands);
+}
+
 // Get commands from session metadata
 function getCommandsFromSession(sessionId: string): CommandItem[] {
+    const agentCommands = getAgentApiCommands(sessionId);
+    if (agentCommands) return agentCommands;
     const state = storage.getState();
     const session = getSession(sessionId);
     if (!session || !session.metadata) {

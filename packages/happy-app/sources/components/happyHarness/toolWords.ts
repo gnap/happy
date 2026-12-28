@@ -411,7 +411,7 @@ export function buildHappyHarnessToolWords(
                 subject = fallback.subject;
                 mono = fallback.mono;
             }
-        } else if (lower === 'load_skill' && presentation === null) {
+        } else if ((lower === 'load_skill' || lower === 'read_skill') && presentation === null) {
             const skill = argumentString(tool.input, 'name', 'skill', 'skill_name');
             if (skill) {
                 verb = failed

@@ -1113,7 +1113,7 @@ class DetailBuilder {
             if (this.status === 'failed') this.outcome();
             return 'question';
         }
-        if (lower === 'load_skill' || lower === 'skill') {
+        if (lower === 'load_skill' || lower === 'read_skill' || lower === 'skill') {
             const name = this.take('name', 'skill', 'skill_name');
             if (name) this.sections.push({
                 type: 'fields',
