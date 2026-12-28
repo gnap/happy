@@ -71,6 +71,13 @@ export const debugMessages: Message[] = [
 
     // Provider safeguard events: the refused model, the fallback, and the reason.
     {
+        id: 'agent-file-links-demo',
+        localId: null,
+        createdAt: Date.now() - 188000,
+        kind: 'agent-text',
+        text: 'File references: `src/sync/sync.ts:1535:21` and `src/sync/sync.ts:10-20`.',
+    },
+    {
         id: 'agent-safeguard-stopped',
         createdAt: Date.now() - 185000,
         kind: 'agent-event',

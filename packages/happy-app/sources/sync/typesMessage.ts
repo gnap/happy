@@ -6,6 +6,8 @@ export type MessageFile = {
     size: number;
     mimeType: string;
     data: string;
+    /** Encrypted attachment ref for a file whose bytes were not inlined in the message. */
+    ref?: string;
     width?: number;
     height?: number;
 };

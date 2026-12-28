@@ -1,0 +1,65 @@
+appId: ${APP_ID}
+---
+# File attachment cards show loading/failed states with an explicit retry instead of a silent blank box.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-tools2"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tools2"
+- extendedWaitUntil:
+    visible:
+      id: "tool-views-demo"
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-filter-files"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-tool-filter-files"
+- scrollUntilVisible:
+    element:
+      id: "file-attachment-demo-image"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- extendedWaitUntil:
+    visible:
+      id: "file-attachment-demo-image-failed"
+    timeout: 30000
+- assertVisible:
+    id: "file-attachment-demo-image-retry"
+- scrollUntilVisible:
+    element:
+      id: "file-attachment-demo-doc-name"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "file-attachment-demo-doc"
+- extendedWaitUntil:
+    visible:
+      id: "file-attachment-demo-doc-action"
+    timeout: 30000
+- takeScreenshot: "tool-views-file-attachments"

@@ -17,6 +17,11 @@ import { DiffText } from '@/components/diff/DiffText';
 import { diffChangeState, diffStats } from '@/components/diff/annotateDiff';
 import { DiffHeaderActions } from '@/components/diff/DiffHeaderActions';
 import { decodeFilePathParam } from '@/utils/filePathParam';
+import {
+    formatSessionFileHeaderPath,
+    nextSessionFileDisplayMode,
+} from '@/utils/sessionFileLinks';
+import { useFileLineScroll } from '@/hooks/useFileLineScroll';
 import { Ionicons } from '@expo/vector-icons';
 
 interface FileContent {
@@ -33,6 +38,16 @@ const BINARY_SNIFF_CHARS = 64 * 1024;
  * webview — the screen renders, but as a blank window.
  */
 const MAX_HIGHLIGHT_CHARS = 200_000;
+
+/** A 1-based line or column from the route query, ignoring anything malformed. */
+function parsePositiveIntegerParam(value: string | string[] | undefined): number | undefined {
+    const raw = Array.isArray(value) ? value[0] : value;
+    if (!raw) {
+        return undefined;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 /** Whether the viewer should draw the page itself rather than its markup. */
 function isHtmlFile(path: string): boolean {
@@ -106,10 +121,13 @@ export default function FileScreen() {
     const encodedPath = searchParams.path as string;
     // Base64url of the path's UTF-8 bytes; a raw path is accepted too, for links written by hand.
     const filePath = decodeFilePathParam(encodedPath ?? '');
+    const requestedLine = parsePositiveIntegerParam(searchParams.line);
+    const requestedColumn = parsePositiveIntegerParam(searchParams.column);
+    const headerFilePath = formatSessionFileHeaderPath(filePath, requestedLine, requestedColumn);
 
     const [fileContent, setFileContent] = React.useState<FileContent | null>(null);
     const [diffContent, setDiffContent] = React.useState<string | null>(null);
-    const [displayMode, setDisplayMode] = React.useState<'file' | 'diff'>('diff');
+    const [displayMode, setDisplayMode] = React.useState<'file' | 'diff'>(requestedLine ? 'file' : 'diff');
     const [isLoading, setIsLoading] = React.useState(true);
     const [error, setError] = React.useState<string | null>(null);
     const [svgContent, setSvgContent] = React.useState<string | null>(null);
@@ -354,14 +372,16 @@ export default function FileScreen() {
         };
     }, [sessionId, filePath, isBinaryFile, isImageFile, reloadToken]);
 
-    // Set default display mode based on diff availability
+    // Set default display mode based on diff availability. A requested line wins over the diff:
+    // the reference was to a place in the file, so the file view is the one that can show it.
     React.useEffect(() => {
-        if (diffContent) {
-            setDisplayMode('diff');
-        } else if (fileContent) {
-            setDisplayMode('file');
-        }
-    }, [diffContent, fileContent]);
+        setDisplayMode((current) => nextSessionFileDisplayMode(
+            requestedLine,
+            !!diffContent,
+            !!fileContent,
+            current,
+        ));
+    }, [diffContent, fileContent, requestedLine]);
 
     /**
      * Put the file on this device and open the system's own view of it.
@@ -417,6 +437,21 @@ export default function FileScreen() {
     }, [sessionId, filePath, fileName, localUri, isPreparing]);
 
     const language = getFileLanguage(filePath);
+    const fullText = fileContent?.encoding === 'utf8' ? fileContent.content : null;
+    const textLineCount = fullText !== null ? countTextLines(fullText) : 0;
+    const textTruncated = fullText !== null && fullText.length > MAX_HIGHLIGHT_CHARS;
+    const displayedText = fullText !== null
+        ? (textTruncated ? fullText.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…' : fullText)
+        : null;
+
+    // Scroll to the line a `path:line` reference named once the source is on screen. The
+    // source's rows are fixed at 20pt and the content has 16pt of top padding, so the line's
+    // position is known without measuring every line. Two rows of lead match iOS/Android.
+    const scrollViewRef = useFileLineScroll({
+        line: requestedLine,
+        ready: !isLoading && !error && displayMode === 'file' && displayedText !== null,
+        contentKey: `${sessionId}:${filePath}:${displayedText?.length ?? 0}`,
+    });
 
     if (isLoading) {
         // A length the machine reported is the difference between "working" and "has it told us
@@ -636,12 +671,6 @@ export default function FileScreen() {
         );
     }
 
-    const fullText = fileContent?.encoding === 'utf8' ? fileContent.content : null;
-    const textLineCount = fullText !== null ? countTextLines(fullText) : 0;
-    const textTruncated = fullText !== null && fullText.length > MAX_HIGHLIGHT_CHARS;
-    const displayedText = fullText !== null
-        ? (textTruncated ? fullText.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…' : fullText)
-        : null;
     // The header's change letter is read from the patch the machine already answered with, so it
     // cannot disagree with the rows in diff mode.
     const changeState = diffContent ? diffChangeState(diffContent) : null;
@@ -663,14 +692,17 @@ export default function FileScreen() {
                 alignItems: 'center'
             }}>
                 <FileIcon fileName={fileName} size={20} />
-                <Text style={{
-                    fontSize: 14,
-                    color: theme.colors.textSecondary,
-                    marginLeft: 8,
-                    flex: 1,
-                    ...Typography.mono()
-                }}>
-                    {filePath}
+                <Text
+                    testID="file-header-path"
+                    style={{
+                        fontSize: 14,
+                        color: theme.colors.textSecondary,
+                        marginLeft: 8,
+                        flex: 1,
+                        ...Typography.mono()
+                    }}
+                >
+                    {headerFilePath}
                 </Text>
                 {displayMode === 'file' && textLineCount > 0 ? (
                     <Text testID="file-line-count" style={{
@@ -770,6 +802,8 @@ export default function FileScreen() {
                 <HtmlPagePreview url={previewUrl} html={fileContent.content} themeBg={theme.colors.surface} />
             ) : (
                 <ScrollView
+                    ref={scrollViewRef}
+                    testID="file-scroll"
                     style={{ flex: 1 }}
                     contentContainerStyle={{ padding: 16 }}
                     showsVerticalScrollIndicator={true}

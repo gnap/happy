@@ -635,6 +635,7 @@ export function formatTime(date: Date): string {
         fileImage: {
             name: 'file',
             callId: 'demo-image',
+            sessionId: 'dev-tools2',
             state: 'completed' as const,
             input: {
                 ref: 'demo-image-ref',
@@ -653,6 +654,7 @@ export function formatTime(date: Date): string {
         fileDocument: {
             name: 'file',
             callId: 'demo-doc',
+            sessionId: 'dev-tools2',
             state: 'completed' as const,
             input: {
                 ref: 'demo-doc-ref',
