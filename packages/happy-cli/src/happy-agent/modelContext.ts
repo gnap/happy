@@ -1,0 +1,109 @@
+import { knownModels, type Model } from '@slopus/happy-agent-base';
+
+/** Fallback context window when neither the model nor the profile declares one. */
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
+
+/**
+ * Share of the context window where automatic compaction begins when neither the profile nor
+ * the model catalog publishes a threshold. Matches the official desktop context meter.
+ */
+export const DEFAULT_AUTO_COMPACT_FRACTION = 0.75;
+
+export type ModelContextEnvironment = {
+    readonly CLAUDE_CODE_MAX_CONTEXT_TOKENS?: string;
+    readonly CLAUDE_CODE_AUTO_COMPACT_WINDOW?: string;
+    readonly [name: string]: string | undefined;
+};
+
+export type ModelContextOptions = {
+    readonly env?: ModelContextEnvironment;
+    readonly models?: readonly Model[];
+};
+
+function positiveInteger(value: string | number | undefined): number | undefined {
+    if (typeof value === 'number') {
+        return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+    }
+    const trimmed = value?.trim();
+    if (!trimmed || !/^\d+$/.test(trimmed)) return undefined;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/** A model name without its trailing `[...]` opt-in suffix. */
+function modelBaseName(model: string): string {
+    return model.replace(/\[[^\]]*\]$/u, '').trim();
+}
+
+/** The context window named by a Claude Code opt-in suffix such as `[1m]` or `[200k]`. */
+export function contextWindowFromModelSuffix(model: string | undefined): number | undefined {
+    const trimmed = model?.trim();
+    if (!trimmed) return undefined;
+    const match = /\[(\d+(?:\.\d+)?)\s*([kKmM]?)\]\s*$/u.exec(trimmed);
+    if (!match?.[1]) return undefined;
+    const value = Number(match[1]);
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    const unit = match[2]?.toLowerCase();
+    const multiplier = unit === 'm' ? 1_000_000 : unit === 'k' ? 1_000 : 1;
+    const tokens = Math.round(value * multiplier);
+    return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
+
+/** Match a model identifier against the curated catalog, ignoring a `[1m]` opt-in suffix. */
+export function knownModelFor(
+    model: string | undefined,
+    catalog: readonly Model[] = knownModels,
+): Model | undefined {
+    const normalized = model?.trim().toLowerCase();
+    if (!normalized) return undefined;
+    const base = modelBaseName(normalized);
+    const tail = base.includes('/') ? base.slice(base.lastIndexOf('/') + 1) : base;
+    if (!tail) return undefined;
+    return catalog.find((candidate) => {
+        const id = candidate.id.toLowerCase();
+        const candidateBase = modelBaseName(id);
+        const candidateTail = candidateBase.includes('/')
+            ? candidateBase.slice(candidateBase.lastIndexOf('/') + 1)
+            : candidateBase;
+        return id === normalized
+            || candidateBase === base
+            || candidateTail === tail;
+    });
+}
+
+/**
+ * The model's maximum input context window.
+ *
+ * Precedence: an explicit profile cap, then a model opt-in suffix (`deepseek-flash[1m]`), then
+ * the curated model catalog, then the 200k fallback shared by the legacy harnesses.
+ */
+export function contextWindowForModel(
+    model: string | undefined,
+    options: ModelContextOptions = {},
+): number {
+    const explicitCap = positiveInteger(options.env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS);
+    if (explicitCap !== undefined) return explicitCap;
+    const suffixWindow = contextWindowFromModelSuffix(model);
+    if (suffixWindow !== undefined) return suffixWindow;
+    const knownWindow = knownModelFor(model, options.models)?.contextWindow;
+    if (knownWindow !== undefined && knownWindow > 0) return knownWindow;
+    return DEFAULT_CONTEXT_WINDOW_TOKENS;
+}
+
+/**
+ * The measured context size at which automatic compaction begins.
+ *
+ * Precedence: the profile's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then the model catalog's
+ * published `autoCompactWindow`, then 75% of the resolved context window.
+ */
+export function autoCompactWindowForModel(
+    model: string | undefined,
+    options: ModelContextOptions & { readonly contextWindow?: number } = {},
+): number {
+    const explicitWindow = positiveInteger(options.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+    if (explicitWindow !== undefined) return explicitWindow;
+    const knownWindow = knownModelFor(model, options.models)?.autoCompactWindow;
+    if (knownWindow !== undefined && knownWindow > 0) return knownWindow;
+    const contextWindow = options.contextWindow ?? contextWindowForModel(model, options);
+    return Math.max(1, Math.floor(contextWindow * DEFAULT_AUTO_COMPACT_FRACTION));
+}

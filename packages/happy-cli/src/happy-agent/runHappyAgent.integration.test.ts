@@ -150,7 +150,7 @@ vi.mock('./foreignHarnesses', () => ({
 }));
 
 import { runHappyAgent } from './runHappyAgent';
-import { resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -438,6 +438,17 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             { type: 'done', state: 'normal', tokens: { input: 400_000, output: 100 }, endTurn: true },
         ];
     }
+    const measureMatch = /measure (\d+)k/.exec(text);
+    if (measureMatch) {
+        return [
+            { type: 'block_start' },
+            { type: 'text_start' },
+            { type: 'text_delta', delta: `measured:${measureMatch[0]}:${request.model}` },
+            { type: 'text_end' },
+            { type: 'block_stop' },
+            { type: 'done', state: 'normal', tokens: { input: Number(measureMatch[1]) * 1000, output: 100 }, endTurn: true },
+        ];
+    }
     const image = user?.content?.find((block: any) => block.type === 'image');
     if (image) {
         return textEvents(`IMAGE:${image.mimeType}:${image.data.length}:${request.model}`, request.model);
@@ -550,6 +561,8 @@ describe('runHappyAgent integration', () => {
         delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
         delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
         delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
+        delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+        delete process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
         process.env.ANTHROPIC_MODEL = 'model-a';
         process.env.ANTHROPIC_AUTH_TOKEN = 'token-a';
         process.env.ANTHROPIC_BASE_URL = 'https://example.test';
@@ -1019,6 +1032,7 @@ describe('runHappyAgent integration', () => {
     });
 
     it('runs /compact as a standalone compaction turn without calling the model', async () => {
+        vi.mocked(forwardAgentApiEventToDaemon).mockClear();
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'measure tiny' }, { permissionMode: 'bypassPermissions' });
@@ -1053,6 +1067,29 @@ describe('runHappyAgent integration', () => {
             .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'turn-end')
             .at(-1);
         expect(turnEnd?.ev).toMatchObject({ status: 'completed', reason: 'compaction' });
+
+        const apiEvents = vi.mocked(forwardAgentApiEventToDaemon).mock.calls
+            .map(([event]) => event as any);
+        const userMessage = apiEvents.find((event) =>
+            event?.type === 'message.created'
+            && event.payload?.message?.role === 'user'
+            && event.payload.message.content?.[0]?.text === '/compact');
+        expect(userMessage).toBeDefined();
+        const accepted = apiEvents.find((event) =>
+            event?.type === 'run.started'
+            && event.payload?.acceptedMessageIds?.includes(userMessage.payload.message.id));
+        expect(accepted).toBeDefined();
+        const compactionService = apiEvents.find((event) =>
+            event?.type === 'message.created'
+            && event.payload?.message?.role === 'service'
+            && event.payload.message.content?.[0]?.type === 'compaction');
+        expect(compactionService?.payload.message.content[0]).toMatchObject({
+            type: 'compaction',
+            status: 'running',
+            trigger: 'manual',
+        });
+        expect(apiEvents.some((event) =>
+            event?.type === 'run.finished' && event.payload?.run?.reason === 'compaction')).toBe(true);
     });
 
     it('exposes installed skills as slash commands and runs read_skill for a skill message', async () => {
@@ -1138,6 +1175,118 @@ describe('runHappyAgent integration', () => {
             envelope.ev?.t === 'text' && envelope.ev.text.includes('after compact'));
         expect(completedIndex).toBeGreaterThanOrEqual(0);
         expect(completedIndex).toBeLessThan(replyIndex);
+    });
+
+    it('publishes the model [1m] context window in metadata, turn usage and Agent API context', async () => {
+        process.env.ANTHROPIC_MODEL = 'deepseek-flash[1m]';
+        process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '900000';
+        vi.mocked(startUnixSocketClient).mockClear();
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'hello' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'hello:deepseek-flash[1m]');
+
+        const defaultModel = session.metadata.models.find((model: any) => model.code === 'default');
+        expect(defaultModel?.contextTokens).toBe(1_000_000);
+        const turnEnd = session.envelopes
+            .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'turn-end')
+            .at(-1);
+        expect(turnEnd?.ev).toMatchObject({
+            status: 'completed',
+            usage: {
+                context_size: 15,
+                context_window_tokens: 1_000_000,
+                model: 'deepseek-flash[1m]',
+            },
+        });
+
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+        const bootstrap = await agentApi!({ op: 'bootstrap' });
+        expect(bootstrap.ok).toBe(true);
+        expect(bootstrap.result.context).toMatchObject({
+            approximate: true,
+            contextTokens: 15,
+            contextWindow: 1_000_000,
+            modelId: 'deepseek-flash[1m]',
+        });
+    });
+
+    it('uses the profile auto-compact window override ahead of the default 75% threshold', async () => {
+        process.env.ANTHROPIC_MODEL = 'deepseek-flash[1m]';
+        process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '900000';
+        startAgent();
+        await waitForReady();
+
+        session.sendUserMessage({ type: 'text', text: 'measure 850k' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'measured:measure 850k:deepseek-flash[1m]');
+        session.sendUserMessage({ type: 'text', text: 'after 850k' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'after 850k:deepseek-flash[1m]');
+        expect(session.envelopes.filter((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'compaction')).toHaveLength(0);
+
+        session.sendUserMessage({ type: 'text', text: 'measure 950k' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'measured:measure 950k:deepseek-flash[1m]');
+        session.sendUserMessage({ type: 'text', text: 'after 950k' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'after 950k:deepseek-flash[1m]');
+        await waitForCompactionStatus(session, 'completed');
+        const compactions = session.envelopes
+            .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'compaction')
+            .map((envelope) => envelope.ev);
+        expect(compactions[0]).toMatchObject({
+            status: 'running',
+            trigger: 'automatic',
+            tokensBefore: 950_100,
+        });
+        expect(compactions[1]).toMatchObject({
+            compactionId: compactions[0].compactionId,
+            status: 'completed',
+            trigger: 'automatic',
+            tokensBefore: 950_100,
+        });
+    });
+
+    it('runs compaction through the direct slash-command API without a user echo', async () => {
+        vi.mocked(startUnixSocketClient).mockClear();
+        vi.mocked(forwardAgentApiEventToDaemon).mockClear();
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+
+        const response = await agentApi!({
+            op: 'invokeSlashCommand',
+            name: 'compact',
+            body: {
+                mode: {
+                    providerId: 'happy',
+                    modelId: 'model-a',
+                    effort: 'medium',
+                    serviceTier: null,
+                    permissionMode: 'auto',
+                },
+            },
+        });
+        expect(response.ok).toBe(true);
+        await waitForCompactionStatus(session, 'completed');
+        const events = vi.mocked(forwardAgentApiEventToDaemon).mock.calls
+            .map(([event]) => event as any);
+        expect(events.some((event) =>
+            event?.type === 'message.created' && event.payload?.message?.role === 'user')).toBe(false);
+        expect(events.some((event) =>
+            event?.type === 'message.created'
+            && event.payload?.message?.content?.[0]?.type === 'compaction'
+            && event.payload.message.content[0].trigger === 'manual')).toBe(true);
+        expect(events.some((event) =>
+            event?.type === 'message.updated'
+            && event.payload?.message?.content?.[0]?.type === 'compaction'
+            && event.payload.message.content[0].status === 'completed')).toBe(true);
+        expect(events.some((event) =>
+            event?.type === 'run.finished' && event.payload?.run?.reason === 'compaction')).toBe(true);
     });
 
     it('starts local-first when the daemon allows it and answers without waiting for server create', async () => {

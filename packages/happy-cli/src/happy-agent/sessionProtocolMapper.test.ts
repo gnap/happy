@@ -46,6 +46,25 @@ describe('HappyHarnessSessionMapper', () => {
         });
     });
 
+    it('publishes the resolved context window on turn-end usage', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'session_model', model: 'deepseek-flash' } as never);
+        const ended = mapper.endTurn('completed', {
+            usage: { input: 120, output: 8 },
+            contextWindowTokens: 1_000_000,
+        });
+        expect(ended.at(-1)?.ev).toMatchObject({
+            t: 'turn-end',
+            usage: {
+                input_tokens: 120,
+                output_tokens: 8,
+                context_size: 128,
+                context_window_tokens: 1_000_000,
+            },
+        });
+    });
+
     it('flushes one envelope per text block at block end without a timer', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();

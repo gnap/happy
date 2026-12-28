@@ -23,7 +23,7 @@ import type { AgentWireMessage } from '@slopus/happy-wire';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 
 export type HappyHarnessAgentApiOptions = {
-  sessionId: string;
+  sessionId: string | (() => string);
   workspaceId: string;
   getTitle?: () => string | null;
   getMode: (agentId?: string) => AgentWireMode;
@@ -383,6 +383,12 @@ export class HappyHarnessAgentApi {
     this.now = options.now ?? Date.now;
   }
 
+  private mainSessionId(): string {
+    return typeof this.options.sessionId === 'function'
+      ? this.options.sessionId()
+      : this.options.sessionId;
+  }
+
   async handle(request: AgentApiRequest): Promise<AgentApiResponse> {
     switch (request.op) {
       case 'bootstrap': {
@@ -646,7 +652,7 @@ export class HappyHarnessAgentApi {
       if (!child) return null;
       agent = {
         ...child,
-        parentAgentId: child.parentAgentId ?? this.options.sessionId,
+        parentAgentId: child.parentAgentId ?? this.mainSessionId(),
         canSendMessages: child.canSendMessages ?? true,
         pendingQuestionId: questions[0]?.id ?? null,
         status: this.options.isWorking(subagentId) ? 'working' : (child.status ?? 'idle'),
@@ -654,7 +660,7 @@ export class HappyHarnessAgentApi {
       };
     } else {
       agent = {
-        id: this.options.sessionId,
+        id: this.mainSessionId(),
         workspaceId: this.options.workspaceId,
         parentAgentId: null,
         title: this.options.getTitle?.() ?? null,

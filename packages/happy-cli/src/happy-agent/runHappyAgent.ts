@@ -10,7 +10,6 @@ import {
     AgentProviders,
     agentEnvironment,
     currentAgentEnvironment,
-    knownModels,
     openAgentSQLiteDatabase,
     type Agent,
     type AgentBaseMessageOptions,
@@ -101,6 +100,7 @@ import {
     switchHappyHarnessProfile,
 } from './profileRuntime';
 import { resolveHappyHarnessModel, selectHappyModelCode } from './modelTiers';
+import { autoCompactWindowForModel, contextWindowForModel } from './modelContext';
 import type { PermissionResult } from '@/utils/BasePermissionHandler';
 
 export interface RunHappyAgentOptions {
@@ -135,6 +135,8 @@ type ChildAgentEntry = {
     abort: (() => void) | null;
     abortRequested: boolean;
     contextTokens: number | null;
+    contextWindow: number | null;
+    autoCompactWindow: number | null;
 };
 
 /** Flush streamed assistant text at this cadence instead of one envelope per token. */
@@ -167,12 +169,49 @@ function effortLabel(effort: string): string {
     return effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
+function contextModelForRuntime(
+    runtime: HappyHarnessRuntimeConfig,
+    requestedCode: string | null | undefined,
+    resolvedModel: string,
+): string {
+    const raw = runtime.contextModelFor?.(requestedCode)?.trim();
+    return raw && raw.length > 0 ? raw : resolvedModel;
+}
+
+function contextWindowForRuntimeModel(
+    runtime: HappyHarnessRuntimeConfig,
+    requestedCode: string | null | undefined,
+    resolvedModel: string,
+): number {
+    return contextWindowForModel(
+        contextModelForRuntime(runtime, requestedCode, resolvedModel),
+        { env: runtime.env },
+    );
+}
+
+function autoCompactWindowForRuntimeModel(
+    runtime: HappyHarnessRuntimeConfig,
+    requestedCode: string | null | undefined,
+    resolvedModel: string,
+): number {
+    const contextModel = contextModelForRuntime(runtime, requestedCode, resolvedModel);
+    const contextWindow = contextWindowForModel(contextModel, { env: runtime.env });
+    return autoCompactWindowForModel(contextModel, {
+        env: runtime.env,
+        contextWindow,
+    });
+}
+
 function metadataModelOptions(runtime: HappyHarnessRuntimeConfig) {
-    return runtime.modelOptions.map((model) => ({
-        code: model.code,
-        value: model.name,
-        ...(model.description ? { description: model.description } : {}),
-    }));
+    return runtime.modelOptions.map((model) => {
+        const resolvedModel = resolveHappyHarnessModel(runtime, model.code);
+        return {
+            code: model.code,
+            value: model.name,
+            ...(model.description ? { description: model.description } : {}),
+            contextTokens: contextWindowForRuntimeModel(runtime, model.code, resolvedModel),
+        };
+    });
 }
 
 function modelOptionsChanged(
@@ -185,21 +224,9 @@ function modelOptionsChanged(
         return !existing
             || existing.code !== model.code
             || existing.value !== model.value
-            || (existing.description ?? null) !== (model.description ?? null);
+            || (existing.description ?? null) !== (model.description ?? null)
+            || existing.contextTokens !== model.contextTokens;
     });
-}
-
-/** The model's effective window for automatic compaction, when the catalog knows it. */
-function autoCompactWindowForModel(model: string | undefined): number | undefined {
-    const normalized = model?.trim().toLowerCase() ?? '';
-    if (!normalized) return undefined;
-    const tail = normalized.includes('/') ? normalized.slice(normalized.lastIndexOf('/') + 1) : normalized;
-    const match = knownModels.find((candidate) => {
-        const id = candidate.id.toLowerCase();
-        const candidateTail = id.includes('/') ? id.slice(id.lastIndexOf('/') + 1) : id;
-        return id === normalized || candidateTail === tail;
-    });
-    return match?.autoCompactWindow;
 }
 
 /** Rough context size after a compaction, used only for the activity row's estimate. */
@@ -644,6 +671,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             const requestedModel = resolveHappyHarnessModel(runtime, selected);
             currentModel = requestedModel;
             currentModelCode = selected;
+            currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+            currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
             void session.updateMetadata((currentMetadata) => ({
                 ...currentMetadata,
                 currentModelCode: selected,
@@ -714,7 +743,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     });
     session = initialSession;
     agentApiEvents = new HappyHarnessAgentApiEventProducer({
-        sessionId: session.sessionId,
+        sessionId: () => session.sessionId,
         emit: (event) => {
             forwardAgentApiEventToDaemon(event as unknown as Record<string, unknown>);
         },
@@ -974,13 +1003,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 return undefined;
             },
             prepareInference: (_hookCtx, scope, preparation) => {
-                if (routeForAgent(scope.agent.id) === undefined) return undefined;
+                const route = routeForAgent(scope.agent.id);
+                if (!route) return undefined;
                 const contextTokens = preparation.contextTokens;
                 if (contextTokens === undefined) {
                     lastAutoCompactionTokens.delete(scope.agent.id);
                     return undefined;
                 }
-                const window = autoCompactWindowForModel(scope.agent.model);
+                const window = route.main
+                    ? currentAutoCompactWindow
+                    : route.child?.autoCompactWindow ?? undefined;
                 if (window === undefined || contextTokens < window) return undefined;
                 if (lastAutoCompactionTokens.get(scope.agent.id) === contextTokens) return undefined;
                 lastAutoCompactionTokens.set(scope.agent.id, contextTokens);
@@ -1048,6 +1080,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         status: 'completed',
                         ...(tokensAfter === undefined ? {} : { tokensAfter }),
                     }));
+                    // The measured pre-compaction context no longer exists. Publish the
+                    // replacement estimate immediately so context meters update with the row.
+                    if (route.main) {
+                        currentContextTokens = tokensAfter ?? null;
+                        agentApiEvents?.onContextUpdated(agentContextFor(session.sessionId), session.sessionId);
+                    } else if (route.child) {
+                        route.child.contextTokens = tokensAfter ?? null;
+                        agentApiEvents?.onContextUpdated(agentContextFor(scope.agent.id), scope.agent.id);
+                    }
                     const turn = turnAgentState.get(scope.agent.id) ?? { hadInference: false, compacted: false };
                     turn.compacted = true;
                     turnAgentState.set(scope.agent.id, turn);
@@ -1107,9 +1148,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         : turnState?.compacted && !turnState.hadInference
                             ? 'compaction'
                             : 'completed';
+                    const contextWindowTokens = route.main
+                        ? currentContextWindow
+                        : route.child?.contextWindow ?? undefined;
                     sendEnvelopes(route.target.endTurn(
                         turn.aborted ? 'cancelled' : 'completed',
-                        { reason },
+                        {
+                            reason,
+                            ...(contextWindowTokens !== undefined
+                                ? { contextWindowTokens }
+                                : {}),
+                        },
                     ));
                     if (route.main) {
                         if (activeGoal?.status === 'pending') {
@@ -1131,9 +1180,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     route.child.error = settlement.error;
                 }
                 if (route.target.hasOpenTurn()) {
+                    const contextWindowTokens = route.main
+                        ? currentContextWindow
+                        : route.child?.contextWindow ?? undefined;
                     sendEnvelopes(route.target.endTurn(
                         settlement.error ? 'failed' : 'completed',
-                        { reason: settlement.error ? 'error' : 'completed' },
+                        {
+                            reason: settlement.error ? 'error' : 'completed',
+                            ...(contextWindowTokens !== undefined
+                                ? { contextWindowTokens }
+                                : {}),
+                        },
                     ));
                 }
                 if (route.child) {
@@ -1258,6 +1315,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             let providerId: string;
             let model: string;
             let harnessLabel: string;
+            let childContextWindow: number | null = null;
+            let childAutoCompactWindow: number | null = null;
             let defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
             if (requestedHarness === 'happy' || requestedHarness === 'happy-agent') {
                 const chosenRuntime = profileRuntime ?? runtime;
@@ -1282,6 +1341,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }
                 const selectedCode = selectHappyModelCode(chosenRuntime, args.model);
                 model = resolveHappyHarnessModel(chosenRuntime, selectedCode);
+                childContextWindow = contextWindowForRuntimeModel(chosenRuntime, selectedCode, model);
+                childAutoCompactWindow = autoCompactWindowForRuntimeModel(chosenRuntime, selectedCode, model);
                 harnessLabel = 'Happy Agent';
             } else {
                 const harnessCatalog = profileEnv
@@ -1366,6 +1427,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 abort: null,
                 abortRequested: false,
                 contextTokens: null,
+                contextWindow: childContextWindow,
+                autoCompactWindow: childAutoCompactWindow,
             };
             const modelId = modelLabel(model);
             childAgents.set(childId, childEntry);
@@ -1438,6 +1501,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (childMapper.hasOpenTurn()) {
                     sendEnvelopes(childMapper.endTurn(aborted ? 'cancelled' : 'failed', {
                         reason: aborted ? 'aborted' : 'error',
+                        ...(childEntry.contextWindow !== null
+                            ? { contextWindowTokens: childEntry.contextWindow }
+                            : {}),
                     }));
                 }
                 sendEnvelopes([createEnvelope('agent', { t: 'stop' }, { subagent: childId, taskCall })]);
@@ -1632,6 +1698,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     let currentModelCode = runtime.defaultModelCode;
     let currentModel = resolveHappyHarnessModel(runtime, currentModelCode);
+    let currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+    let currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentProfileSignature = happyProfileSignature(process.env);
     let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
     let currentEffort = runtime.defaultEffort;
@@ -1655,19 +1723,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return {
                 approximate: true,
                 contextTokens: entry.contextTokens,
-                contextWindow: null,
+                contextWindow: entry.contextWindow,
                 modelId: entry.modelLabel,
                 providerId: entry.model,
             };
         }
         if (currentContextTokens === null) return null;
-        const model = knownModels.find((candidate) => (
-            candidate.id === currentModel || candidate.id.toLowerCase() === currentModel.toLowerCase()
-        ));
         return {
             approximate: true,
             contextTokens: currentContextTokens,
-            contextWindow: model?.contextWindow ?? null,
+            contextWindow: currentContextWindow,
             modelId: currentModel,
             providerId: HAPPY_AGENT_PROVIDER_ID,
         };
@@ -1740,15 +1805,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         const compactCommand = getUserMessageText(message).trim() === '/compact'
             && (getUserMessageFiles(message)?.length ?? 0) === 0;
-        if (compactCommand) {
-            if (mainAgentId !== undefined) {
-                pendingCompactionTriggers.set(mainAgentId, 'manual');
-                await harnessAgent.compact(agentSystemCtx).catch((error) => {
-                    logger.warn(`[happy-agent] compaction request failed: ${errorMessage(error)}`);
-                });
-            }
-            return;
-        }
         const messageText = getUserMessageText(message);
         const goalCommand = (getUserMessageFiles(message)?.length ?? 0) === 0
             ? parseHappyGoalCommand(messageText)
@@ -1887,6 +1943,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         const modelCodeChanged = selectedModelCode !== currentModelCode;
         currentModel = requestedModel;
         currentModelCode = selectedModelCode;
+        currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+        currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
         currentEffort = requestedEffort;
         if (permissionMode) currentPermissionMode = permissionMode;
         agentApiEvents?.onAgentUpdated({
@@ -1939,6 +1997,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             mode: messageMode,
         });
         sendEnvelopes(mapper.configuration(configurationChanges));
+        if (compactCommand) {
+            if (mainAgentId !== undefined) {
+                pendingCompactionTriggers.set(mainAgentId, 'manual');
+                await harnessAgent.compact(agentSystemCtx).catch((error) => {
+                    logger.warn(`[happy-agent] compaction request failed: ${errorMessage(error)}`);
+                });
+            }
+            return;
+        }
         if (steering && harnessAgent.active) {
             await harnessAgent.steer(agentSystemCtx, queued, options);
         } else {
@@ -2033,7 +2100,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         permissionMode: entry.permissionMode,
     });
     const happyHarnessAgentApi = new HappyHarnessAgentApi({
-        sessionId: session.sessionId,
+        sessionId: () => session.sessionId,
         workspaceId: metadata.path,
         getTitle: () => session.getMetadata()?.name ?? null,
         getMode: (agentId) => {

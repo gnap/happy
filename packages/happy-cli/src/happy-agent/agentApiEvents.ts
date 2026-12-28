@@ -21,7 +21,7 @@ type DistributeWithoutCursor<T> = T extends { cursor?: unknown }
 export type HappyHarnessAgentApiOutgoingEvent = DistributeWithoutCursor<AgentWireKnownEvent>;
 
 export type HappyHarnessAgentApiEventProducerOptions = {
-  sessionId: string;
+  sessionId: string | (() => string);
   emit: (event: AgentWireEventEnvelope) => void;
   now?: () => number;
 };
@@ -152,6 +152,12 @@ export class HappyHarnessAgentApiEventProducer {
     this.now = options.now ?? Date.now;
   }
 
+  private mainSessionId(): string {
+    return typeof this.options.sessionId === 'function'
+      ? this.options.sessionId()
+      : this.options.sessionId;
+  }
+
   private emit(event: HappyHarnessAgentApiOutgoingEvent): void {
     this.options.emit(event as AgentWireEventEnvelope);
   }
@@ -162,7 +168,7 @@ export class HappyHarnessAgentApiEventProducer {
   }
 
   private turnAgentId(envelope: SessionEnvelope): string {
-    return envelope.subagent ?? this.options.sessionId;
+    return envelope.subagent ?? this.mainSessionId();
   }
 
   private ensureTurn(envelope: SessionEnvelope, turnKey: string, emitStarted: boolean): TurnState {
@@ -298,7 +304,7 @@ export class HappyHarnessAgentApiEventProducer {
     }
   }
 
-  private emitAgentUpdated(changes: Record<string, unknown>, agentId = this.options.sessionId): void {
+  private emitAgentUpdated(changes: Record<string, unknown>, agentId = this.mainSessionId()): void {
     this.emit({
       type: 'agent.updated',
       payload: { agentId, changes },
@@ -355,7 +361,7 @@ export class HappyHarnessAgentApiEventProducer {
   }
 
   onQuestionCreated(question: AgentWireQuestion): void {
-    const owner = question.agentId ?? this.options.sessionId;
+    const owner = question.agentId ?? this.mainSessionId();
     this.questionOwners.set(question.id, owner);
     this.emit({ type: 'question.created', payload: { question } });
     this.emitAgentUpdated({ pendingQuestionId: question.id }, owner);
@@ -365,7 +371,7 @@ export class HappyHarnessAgentApiEventProducer {
     questionId: string,
     changes: { status?: string; answers?: Record<string, string[]> | null },
   ): void {
-    const owner = this.questionOwners.get(questionId) ?? this.options.sessionId;
+    const owner = this.questionOwners.get(questionId) ?? this.mainSessionId();
     this.emit({ type: 'question.updated', payload: { questionId, changes } });
     if (changes.status !== undefined && changes.status !== 'pending') {
       this.questionOwners.delete(questionId);
@@ -375,7 +381,7 @@ export class HappyHarnessAgentApiEventProducer {
 
   onUserMessage(
     message: UserMessage,
-    agentId = this.options.sessionId,
+    agentId = this.mainSessionId(),
     options: { delivery?: 'queue' | 'steer'; mode?: AgentWireMode | null } = {},
   ): AgentWireMessage | null {
     const agentMessage = agentWireUserMessageFromUserMessage(message, {

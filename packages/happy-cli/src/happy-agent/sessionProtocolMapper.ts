@@ -522,7 +522,11 @@ export class HappyHarnessSessionMapper {
 
     endTurn(
         status: SessionTurnEndStatus,
-        options?: { reason?: SessionTurnEndReason; usage?: SessionTokens },
+        options?: {
+            reason?: SessionTurnEndReason;
+            usage?: SessionTokens;
+            contextWindowTokens?: number;
+        },
     ): SessionEnvelope[] {
         const flushed = this.flush();
         this.closeStreams();
@@ -532,12 +536,20 @@ export class HappyHarnessSessionMapper {
         const turnId = this.turnId;
         this.turnId = null;
         const tokens = options?.usage ?? this.inferenceTokens;
-        const usage = tokens === undefined
+        const contextWindowTokens = options?.contextWindowTokens;
+        const usage = tokens === undefined && contextWindowTokens === undefined
             ? undefined
             : {
-                  input_tokens: tokens.input,
-                  output_tokens: tokens.output,
-                  context_size: tokens.input + tokens.output,
+                  ...(tokens === undefined
+                      ? {}
+                      : {
+                            input_tokens: tokens.input,
+                            output_tokens: tokens.output,
+                            context_size: tokens.input + tokens.output,
+                        }),
+                  ...(contextWindowTokens === undefined
+                      ? {}
+                      : { context_window_tokens: contextWindowTokens }),
                   ...(this.reportedModel === undefined
                       ? {}
                       : { model: this.reportedModel, model_key: this.reportedModel }),

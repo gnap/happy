@@ -332,7 +332,7 @@ export type Metadata = {
    * ACP session config option value (normalized for UI metadata consumers).
    */
   // `code` = protocol value ID, `value` = human label
-  models?: Array<{ code: string; value: string; description?: string | null }>,
+  models?: Array<{ code: string; value: string; description?: string | null; contextTokens?: number }>,
   currentModelCode?: string,
   /** Cursor max mode (cli-config.json); synced from App message meta or CLI flags. */
   currentMaxMode?: boolean,

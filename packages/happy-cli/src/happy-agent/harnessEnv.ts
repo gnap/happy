@@ -68,6 +68,12 @@ export interface HappyHarnessRuntimeConfig {
     readonly defaultModelCode: string;
     /** Tier resolution when the provider is not one of the runtime's ordinary catalog kinds. */
     readonly resolveModel?: (requested?: string | null) => string;
+    /**
+     * The profile's model spelling before provider normalization (for example
+     * `deepseek-flash[1m]`), used to resolve the model's context window. The provider wire model
+     * strips Claude Code's opt-in suffix, but the suffix still describes the real window.
+     */
+    readonly contextModelFor?: (requested?: string | null) => string;
     readonly env: NodeJS.ProcessEnv;
     readonly defaultEffort: SessionReasoningEffort;
 }
@@ -230,6 +236,7 @@ function deepSeekRuntime(
     apiKey: string,
     modelOptions: readonly HappyModelOption[],
     resolveModel: (requested?: string | null) => string,
+    contextModelFor?: (requested?: string | null) => string,
 ): HappyHarnessRuntimeConfig {
     const defaultModelCode = 'default';
     const defaultModel = resolveModel(defaultModelCode);
@@ -258,6 +265,7 @@ function deepSeekRuntime(
         modelOptions,
         defaultModelCode,
         resolveModel,
+        ...(contextModelFor ? { contextModelFor } : {}),
         env,
         defaultEffort: DEFAULT_EFFORT,
     };
@@ -271,12 +279,12 @@ function claudeProfileDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRunti
         ?? nonEmpty(env.ANTHROPIC_AUTH_TOKEN)
         ?? nonEmpty(env.ANTHROPIC_API_KEY);
     if (!endpoint || !apiKey) return undefined;
-    const resolveModel = (requested?: string | null): string => {
+    const contextModelFor = (requested?: string | null): string => {
         const raw = claudeModelForEnv(env, requested);
-        if (raw === DEFAULT_CLAUDE_MODEL) return 'deepseek-reasoner';
-        return deepSeekModel(raw);
+        return raw === DEFAULT_CLAUDE_MODEL ? 'deepseek-reasoner' : raw;
     };
-    return deepSeekRuntime(env, endpoint, apiKey, CLAUDE_MODEL_OPTIONS, resolveModel);
+    const resolveModel = (requested?: string | null): string => deepSeekModel(contextModelFor(requested));
+    return deepSeekRuntime(env, endpoint, apiKey, CLAUDE_MODEL_OPTIONS, resolveModel, contextModelFor);
 }
 
 function standaloneDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeConfig | undefined {
@@ -284,15 +292,15 @@ function standaloneDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeC
     if (!apiKey) return undefined;
     const endpoint = deepSeekEndpoint(nonEmpty(env.DEEPSEEK_BASE_URL) ?? 'https://api.deepseek.com/v1');
     if (!endpoint) return undefined;
-    const model = deepSeekModel(
-        nonEmpty(env.DEEPSEEK_MODEL) ?? 'deepseek-reasoner',
-    );
+    const rawModel = nonEmpty(env.DEEPSEEK_MODEL) ?? 'deepseek-reasoner';
+    const model = deepSeekModel(rawModel);
     return deepSeekRuntime(
         env,
         endpoint,
         apiKey,
         [DEFAULT_MODEL_OPTION],
         () => model,
+        () => rawModel,
     );
 }
 

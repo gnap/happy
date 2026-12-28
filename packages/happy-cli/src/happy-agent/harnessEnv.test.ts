@@ -169,6 +169,9 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(resolveHappyHarnessModel(runtime, 'default')).toBe('deepseek-reasoner');
         expect(resolveHappyHarnessModel(runtime, 'sonnet')).toBe('deepseek-flash');
         expect(resolveHappyHarnessModel(runtime, 'opus')).toBe('deepseek-flash');
+        expect(runtime.contextModelFor?.('default')).toBe('deepseek-reasoner');
+        expect(runtime.contextModelFor?.('sonnet')).toBe('deepseek-flash[1m]');
+        expect(runtime.contextModelFor?.('opus')).toBe('deepseek-flash[1m]');
 
         const selected = runtime.providerForModel?.('deepseek-flash');
         expect(selected).toBeInstanceOf(OpenAICompatibleProvider);
@@ -187,6 +190,14 @@ describe('resolveHappyHarnessRuntime', () => {
         expect((runtime.provider as any).options.endpoint).toBe('https://api.deepseek.com/v1');
         expect((runtime.provider as any).options.reasoningField).toBe('reasoning_content');
         expect(runtime.model).toBe('deepseek-chat');
+        expect(runtime.contextModelFor?.('default')).toBe('deepseek-chat');
+
+        const optIn = await resolveHappyHarnessRuntime({
+            DEEPSEEK_API_KEY: 'deepseek-key',
+            DEEPSEEK_MODEL: 'deepseek-flash[1m]',
+        });
+        expect(optIn.model).toBe('deepseek-flash');
+        expect(optIn.contextModelFor?.('default')).toBe('deepseek-flash[1m]');
     });
 
     it('sets DeepSeek reasoning replay on an explicit OpenAI-compatible DeepSeek endpoint', async () => {
