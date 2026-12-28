@@ -66,7 +66,7 @@ import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './s
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
 import { BUILD_VERSION } from '../version';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { persistSessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
+import { persistSessionKey, readLegacySessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
 import { detectWorktree } from '@/utils/createSessionMetadata';
 import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
@@ -708,7 +708,7 @@ export async function startDaemon(): Promise<void> {
      * roster or history read.
      */
     const earlyWrappedSessionKeys = new Map<string, string>();
-    const ensureWrappedSessionKey = (tag: string): string | undefined => {
+    const ensureWrappedSessionKey = (tag: string, allowLegacyKey = false, agent?: string): string | undefined => {
       if (credentials.encryption.type !== 'dataKey') {
         return undefined;
       }
@@ -718,6 +718,15 @@ export async function startDaemon(): Promise<void> {
       }
       try {
         let key = readSessionKey(tag);
+        if (!key && allowLegacyKey) {
+          // A session resumed from an older CLI may have its plaintext key only in the legacy
+          // `<agent>-session-key*` files. Reusing it keeps the server's wrapped key and this
+          // process's ciphertext on the same secret instead of minting a second one.
+          key = readLegacySessionKey(tag, agent);
+          if (key) {
+            persistSessionKey(tag, key);
+          }
+        }
         if (!key) {
           key = new Uint8Array(randomBytes(32));
           persistSessionKey(tag, key);
@@ -735,13 +744,13 @@ export async function startDaemon(): Promise<void> {
     };
 
     /** Record the desired state before the process is launched. */
-    const expectSpawn = (spec: PendingSpawnSpec): void => {
+    const expectSpawn = (spec: PendingSpawnSpec, allowLegacyKey = false): void => {
       // Mint the lineage's public name before any process exists. The session process resolves the
       // same write-once file when it starts its metadata, so this is the uid it will use — and it
       // means a scheduled row can be named by something other than the CLI's private tag from the
       // moment it is listed. A failed write still leaves the row keyed the older way.
       const sessionUid = resolveSessionUid(spec.tag);
-      ensureWrappedSessionKey(spec.tag);
+      ensureWrappedSessionKey(spec.tag, allowLegacyKey, spec.agent);
       pendingSpawns.set(spec.tag, { ...spec, sessionUid });
       armPendingSpawnExpiry(spec.tag, PENDING_SPAWN_GRACE_MS);
       persistNow();
@@ -1931,10 +1940,22 @@ export async function startDaemon(): Promise<void> {
          * identity, checkout grouping, and the profile it was started under. Everything else the
          * child will publish in its encrypted metadata.
          */
+        // A resumed lineage may predate the canonical tag-keyed key store and only have its
+        // plaintext in the legacy `<agent>-session-key*` files. Restore that key rather than
+        // minting a new one the server's wrapped key and existing history cannot match.
+        const restoringSession =
+          options.spawnReason === 'restart'
+          || options.replacesSessionId !== undefined
+          || sessionId !== undefined
+          || explicitResumeSessionTag !== undefined;
         const acceptedAnswer = () => {
           const checkout = detectWorktree(directory);
           const profileId = extraEnv.HAPPY_INITIAL_PROFILE_ID?.trim();
-          const dataEncryptionKey = ensureWrappedSessionKey(sessionTag);
+          const dataEncryptionKey = ensureWrappedSessionKey(
+            sessionTag,
+            restoringSession,
+            options.agent ?? 'claude',
+          );
           return {
             type: 'accepted' as const,
             ref: sessionTag,
@@ -1965,7 +1986,7 @@ export async function startDaemon(): Promise<void> {
           reason: options.spawnReason ?? (sessionId ? 'restart' : 'create'),
           ...(options.replacesSessionId ? { replacesSessionId: options.replacesSessionId } : {}),
           requiresDesktop: options.requiresDesktop === true,
-        });
+        }, restoringSession);
         pendingTag = sessionTag;
 
         if (useTmux && tmuxSessionName !== undefined) {
