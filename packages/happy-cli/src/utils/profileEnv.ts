@@ -49,6 +49,31 @@ export function stripProfileManagedEnv(
 }
 
 /**
+ * Build an isolated child environment for a profile.
+ *
+ * Spawn layers (ACP, Claude Agent SDK, Codex) merge `{ ...process.env, ...profileEnv }`.
+ * Merely omitting an inherited profile-managed key lets `process.env` supply it again, so the
+ * main session's ANTHROPIC_* endpoint/auth/model aliases would override a child profile that
+ * relies on OAuth or another credential. Mark inherited profile-owned keys explicitly unset
+ * (Node drops undefined env entries at spawn) unless the profile itself supplies them.
+ */
+export function isolatedProfileEnv(
+    inheritedEnv: NodeJS.ProcessEnv | Record<string, string | undefined>,
+    profileEnv: Record<string, string>,
+): NodeJS.ProcessEnv {
+    const result: NodeJS.ProcessEnv = stripProfileManagedEnv(inheritedEnv);
+    const profileOwned = new Set(Object.keys(inheritedEnv).filter(isProfileManagedEnvKey));
+    profileOwned.add('HAPPY_PROXY_ROUTE');
+    profileOwned.add('HAPPY_PROXY_VIA_RELAY');
+    for (const key of profileOwned) {
+        if (!Object.prototype.hasOwnProperty.call(profileEnv, key)) {
+            result[key] = undefined;
+        }
+    }
+    return { ...result, ...profileEnv };
+}
+
+/**
  * Merge spawn/profile env: strip managed keys from base, expand profile vars, overlay profile on top.
  */
 export function mergeProfileIntoEnv(

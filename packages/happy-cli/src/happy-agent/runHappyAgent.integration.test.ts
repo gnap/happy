@@ -841,6 +841,40 @@ describe('runHappyAgent integration', () => {
         expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
     });
 
+    it('isolates a profile-backed create_agent child from the main session provider env', async () => {
+        process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'glm-5.3-mb[1m]';
+        process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'glm-5.3-mb[1m]';
+        process.env.HAPPY_PROXY_ROUTE = 'Llm Center';
+        vi.mocked(resolveDaemonProfile).mockResolvedValue({
+            id: 'claude-profile',
+            name: 'Claude',
+            environmentVariables: {
+                CLAUDE_CODE_OAUTH_TOKEN: 'profile-oauth',
+                HAPPY_PROXY_ROUTE: 'Luo Yang Anthropic',
+            },
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn profile claude child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:profile claude child thing:claude-code/sonnet');
+
+        const childEnv = state.foreignEnvCalls.at(-1)!;
+        expect(childEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe('profile-oauth');
+        expect(childEnv.HAPPY_PROXY_ROUTE).toBe('Luo Yang Anthropic');
+        for (const key of [
+            'ANTHROPIC_BASE_URL',
+            'ANTHROPIC_AUTH_TOKEN',
+            'ANTHROPIC_MODEL',
+            'ANTHROPIC_DEFAULT_OPUS_MODEL',
+            'ANTHROPIC_DEFAULT_SONNET_MODEL',
+        ]) {
+            expect(Object.prototype.hasOwnProperty.call(childEnv, key)).toBe(true);
+            expect(childEnv[key]).toBeUndefined();
+        }
+        expect(process.env.ANTHROPIC_BASE_URL).toBe('https://example.test');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+    });
+
     it('runs an external-harness child through create_agent and emits its subagent stream and metadata', async () => {
         startAgent();
         await waitForReady();

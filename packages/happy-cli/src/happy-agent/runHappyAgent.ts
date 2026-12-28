@@ -51,7 +51,7 @@ import { Credentials, readSettings, removeSessionPidFile, writeSessionPidFile, t
 import { initializeSandbox } from '@/sandbox/manager';
 import { logger } from '@/ui/logger';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
-import { applyProfileEnvToProcess, initialProfileIdFromEnv, stripProfileManagedEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, initialProfileIdFromEnv, isolatedProfileEnv } from '@/utils/profileEnv';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 
 import {
@@ -1212,9 +1212,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (!resolved) {
                     throw new Error(`Profile "${requestedProfileId}" is not available from the daemon vault.`);
                 }
-                const baseEnv: NodeJS.ProcessEnv = stripProfileManagedEnv(process.env);
-                delete baseEnv.HAPPY_PROXY_ROUTE;
-                profileEnv = { ...baseEnv, ...resolved.environmentVariables };
+                profileEnv = isolatedProfileEnv(process.env, resolved.environmentVariables);
                 profileHash = createHash('sha256').update(requestedProfileId).digest('hex').slice(0, 12);
                 profileRuntime = await resolveHappyHarnessRuntime(profileEnv, {
                     happyHomeDir: configuration.happyHomeDir,
