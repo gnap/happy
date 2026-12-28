@@ -14,6 +14,7 @@ import {
 } from '@slopus/happy-wire';
 import type { UserMessage } from '@/api/types';
 import { presentationForToolCall } from './toolPresentations';
+import type { AgentApiBackgroundProcess } from './backgroundProcesses';
 
 type DistributeWithoutCursor<T> = T extends { cursor?: unknown }
   ? Omit<T, 'cursor'>
@@ -400,6 +401,26 @@ export class HappyHarnessAgentApiEventProducer {
 
   onConfigUpdated(): void {
     this.emit({ type: 'config.updated', payload: {} });
+  }
+
+  onProcessStarted(process: AgentApiBackgroundProcess): void {
+    this.emit({ type: 'process.started', payload: { process: { ...process } } });
+  }
+
+  onProcessExited(
+    process: AgentApiBackgroundProcess,
+    previousVersion: string,
+    changes: Partial<AgentApiBackgroundProcess>,
+  ): void {
+    this.emit({
+      type: 'process.exited',
+      payload: {
+        processId: process.id,
+        previousVersion,
+        version: process.version,
+        changes: { ...changes },
+      },
+    });
   }
 
   onDraftUpdated(agentId: string, draft: AgentWireDraft | null): void {

@@ -428,6 +428,12 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Child Run',
         });
     }
+    if (text.includes('run background exec')) {
+        return toolCallEvents('call-bg-exec-1', 'exec_command', {
+            cmd: 'printf bg-ready; sleep 30',
+            yield_time_ms: 200,
+        });
+    }
     if (text.includes('measure big')) {
         return [
             { type: 'block_start' },
@@ -1287,6 +1293,77 @@ describe('runHappyAgent integration', () => {
             && event.payload.message.content[0].status === 'completed')).toBe(true);
         expect(events.some((event) =>
             event?.type === 'run.finished' && event.payload?.run?.reason === 'compaction')).toBe(true);
+    });
+
+    it('tracks Codex exec sessions in Agent API activity and stops them by process id', async () => {
+        const baseResolveRuntime = state.resolveRuntime!;
+        state.resolveRuntime = (env: NodeJS.ProcessEnv) => {
+            const base = baseResolveRuntime(env);
+            return {
+                ...base,
+                kind: 'codex',
+                model: 'model-a',
+                modelName: 'model-a',
+                models: [{ ...base.models[0], id: 'model-a', name: 'model-a' }],
+                resolveModel: () => 'model-a',
+            };
+        };
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+
+        session.sendUserMessage(
+            { type: 'text', text: 'run background exec' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        let runningActivity: any;
+        for (let attempt = 0; attempt < 400; attempt += 1) {
+            const answer = await agentApi!({ op: 'getActivity' });
+            if (answer?.result?.processes?.length > 0) {
+                runningActivity = answer;
+                break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(runningActivity).toMatchObject({
+            ok: true,
+            result: {
+                processes: [{
+                    id: '1',
+                    agentId: session.sessionId,
+                    command: 'printf bg-ready; sleep 30',
+                    status: 'running',
+                    exitCode: null,
+                    endedAt: null,
+                    startedAt: expect.any(Number),
+                    version: expect.any(String),
+                }],
+            },
+        });
+        expect((await agentApi!({ op: 'getAgent' })).result.agent.processes).toEqual({ running: 1 });
+
+        const stopped = await agentApi!({ op: 'stopProcess', processId: '1' });
+        expect(stopped).toMatchObject({
+            ok: true,
+            result: {
+                process: {
+                    id: '1',
+                    status: 'exited',
+                    endedAt: expect.any(Number),
+                },
+            },
+        });
+        const settled = await agentApi!({ op: 'getActivity' });
+        expect(settled).toMatchObject({
+            ok: true,
+            result: {
+                processes: [{ id: '1', status: 'exited', endedAt: expect.any(Number) }],
+            },
+        });
+        expect((await agentApi!({ op: 'getAgent' })).result.agent.processes).toEqual({ running: 0 });
     });
 
     it('serves /v0/config and returns the official compact response through Agent API ops', async () => {

@@ -12,6 +12,7 @@ import { createRootContext, type Context } from '@steve.kite/stdlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createHappyHarnessTools, happyHarnessToolSurface } from './tools';
+import { HappyHarnessProcessRegistry } from './backgroundProcesses';
 import { createHappyToolSandbox } from './toolSandbox';
 
 const roots: string[] = [];
@@ -349,6 +350,48 @@ describe('Happy harness tools', () => {
         expect(viewed.mime_type).toBe('image/png');
         expect(viewed.data).toBe(png.toString('base64'));
         expect(imageTool.toLLM(viewed).some((block) => block.type === 'image')).toBe(true);
+    });
+
+    it('registers yielded Codex exec sessions as background processes and settles them on stop', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const registry = new HappyHarnessProcessRegistry({
+            resolveAgentId: () => 'session-1',
+        });
+        const tools = createHappyHarnessTools({ surface: 'codex', processes: registry });
+        const foreground = await run(toolNamed(tools, 'exec_command'), ctx, {
+            cmd: 'printf foreground',
+            yield_time_ms: 1000,
+        }) as { output: string; session_id?: number };
+        expect(foreground.output).toContain('foreground');
+        expect(foreground.session_id).toBeUndefined();
+        expect(registry.list('session-1')).toEqual([]);
+
+        const background = await run(toolNamed(tools, 'exec_command'), ctx, {
+            cmd: 'printf background; sleep 35',
+            yield_time_ms: 200,
+        }) as { output: string; session_id: number };
+        expect(background.session_id).toBeTypeOf('number');
+        expect(background.output).toContain('background');
+        const listed = registry.list('session-1');
+        expect(listed).toHaveLength(1);
+        expect(listed[0]).toMatchObject({
+            id: String(background.session_id),
+            agentId: 'session-1',
+            command: 'printf background; sleep 35',
+            status: 'running',
+            exitCode: null,
+            endedAt: null,
+        });
+
+        const stopped = await registry.stop(String(background.session_id), 'session-1');
+        expect(stopped).toMatchObject({
+            id: String(background.session_id),
+            status: 'exited',
+            endedAt: expect.any(Number),
+        });
+        expect(registry.runningCount('session-1')).toBe(0);
+        expect(registry.list('session-1')).toHaveLength(1);
     });
 
     it('does not create sessions for read_only Codex tools', async () => {

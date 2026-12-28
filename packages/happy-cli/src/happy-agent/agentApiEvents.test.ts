@@ -167,6 +167,40 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     expect(events).toEqual([{ type: 'config.updated', payload: {} }]);
   });
 
+  it('emits process started and exited events in the official resource-update shape', () => {
+    const { instance, events } = producer();
+    const process = {
+      id: 'p1',
+      agentId: 'agent-1',
+      command: 'sleep 30',
+      status: 'running' as const,
+      exitCode: null,
+      version: 'p-v1',
+      startedAt: 100,
+      endedAt: null,
+    };
+    instance.onProcessStarted(process);
+    instance.onProcessExited(
+      { ...process, status: 'exited', exitCode: 0, endedAt: 200, version: 'p-v2' },
+      'p-v1',
+      { status: 'exited', exitCode: 0, endedAt: 200 },
+    );
+    validate(events);
+    expect(events[0]).toMatchObject({
+      type: 'process.started',
+      payload: { process: { id: 'p1', agentId: 'agent-1', status: 'running' } },
+    });
+    expect(events[1]).toMatchObject({
+      type: 'process.exited',
+      payload: {
+        processId: 'p1',
+        previousVersion: 'p-v1',
+        version: 'p-v2',
+        changes: { status: 'exited', exitCode: 0, endedAt: 200 },
+      },
+    });
+  });
+
   it('captures the official standalone compaction response while the row is running', () => {
     const { instance } = producer();
     instance.onEnvelope(envelope('c1', 300, {

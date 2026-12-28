@@ -777,6 +777,9 @@ export type AgentWireMessageDelta = z.infer<typeof agentWireMessageDeltaSchema>;
 
 export const agentWireKnownEventSchema = z.discriminatedUnion('type', [
     z.object({ type: z.literal('config.updated'), cursor: z.string().nullish(), payload: z.object({}).passthrough() }).passthrough(),
+    z.object({ type: z.literal('process.started'), cursor: z.string().nullish(), payload: z.object({ process: z.record(z.string(), z.unknown()), mutationId: z.string().optional() }).passthrough() }).passthrough(),
+    z.object({ type: z.literal('process.updated'), cursor: z.string().nullish(), payload: z.object({ processId: z.string(), previousVersion: z.string(), version: z.string(), changes: z.record(z.string(), z.unknown()), mutationId: z.string().optional() }).passthrough() }).passthrough(),
+    z.object({ type: z.literal('process.exited'), cursor: z.string().nullish(), payload: z.object({ processId: z.string(), previousVersion: z.string(), version: z.string(), changes: z.record(z.string(), z.unknown()), mutationId: z.string().optional() }).passthrough() }).passthrough(),
     z.object({ type: z.literal('message.created'), cursor: z.string().nullish(), payload: agentWireMessageChangePayloadSchema }).passthrough(),
     z.object({ type: z.literal('message.updated'), cursor: z.string().nullish(), payload: agentWireMessageChangePayloadSchema }).passthrough(),
     z.object({ type: z.literal('message.partial'), cursor: z.string().nullish(), payload: agentWireMessageChangePayloadSchema }).passthrough(),

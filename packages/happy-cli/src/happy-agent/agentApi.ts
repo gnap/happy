@@ -16,22 +16,14 @@ import {
 } from '@slopus/happy-wire';
 import { agentWireUserMessageFromUserMessage } from './agentApiEvents';
 import { presentationForToolCall } from './toolPresentations';
+import type { AgentApiBackgroundProcess } from './backgroundProcesses';
+
+export type { AgentApiBackgroundProcess } from './backgroundProcesses';
 import { collapseSessionLogEntries, readSessionLogPage, type SessionLogEntry } from '@/api/sessionLog';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import type { MessageMeta, UserMessage } from '@/api/types';
 import type { AgentWireMessage } from '@slopus/happy-wire';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
-
-export type AgentApiBackgroundProcess = {
-  id: string;
-  agentId: string;
-  command: string;
-  status: 'running' | 'exited';
-  exitCode: number | null;
-  version: string;
-  startedAt: number;
-  endedAt: number | null;
-};
 
 export type AgentApiAgentUpdateMeta = {
   previousVersion: string;
@@ -503,7 +495,7 @@ export class HappyHarnessAgentApi {
     const merged = { ...base, ...override } as AgentWireAgent;
     const updatedAt = typeof merged.updatedAt === 'number' ? merged.updatedAt : this.now();
     const version = this.versionFor(base.id, updatedAt);
-    const processes = this.options.getProcesses?.(isChild ? base.id : undefined) ?? [];
+    const processes = this.options.getProcesses?.(base.id) ?? [];
     const rawSubagents = isChild ? [] : (this.options.getSubagents?.() ?? []);
     const runningSubagents = isChild
       ? 0

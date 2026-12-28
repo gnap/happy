@@ -3,10 +3,11 @@ import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promi
 import { homedir } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 
-import { agentEnvironment, agentPermissionMode, defineAgentTool, type AnyAgentTool } from '@slopus/happy-agent-base';
+import { agentEnvironment, agentId, agentPermissionMode, defineAgentTool, type AnyAgentTool } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
 import type { Context } from '@steve.kite/stdlib';
 import type { HappyToolSandbox } from './toolSandbox';
+import type { HappyHarnessBackgroundProcesses } from './backgroundProcesses';
 
 const MAX_READ_CHARS = 200_000;
 const MAX_TOOL_OUTPUT_CHARS = 30_000;
@@ -325,6 +326,7 @@ export function happyHarnessToolSurface(providerKind: string | undefined): Happy
 export interface HappyHarnessToolsOptions {
     sandbox?: HappyToolSandbox;
     surface?: HappyHarnessToolSurface;
+    processes?: HappyHarnessBackgroundProcesses;
 }
 
 export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}): AnyAgentTool[] {
@@ -332,7 +334,7 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
         return createClaudeSurfaceTools(options.sandbox);
     }
     if (options.surface === 'codex') {
-        return createCodexSurfaceTools(options.sandbox);
+        return createCodexSurfaceTools(options.sandbox, options.processes);
     }
     const sandbox = options.sandbox;
     const bash = defineAgentTool({
@@ -1367,13 +1369,17 @@ function codexImageMimeType(path: string): string | undefined {
  * `kill_session`, and `view_image`. The harness still owns permissions, the workspace boundary
  * and sandbox wrapping; only the model-facing descriptors are native.
  */
-function createCodexSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
+function createCodexSurfaceTools(
+    sandbox?: HappyToolSandbox,
+    processes?: HappyHarnessBackgroundProcesses,
+): AnyAgentTool[] {
     type CodexExecSession = {
         readonly id: number;
         readonly child: ChildProcessWithoutNullStreams;
         output: string;
         ended: boolean;
         exitCode: number | null;
+        endedAt: number | null;
         readonly waiters: Set<() => void>;
     };
     const sessions = new Map<number, CodexExecSession>();
@@ -1414,6 +1420,28 @@ function createCodexSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
         const output = truncate(session.output, maxChars);
         session.output = '';
         return output;
+    };
+    const stopSession = async (session: CodexExecSession): Promise<{
+        killed: boolean;
+        exitCode: number | null;
+        endedAt: number;
+    }> => {
+        if (!session.ended) {
+            signalCodexChild(session.child, 'SIGTERM');
+            await waitFor(session, 1000, false);
+            if (!session.ended) {
+                signalCodexChild(session.child, 'SIGKILL');
+                await waitFor(session, 1000, false);
+            }
+        }
+        const endedAt = session.endedAt ?? Date.now();
+        if (!session.ended) {
+            // The child never reported its close in time; settle the process registry so a
+            // client's stop request still observes an exited resource.
+            processes?.exited({ id: String(session.id), exitCode: null, endedAt });
+            return { killed: false, exitCode: null, endedAt };
+        }
+        return { killed: true, exitCode: session.exitCode, endedAt };
     };
 
     const execCommand = defineAgentTool({
@@ -1492,6 +1520,7 @@ function createCodexSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
                 output: '',
                 ended: false,
                 exitCode: null,
+                endedAt: null,
                 waiters: new Set(),
             };
             trackCodexChild(child);
@@ -1502,19 +1531,33 @@ function createCodexSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
                 if (!session.ended) {
                     session.ended = true;
                     session.exitCode = null;
+                    session.endedAt = Date.now();
                     notify(session);
+                    processes?.exited({ id: String(session.id), exitCode: null, endedAt: session.endedAt });
                 }
             });
             child.on('close', (code) => {
                 if (session.ended) return;
                 session.ended = true;
                 session.exitCode = code;
+                session.endedAt = Date.now();
                 notify(session);
+                processes?.exited({ id: String(session.id), exitCode: code, endedAt: session.endedAt });
             });
             await waitFor(session, yieldMs, false);
             const output = drain(session, args.max_output_tokens);
             const running = !session.ended;
-            if (running) sessions.set(id, session);
+            if (running) {
+                sessions.set(id, session);
+                const rawAgentId = agentId(ctx);
+                processes?.started({
+                    id: String(session.id),
+                    ...(rawAgentId !== undefined ? { agentIdRaw: rawAgentId } : {}),
+                    command: args.cmd,
+                    startedAt,
+                    stop: () => stopSession(session),
+                });
+            }
             return {
                 output,
                 wall_time_seconds: Number(((Date.now() - startedAt) / 1000).toFixed(3)),
@@ -1612,19 +1655,12 @@ function createCodexSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
         async execute(_ctx, args) {
             const session = sessions.get(args.session_id);
             if (!session) throw new Error(`Unknown exec session: ${String(args.session_id)}`);
-            if (!session.ended) {
-                signalCodexChild(session.child, 'SIGTERM');
-                await waitFor(session, 1000, false);
-                if (!session.ended) {
-                    signalCodexChild(session.child, 'SIGKILL');
-                    await waitFor(session, 1000, false);
-                }
-            }
+            const stopped = await stopSession(session);
             sessions.delete(session.id);
             return {
                 session_id: session.id,
-                killed: session.ended,
-                exit_code: session.exitCode,
+                killed: stopped.killed,
+                exit_code: stopped.exitCode,
             };
         },
         toLLM(result) {

@@ -88,6 +88,7 @@ import { goalPromptFor, goalToActiveGoal, parseHappyGoalCommand, type HappyHarne
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import { buildHappyHarnessDaemonConfig, HappyHarnessConfigPatchStore } from './daemonConfig';
+import { HappyHarnessProcessRegistry } from './backgroundProcesses';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
@@ -750,6 +751,27 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             forwardAgentApiEventToDaemon(event as unknown as Record<string, unknown>);
         },
     });
+    const processRegistry = new HappyHarnessProcessRegistry({
+        resolveAgentId: (rawAgentId) => (
+            rawAgentId === undefined || rawAgentId === mainAgentId
+                ? session.sessionId
+                : rawAgentId
+        ),
+        onStarted: (process) => {
+            agentApiEvents?.onProcessStarted(process);
+            agentApiEvents?.onAgentUpdated(
+                { processes: { running: processRegistry.runningCount(process.agentId) } },
+                process.agentId,
+            );
+        },
+        onExited: (process, previousVersion, changes) => {
+            agentApiEvents?.onProcessExited(process, previousVersion, changes);
+            agentApiEvents?.onAgentUpdated(
+                { processes: { running: processRegistry.runningCount(process.agentId) } },
+                process.agentId,
+            );
+        },
+    });
     permissionHandler = new HappyAgentPermissionHandler(session, {
         onQuestion: (question) => agentApiEvents?.onQuestionCreated(question),
         onQuestionUpdated: (questionId, changes) => agentApiEvents?.onQuestionUpdated(questionId, changes),
@@ -844,9 +866,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
     }
     const happyToolSets: Record<HappyHarnessToolSurface, AnyAgentTool[]> = {
-        legacy: createHappyHarnessTools({ sandbox: toolSandbox }),
-        claude: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'claude' }),
-        codex: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'codex' }),
+        legacy: createHappyHarnessTools({ sandbox: toolSandbox, processes: processRegistry }),
+        claude: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'claude', processes: processRegistry }),
+        codex: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'codex', processes: processRegistry }),
     };
     // The permission mode the agent was running under before a tool call's per-call elevation
     // (auto-mode approvals run the approved call as full_access). A sub-agent spawned by that
@@ -2212,10 +2234,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             };
         }),
         getContext: (agentId) => agentContextFor(agentId),
-        getProcesses: () => [],
-        stopProcess: async (processId) => {
-            throw new Error(`Unknown process ${processId}.`);
-        },
+        getProcesses: (agentId) => processRegistry.list(agentId),
+        stopProcess: async (processId, subagent) => processRegistry.stop(
+            processId,
+            subagent ?? session.sessionId,
+        ),
         onAgentUpdated: (agentId, changes, meta) => {
             agentApiEvents?.onAgentUpdated(changes, agentId, meta);
         },
