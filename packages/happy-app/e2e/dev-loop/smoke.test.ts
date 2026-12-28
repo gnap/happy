@@ -373,12 +373,14 @@ test('a checkout folds its chats and switches them from the tab strip', async ({
     await expect(page.getByTestId(`worktree-tab-harness-${firstId}`)).toBeVisible();
 
     const secondId = checkoutIds.find((id) => id !== firstId)!;
-    // Long-pressing a tab offers Archive Session without switching to it.
+    // Long-pressing a tab offers Archive Session in the shared action menu without switching to it.
     await page.getByTestId(`worktree-tab-${secondId}`).click({ delay: 600 });
-    await expect(page.getByText('Are you sure you want to archive this session?')).toBeVisible();
+    const actionMenu = page.getByTestId('checkout-tab-action-menu');
+    await expect(actionMenu).toBeVisible();
+    await expect(page.getByTestId('checkout-tab-action-menu-archive')).toContainText('Archive Session');
     await screenshot(page, 'chat-tabs-long-press');
-    await page.getByText('Cancel', { exact: true }).click();
-    await expect(page.getByText('Are you sure you want to archive this session?')).toHaveCount(0);
+    await page.getByTestId('checkout-tab-action-menu-backdrop').click({ position: { x: 4, y: 4 } });
+    await expect(actionMenu).toHaveCount(0);
     expect(decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(firstId);
 
     await page.getByTestId(`worktree-tab-${secondId}`).click();
@@ -697,11 +699,15 @@ test('session info owns profile, permission and sandbox', async ({ context, page
     await expect(page.getByText('Default', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Sandbox Isolation', { exact: true })).toBeVisible();
 
-    // The bar's overflow keeps the recovery actions reachable without scrolling the page.
+    // The bar's overflow keeps the recovery actions reachable as a native-style action menu.
     await page.getByTestId('session-info-actions').click();
-    await expect(page.getByText('Quick Actions', { exact: true })).toHaveCount(2);
-    await page.getByText('Cancel', { exact: true }).click();
-    await expect(page.getByText('Quick Actions', { exact: true })).toHaveCount(1);
+    const quickActions = page.getByTestId('info-quick-actions-menu');
+    await expect(quickActions).toBeVisible();
+    await expect(page.getByTestId('info-quick-actions-menu-rebuild-cache')).toContainText('Rebuild Message Cache');
+    await expect(page.getByTestId('info-quick-actions-menu-copy-metadata')).toContainText('Copy Metadata');
+    await expect(page.getByTestId('info-quick-actions-menu-copy-session-id')).toContainText('Happy Session ID');
+    await page.getByTestId('info-quick-actions-menu-backdrop').click({ position: { x: 4, y: 4 } });
+    await expect(quickActions).toHaveCount(0);
 
     await screenshot(page, 'session-info');
 });
