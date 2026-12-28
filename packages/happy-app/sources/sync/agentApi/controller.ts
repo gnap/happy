@@ -480,17 +480,25 @@ export class AgentApiSessions {
         }
     }
 
+    private refreshController(controller: AgentApiSessionController): void {
+        // A freshly-created controller is still running its initial snapshot load; refreshing it
+        // here would fetch the same large transcript twice at once and slow the open down.
+        const stream = controller.getStreamState();
+        if (stream !== 'live' && stream !== 'retrying' && stream !== 'connecting') return;
+        void controller.refresh();
+    }
+
     /** Pull a fresh snapshot for an active session even if its SSE connection looked alive. */
     refresh(sessionId: string): void {
         const controller = this.active.get(sessionId)?.controller;
         if (!controller) return;
-        void controller.refresh();
+        this.refreshController(controller);
     }
 
     /** Pull fresh snapshots for every active session, e.g. on returning from suspension. */
     refreshActive(): void {
         for (const active of this.active.values()) {
-            void active.controller.refresh();
+            this.refreshController(active.controller);
         }
     }
 
