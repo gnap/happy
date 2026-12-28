@@ -633,6 +633,10 @@ export const SessionView = React.memo((props: { id: string }) => {
                             width: railWidth,
                             flexGrow: 0,
                             flexShrink: 0,
+                            // The inspector sizes its width with flexBasis. In this card wrapper's
+                            // default column direction that basis becomes a height (302pt), so the
+                            // activity list stopped above the card bottom and looked occluded.
+                            flexDirection: 'row',
                             borderRadius: 10,
                             borderWidth: StyleSheet.hairlineWidth,
                             borderColor: macCardRim,
