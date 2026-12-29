@@ -6,6 +6,7 @@
 
 - **Claude / Claude Agent SDK 相关扩展能力暂缓**：本轮先完成现有 CLI/daemon 的部署与真实 Happy Harness 会话验证，再继续盘点剩余项；不把 Claude 相关扩展列为当前优先级。
 - **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：分别依赖官方 Happy Agent secret vault、Happy Cloud endpoint/SSH/git/env secret 与插件设置能力；当前 AgentWire 契约不提供 artifact/host/server action，消息内嵌继续禁用。
+- **Happy Cloud 强绑定特性暂缓（2026-12-29 用户指示）**：artifact update、Gen UI `secret`/`cluster_secret`/`plugin` 表单及依赖 Happy Cloud/上游契约/账户密钥的扩展先不做；本轮先推进不依赖 Happy Cloud 的本地/自托管能力。
 
 ## 剩余计划与收口盘点（2026-12-29）
 

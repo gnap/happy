@@ -201,9 +201,8 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
 - 远端机器上的旧 daemon 升级与新构建部署（按需单独进行）。
 - 既有遗留：服务器上其它测试 inactive 会话清理。
 - Channel 层遗留（合并自 `docs/archive/channel-layer-handoff.md`）：
-  - LAN 上的 machine data key：`machineRPC` / machine metadata 仍需 server 下发的 machine
-    data key；LAN 目前覆盖 session 级读写与控制，machine-scoped 操作尚未脱离 server。
-  - daemon server registration 偶发 `ERR_CANCELED`；注册请求不应被自身 client 取消。
+  - LAN 上的 machine data key：已完成（CLI `7b1d52067`、App `ca5fd0aa9`）：`/lan/machine` 用 account proof 返回账户公钥包裹的 machine key 与加密 machine records；App `ensureMachineIdentityFromLan` 启动时本地 bootstrap；`/lan/rpc`、`/lan/machine/metadata` 走 machine token + account proof；machineRPC / machine metadata 现在可由 LAN channel 承载。
+  - daemon server registration 偶发 `ERR_CANCELED`：已完成（`361c3c2ca`）：命名自身的 60s abort bound，区分自身超时与外部取消；网络错误仍进入 offline/minimal machine path。
   - LAN TLS：deferred。
   - account proof 与 machine-key proof 的 header 命名空间：当前 App/CLI 均使用
     `x-happy-proof-*` 且测试按此覆盖；旧 handoff 记录的冲突需在旧客户端兼容确认后再决定是否
