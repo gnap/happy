@@ -17,6 +17,7 @@ import { ComposerInsetContext } from '@/components/ComposerInsetContext';
 import { useHeaderHeight } from '@/utils/responsive';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { mergeAgentApiSubagents } from '@/utils/subagents';
 import { sync } from '@/sync/sync';
 import { log } from '@/log';
 import {
@@ -85,6 +86,10 @@ export const HappyHarnessChatList = React.memo((props: {
     const rows = React.useMemo(
         () => buildHappyHarnessRows(props.state, { shownRunIds: shownTurns }),
         [props.state, shownTurns],
+    );
+    const displaySubagents = React.useMemo(
+        () => mergeAgentApiSubagents(props.session.agentState?.subagents, props.state.bootstrap?.subagents),
+        [props.session.agentState?.subagents, props.state.bootstrap?.subagents],
     );
     const displayRows = React.useMemo(() => [...rows].reverse(), [rows]);
     const liveRun = React.useMemo(() => liveHappyHarnessRun(props.state), [props.state]);
@@ -345,7 +350,7 @@ export const HappyHarnessChatList = React.memo((props: {
                 <HappyHarnessToolSection
                     row={item}
                     metadata={props.session.metadata}
-                    subagents={props.session.agentState?.subagents}
+                    subagents={displaySubagents}
                     sessionId={props.session.id}
                     subagentId={props.subagentId}
                 />
@@ -412,6 +417,7 @@ export const HappyHarnessChatList = React.memo((props: {
     }, [
         props.session.metadata,
         props.session.agentState?.subagents,
+        displaySubagents,
         props.session.id,
         getMessageById,
         toggleRunTraces,

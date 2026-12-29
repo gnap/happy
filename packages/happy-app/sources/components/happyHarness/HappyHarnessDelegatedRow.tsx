@@ -31,6 +31,9 @@ function normalizedStatus(message: HappyHarnessToolCallMessage, info: SubagentIn
     if (info?.status) return info.status;
     if (message.tool.state === 'running') return 'running';
     if (message.tool.state === 'error') return 'failed';
+    // A background spawn completes the tool call as soon as the child starts. Until the child's
+    // own state arrives, the launch must read as running rather than completed.
+    if (asRecord(message.presentation)?.background === true) return 'running';
     return 'completed';
 }
 
