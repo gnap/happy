@@ -11,7 +11,7 @@
 
 **当前部署基线**：本地 launchd daemon `0.14.0-bd7cdd6c`（CLI commit `bd7cdd6cc`），真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 已复验。
 
-以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录，当前真正未完成的是：iOS `turn-fold-baseline.yml` 旧断言测试债、image before/after diff（阻塞于契约）、artifact update（阻塞于密钥），以及已标记暂缓/范围外的项目。已完成 Phase 0–5 / P1/P2 项详见 §4 Gap Board 和 §8 进度记录。
+以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录，当前真正未完成的是：image before/after diff（阻塞于契约）、artifact update（阻塞于密钥），以及已标记暂缓/范围外的项目。已完成 Phase 0–5 / P1/P2 项详见 §4 Gap Board 和 §8 进度记录。
 
 | 项 | 状态 | 说明 / 下一步 |
 |---|---|---|
@@ -26,7 +26,7 @@
 | 官方 `GET/PATCH /v0/config` 模型目录与可配置子集 | 已完成（已部署复验） | daemon LAN `GET /v0/config` 从 live happy-agent runtime 生成官方 `DaemonConfig`（`defaults`、`models` 的 `contextWindow`/`autoCompactWindow`、`providers.happy`），缓存回退；`selectHappyModelCode` 支持 concrete ID 与 `[1m]` 拼写。`PATCH /v0/config` 由 `HappyHarnessConfigPatchStore` 校验并合并可配置子集：`defaults`（校验 modelId/providerId/permissionMode）、`settings`、`theme`、`permissions`、`workspace`、`features`、`network`、`node.name`、已发布 provider 的 `enabled`；`api`/`mobileConnector`/`p2p`/`voice` 返回 409，未知/类型错误返回 400；成功响应返回最新 `{config}` 并发出 `config.updated` 事件。覆盖在进程内跨 profile runtime 重建保留。provider 登录/onboarding/instructions/cloud 配置仍不在本地 CLI 范围。 |
 | 官方 `POST /v0/agents/:id/compact` 完整响应 | 已完成（已部署复验） | session 进程在 `beforeCompaction` 发出 running row 后聚合真实 run/message 快照，`compact` op 返回官方 `AgentCompactResponse`（`agent`、`run`、`message`、`profiles`、`slashCommands`），daemon 追加事件 `cursor`；响应与 SSE 使用同一 message id / run id。slash-command compaction 仍走非等待 202 启动路径；direct compact 等待到启动（5 分钟超时映射 504），并复用进行中的快照。 |
 | 官方 daemon 剩余 Agent 级路由（read/archive/unarchive/reorder/subtask-reorder/activity/processes/usage/getAgent） | 已完成（已部署复验；Codex + Claude Bash process / 退出通知实测） | daemon LAN + session `HappyHarnessAgentApi` 新增并转发：`GET /v0/agents/:id`、`GET /v0/agents/:id/activity`、`GET /v0/agents/:id/usage`、`POST /v0/agents/:id/{read,archive,unarchive,reorder,subtask-reorder}`、`DELETE /v0/agents/:id/processes/:processId`。Agent snapshot 补齐官方字段（`archivedAt`、`createdAt`、`lastCursor`、`orderKey`、`processes`、`subagents` 计数、`titleStatus`、`unread`、`version`）；mutation 返回 AgentResponse 并发出带 `previousVersion`/`version`/`mutationId` 的 `agent.updated`。archive 通过 session abort 中止运行中的 turn，read 清 unread，reorder/subtask-reorder 生成 decimal order key；activity 返回子 Agent 完整快照与后台 process 列表；`backgroundProcesses.ts` registry 跟踪 Codex surface 中 yield 后仍运行的 `exec_command` session（运行/退出历史、按 agent 过滤、running 计数、bounded exited history），`DELETE /processes/:id` 通过共享 SIGTERM/SIGKILL stop 路径结束并返回 exited process，未知/错属 process 返回 404；process 生命周期发出 `process.started` / `process.exited` 与 `agent.updated` counts（`happy-wire` 增加 process known events）；Claude/legacy Bash 已支持 `run_in_background` 并在同一 process registry 跟踪：追加 `TaskOutput`/`TaskStop`（Claude）与 `bash_output`/`kill_bash`（legacy），输出缓存、完成等待、SIGTERM→SIGKILL stop 与 process.started/exited 均走共享后台进程路径；foreground 调用行为不变。process 退出时向 owning agent（主 Agent 或对应子 Agent）发送隐藏 user notice，包含 command、exit code、bounded combined output 与对应输出工具提示；`TaskOutput`/`bash_output` 增加 combined `output` 字段，Codex exec 保留 recent transcript 供退出通知使用。usage 返回 context + `{}`。**明确不在范围**：`POST /v0/agents` 创建/项目/workspace/bot/task/team/cloud、`GET /v0/bootstrap/desktop`、pull `/v0/events`、provider 登录/账户/onboarding/profile、live sessions、bridges、attachments/media/artifacts/surfaces/skills；App UI 仍走 legacy LAN session 生命周期，未迁移。 |
-| iOS `turn-fold-baseline.yml` tool-only failure action 断言 | 测试债（新盘点） | 该长 flow 在既有 `agent-failure-action-tool-only-error` 断言处失败；fixture 的 `tool-only-error` 事件本身不带 failure 元数据，疑似旧断言未同步。定向 `compaction-detail.yml` / `compaction-row.yml` 已通过；后续清理长 flow 断言。 |
+| iOS `turn-fold-baseline.yml` tool-only failure action 断言 | 已完成（原生验证） | 根因不是 failure 元数据，而是 fixture 固定 session id 导致失败 action 的本地持久化 `Retried` 状态跨运行残留；同时 module 级 `now` 在长 flow 中老化，使 `mixed-summary` live turn 被判定 settled。`useDemoMessages` 支持可选 sessionId，baseline fixture 每次 mount 使用新 session，并按 state 打开时刻平移时间戳（保持 duration）；原生 flow 全量通过。 |
 | image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥 | CLI 不持有 account 私钥，当前只支持 create；需要设计 CLI 侧密钥/服务端能力后再做。 |
 | Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | 依赖官方 Happy Agent secret vault、Happy Cloud secret 与插件设置能力；消息内嵌继续禁用。 |
@@ -37,7 +37,7 @@
 ### 下一步建议顺序
 
 1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-bd7cdd6c`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
-2. 修复 iOS `turn-fold-baseline.yml` 的 tool-only failure action 旧断言，让全量 Happy Harness Maestro 回归可一次跑完。
+2. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
 3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
 ## 1. 范围与边界
@@ -551,3 +551,8 @@
   - 重新构建 `0.14.0-bd7cdd6c`；通过终止旧 daemon 进程让 launchd 自动拉起新 daemon（pid 55240，`startedWithCliVersion=0.14.0-bd7cdd6c`）；`daemon restart-session cmxrkc7a0j4d8012ab3mh5fdw` 接受 generation 30，真实 Happy Harness 会话新 pid 55302（tag `73f3482a-a40f-490b-b3b3-eded1e89bc4b`）。
   - 真实会话（Claude surface）通过 LAN Agent API 复验：`GET /v0/agents/:id` 返回 status `idle`、`processes.running=0`、`archivedAt=null`；发送 `tool_call_request(Bash, command="printf live-bg-notice-...; exit 0", run_in_background=true)` 后 activity 出现 process（id `dannfo7nmek5kbwzmx6cl5jo`、startedAt `1798507451531`、version `1798507452242-0002`、status `exited`、exitCode `0`、endedAt `1798507452242`）；最终 Agent `processes.running=0`、status `idle`。
   - 通知验真：Agent API `/messages` 投影未暴露额外隐藏 user 气泡（原 send 请求仍是该 run 唯一 user message），但模型随后在同一 run 的 reasoning 中写出“User just informs background process exited”，并回复包含准确 process id、`live-bg-notice-...` 输出与 `exited exit 0`，确认隐藏退出通知已送达模型且未污染用户可见消息投影。验证脚本已删除，未触碰 server/stable Metro/无关会话。
+
+- 2026-12-29：修复 iOS `turn-fold-baseline.yml` 测试债：
+  - 根因 1：`useDemoMessages` 固定使用 `demo-messages-session`，失败操作按 session/message 持久化在模拟器 App 数据中；重复运行 flow 时 `tool-only-error` 已处于 `Retried`，因此 action 按钮按设计消失，触发旧断言失败。`useDemoMessages` 支持可选 sessionId，`turn-fold-baseline.tsx` 每次 mount 生成新的 fixture session，隔离已持久化的 failure resolution。
+  - 根因 2：fixture 的 `now` 是 module 级时间戳，长原生 flow 复用同一 JS bundle 数分钟后，`mixed-summary` 的 live turn 因静默超时被判定 settled，`tool-section-summary` 不出现。fixture 按 state 打开时刻平移所有消息/tool/compaction 时间戳并保持 duration，同时用 `fixtureNow` 构造 session metadata/updatedAt/thinkingAt。
+  - 验证：`yarn typecheck` 通过；Web dev-loop 全量 109 passed / 19 skipped（含 turn fold baseline、tool-only、mixed-summary）；iOS Maestro `.maestro/turn-fold-baseline.yml` 全流程通过（含所有 fixture，至 outside-failure retried），22 张截图复制到 `.dev-loop/artifacts/turnfold-baseline-ios-*.png`。临时 dev-loop server/web/Metro-8083 已清理，stable Metro 8081 未触碰。

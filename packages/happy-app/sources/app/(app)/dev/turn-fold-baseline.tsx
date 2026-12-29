@@ -33,6 +33,32 @@ import type { Session } from '@/sync/storageTypes';
  */
 const now = Date.now();
 
+/**
+ * Fixture timestamps are module-scoped, so a long native flow that reuses the loaded bundle
+ * would eventually make a live turn look quiet and settled. Shift each fixture snapshot to the
+ * moment the state is opened while preserving every duration.
+ */
+function shiftTimestamps(value: unknown, delta: number): unknown {
+    if (Array.isArray(value)) {
+        return value.map((item) => shiftTimestamps(item, delta));
+    }
+    if (value === null || typeof value !== 'object') {
+        return value;
+    }
+    const shifted: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (
+            typeof entry === 'number'
+            && (key === 'createdAt' || key === 'startedAt' || key === 'completedAt' || key === 'at')
+        ) {
+            shifted[key] = entry + delta;
+        } else {
+            shifted[key] = shiftTimestamps(entry, delta);
+        }
+    }
+    return shifted;
+}
+
 function tool(
     id: string,
     name: string,
@@ -379,8 +405,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
     const [lastFailureAction, setLastFailureAction] = React.useState<string | null>(null);
-    const messages = React.useMemo(
-        () => (state === 'tool-only'
+    const fixtureNow = React.useMemo(() => Date.now(), [state]);
+    const messages = React.useMemo(() => {
+        const selected = state === 'tool-only'
             ? toolOnlyMessages
             : state === 'running'
                 ? runningMessages
@@ -406,19 +433,25 @@ export default React.memo(function TurnFoldBaselineDemo() {
                                                 ? compactionMessages
                                                 : state === 'outside-failure'
                                                     ? outsideFailureMessages
-                                                    : settledMessages),
-        [state],
+                                                    : settledMessages;
+        const delta = fixtureNow - now;
+        return delta === 0 ? selected : shiftTimestamps(selected, delta) as Message[];
+    }, [state, fixtureNow]);
+    // Persisted failure actions are keyed by session id. Give every fixture mount a fresh
+    // session so a prior run's Retried/Handled state cannot leak into the next acceptance run.
+    const [fixtureSessionId] = React.useState(
+        () => `turn-fold-baseline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
     );
-    const sessionId = useDemoMessages(messages);
+    const sessionId = useDemoMessages(messages, fixtureSessionId);
     const running = state === 'running' || state === 'waiting' || state === 'mixed-summary';
 
     const session = React.useMemo<Session>(() => ({
         id: sessionId,
         seq: messages.length,
-        createdAt: now - 20_000,
-        updatedAt: now,
+        createdAt: fixtureNow - 20_000,
+        updatedAt: fixtureNow,
         active: true,
-        activeAt: now,
+        activeAt: fixtureNow,
         metadata: (state === 'switch-failure'
             ? {
                 path: '/demo',
@@ -440,7 +473,7 @@ export default React.memo(function TurnFoldBaselineDemo() {
                             currentModelCode: 'sol',
                             sessionModel: 'gpt-6.2-sol',
                             failureResolutions: {
-                                'shared-failure-error': { action: 'switched', model: 'Astra', at: now },
+                                'shared-failure-error': { action: 'switched', model: 'Astra', at: fixtureNow },
                             },
                         }
                         : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
@@ -448,9 +481,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
         agentState: null,
         agentStateVersion: 0,
         thinking: running,
-        thinkingAt: running ? now : 0,
+        thinkingAt: running ? fixtureNow : 0,
         presence: 'online',
-    }), [sessionId, messages.length, running, state]);
+    }), [sessionId, messages.length, running, state, fixtureNow]);
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
