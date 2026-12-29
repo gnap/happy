@@ -5,7 +5,7 @@ import { createReducer } from '@/sync/reducer/reducer';
 
 const DEMO_SESSION_ID = 'demo-messages-session';
 
-export function useDemoMessages(messages: Message[]) {
+export function useDemoMessages(messages: Message[], sessionId: string = DEMO_SESSION_ID) {
     useEffect(() => {
         // Create messages map
         const messagesMap: Record<string, Message> = {};
@@ -16,8 +16,8 @@ export function useDemoMessages(messages: Message[]) {
         // Sort messages by createdAt
         const sortedMessages = [...messages].sort((a, b) => b.createdAt - a.createdAt);
 
-        // Write the demo messages to the hardcoded session
-        sessionMessagesLive.set(DEMO_SESSION_ID, {
+        // Write the demo messages to the fixture session
+        sessionMessagesLive.set(sessionId, {
             messages: sortedMessages,
             messagesMap: messagesMap,
             reducerState: createReducer(),
@@ -32,9 +32,9 @@ export function useDemoMessages(messages: Message[]) {
 
         // Cleanup function to remove the demo session
         return () => {
-            sessionMessagesLive.delete(DEMO_SESSION_ID);
+            sessionMessagesLive.delete(sessionId);
         };
-    }, [messages]);
+    }, [messages, sessionId]);
 
-    return DEMO_SESSION_ID;
+    return sessionId;
 }
