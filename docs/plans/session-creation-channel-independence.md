@@ -199,7 +199,7 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
 - f7fb（clawbox-05）的 server 阻断 E2E（需要远端构建/重启，用户决定暂缓）。
 - App 已多轮发版，当前兼容性正常；旧 App 真机包/残余兼容问题先放放，按需观察，不作为当前待办。
 - 远端机器上的旧 daemon 升级与新构建部署（按需单独进行）。
-- 既有遗留：服务器上其它测试 inactive 会话清理。
+- 既有遗留：服务器上其它测试 inactive 会话清理（2026-12-29 已清理本地 daemon 的 51 条 `/tmp` 测试会话残留；`/list` 剩余测试行 0；服务器可解密路径中无测试会话，路径未知的 inactive 行因缺少对应 key 暂不盲目删除）。
 - Channel 层遗留（合并自 `docs/archive/channel-layer-handoff.md`）：
   - LAN 上的 machine data key：已完成（CLI `7b1d52067`、App `ca5fd0aa9`）：`/lan/machine` 用 account proof 返回账户公钥包裹的 machine key 与加密 machine records；App `ensureMachineIdentityFromLan` 启动时本地 bootstrap；`/lan/rpc`、`/lan/machine/metadata` 走 machine token + account proof；machineRPC / machine metadata 现在可由 LAN channel 承载。
   - daemon server registration 偶发 `ERR_CANCELED`：已完成（`361c3c2ca`）：命名自身的 60s abort bound，区分自身超时与外部取消；网络错误仍进入 offline/minimal machine path。
@@ -207,7 +207,7 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
   - account proof 与 machine-key proof 的 header 命名空间：当前 App/CLI 均使用
     `x-happy-proof-*` 且测试按此覆盖；旧 handoff 记录的冲突需在旧客户端兼容确认后再决定是否
     改用独立 `x-happy-account-proof-*`，暂不列为待办。
-  - `Failed to get git status` toast（与本架构无关的独立小问题）。
+  - `Failed to get git status` toast：已核对，当前无用户侧 toast 路径；`54264ea9e` 后 `git status` 读取失败只记录 `console.error` 并清空旧状态，不再作为待办。
 
 ## 发布/回滚
 
