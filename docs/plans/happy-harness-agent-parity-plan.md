@@ -5,7 +5,7 @@
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
 - **Claude / Claude Agent SDK 相关扩展能力暂缓**：本轮先完成现有 CLI/daemon 的部署与真实 Happy Harness 会话验证，再继续盘点剩余项；不把 Claude 相关扩展列为当前优先级。
-- **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：分别依赖官方 Happy Agent secret vault、Happy Cloud endpoint/SSH/git/env secret 与插件设置能力；当前 AgentWire 契约不提供 artifact/host/server action，消息内嵌继续禁用。
+- **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：官方 `@slopus/happy-agent-client@0.0.188` 明确 direct-chat 消息内嵌 Gen UI 只启用 `message` / `copy` / plain `https` `open`；artifact Gen UI 的 `secret` action 走 `saveArtifactSecretAction` 且需 `capabilities.artifactSecretActions`，cluster secrets 为 cluster-only `/v0/cluster/secrets`（daemon 返回 404），plugin setup 需 `capabilities.plugins` 与 plugin catalog/install API。当前本地 daemon/server 无这些路由与能力面，消息内嵌边界保持禁用，artifact 级表单暂缓。
 - **Happy Cloud 强绑定特性暂缓（2026-12-29 用户指示）**：artifact update、Gen UI `secret`/`cluster_secret`/`plugin` 表单及依赖 Happy Cloud/上游契约/账户密钥的扩展先不做；本轮先推进不依赖 Happy Cloud 的本地/自托管能力。
 
 ## 剩余计划与收口盘点（2026-12-29）
@@ -28,9 +28,9 @@
 | 官方 `POST /v0/agents/:id/compact` 完整响应 | 已完成（已部署复验） | session 进程在 `beforeCompaction` 发出 running row 后聚合真实 run/message 快照，`compact` op 返回官方 `AgentCompactResponse`（`agent`、`run`、`message`、`profiles`、`slashCommands`），daemon 追加事件 `cursor`；响应与 SSE 使用同一 message id / run id。slash-command compaction 仍走非等待 202 启动路径；direct compact 等待到启动（5 分钟超时映射 504），并复用进行中的快照。 |
 | 官方 daemon 剩余 Agent 级路由（read/archive/unarchive/reorder/subtask-reorder/activity/processes/usage/getAgent） | 已完成（已部署复验；Codex + Claude Bash process / 退出通知实测） | daemon LAN + session `HappyHarnessAgentApi` 新增并转发：`GET /v0/agents/:id`、`GET /v0/agents/:id/activity`、`GET /v0/agents/:id/usage`、`POST /v0/agents/:id/{read,archive,unarchive,reorder,subtask-reorder}`、`DELETE /v0/agents/:id/processes/:processId`。Agent snapshot 补齐官方字段（`archivedAt`、`createdAt`、`lastCursor`、`orderKey`、`processes`、`subagents` 计数、`titleStatus`、`unread`、`version`）；mutation 返回 AgentResponse 并发出带 `previousVersion`/`version`/`mutationId` 的 `agent.updated`。archive 通过 session abort 中止运行中的 turn，read 清 unread，reorder/subtask-reorder 生成 decimal order key；activity 返回子 Agent 完整快照与后台 process 列表；`backgroundProcesses.ts` registry 跟踪 Codex surface 中 yield 后仍运行的 `exec_command` session（运行/退出历史、按 agent 过滤、running 计数、bounded exited history），`DELETE /processes/:id` 通过共享 SIGTERM/SIGKILL stop 路径结束并返回 exited process，未知/错属 process 返回 404；process 生命周期发出 `process.started` / `process.exited` 与 `agent.updated` counts（`happy-wire` 增加 process known events）；Claude/legacy Bash 已支持 `run_in_background` 并在同一 process registry 跟踪：追加 `TaskOutput`/`TaskStop`（Claude）与 `bash_output`/`kill_bash`（legacy），输出缓存、完成等待、SIGTERM→SIGKILL stop 与 process.started/exited 均走共享后台进程路径；foreground 调用行为不变。process 退出时向 owning agent（主 Agent 或对应子 Agent）发送隐藏 user notice，包含 command、exit code、bounded combined output 与对应输出工具提示；`TaskOutput`/`bash_output` 增加 combined `output` 字段，Codex exec 保留 recent transcript 供退出通知使用。usage 返回 context + `{}`。**明确不在范围**：`POST /v0/agents` 创建/项目/workspace/bot/task/team/cloud、`GET /v0/bootstrap/desktop`、pull `/v0/events`、provider 登录/账户/onboarding/profile、live sessions、bridges、attachments/media/artifacts/surfaces/skills；App UI 仍走 legacy LAN session 生命周期，未迁移。 |
 | iOS `turn-fold-baseline.yml` tool-only failure action 断言 | 已完成（原生验证） | 根因不是 failure 元数据，而是 fixture 固定 session id 导致失败 action 的本地持久化 `Retried` 状态跨运行残留；同时 module 级 `now` 在长 flow 中老化，使 `mixed-summary` live turn 被判定 settled。`useDemoMessages` 支持可选 sessionId，baseline fixture 每次 mount 使用新 session，并按 state 打开时刻平移时间戳（保持 duration）；原生 flow 全量通过。 |
-| image before/after diff | 阻塞于契约 | 当前 AgentWire 无 image before/after 字段；契约补充后再接渲染。 |
-| artifact update | 阻塞于密钥 | CLI 不持有 account 私钥，当前只支持 create；需要设计 CLI 侧密钥/服务端能力后再做。 |
-| Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | 依赖官方 Happy Agent secret vault、Happy Cloud secret 与插件设置能力；消息内嵌继续禁用。 |
+| image before/after diff | 阻塞于契约（已复核 0.0.188） | 官方 `@slopus/happy-agent-client@0.0.188` 的 `ToolPresentation` 仍只有 `file_diff`（文本 hunks/files）与 `media`，没有 image before/after/comparison 类型；官方 protocol fixtures 也无该字段。契约补充后再接渲染。 |
+| artifact update | 阻塞于密钥/服务端契约（已复核 0.0.188） | 官方 client `0.0.188` 已定义 `/v0/artifacts` 版本目录、`updateArtifact`（`ifMatch`/files/remove）与 artifact secret action；但本地 daemon 与 `happy-server` 仅有 legacy `/v1/artifacts`（加密 header/body，`dataEncryptionKey` 只在 create 时固定，update 不接受重加密 key）。CLI 只持有 account box public key，无法解密既有 artifact 的 data key/body 来生成新版本；且 2026-12-29 用户指示 Happy Cloud 强绑定特性暂缓。 |
+| Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓（已复核 0.0.188） | 已确认 direct-chat 消息内嵌只能启用 `message`/`copy`/plain `https` `open`，现有 `genUiActionEnabled` 边界与官方 README 一致；`secret` 属 artifact Gen UI（`saveArtifactSecretAction` + `capabilities.artifactSecretActions`），`cluster_secret` 为 cluster-only `/v0/cluster/secrets`（daemon 404），`plugin` 依赖 `capabilities.plugins` 与 plugin install/catalog API。当前 daemon/server 未实现这些能力面，且按 2026-12-29 用户指示暂缓。 |
 | Claude / Claude Agent SDK 相关扩展 | 暂缓 | 用户 2026-12-28 指示本轮不扩展；不列入当前交付。 |
 | 官方 Desktop 独立 Task/Team 协作模型 | 范围外 | 不属于本轮 Happy Harness Agent API parity。 |
 | 非 Happy Harness 直连 harness 迁移（Claude Code / Codex / Cursor / Gemini / ACP） | 范围外 | 保持 legacy session protocol / reducer / renderer，不调用新 Agent API。 |
@@ -39,7 +39,7 @@
 
 1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-dfa7386e`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
 2. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
-3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
+3. 阻塞项继续等契约/密钥：image before/after diff 缺官方 presentation 字段，artifact update 需 daemon `/v0/artifacts` 版本 API + 密钥/存储方案（Happy Cloud 强绑定特性按 2026-12-29 指示暂缓）；暂缓项 Claude 扩展、Gen UI artifact secret / cluster_secret / plugin 表单（需 daemon/server capability 面）；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
 ## 1. 范围与边界
 
@@ -564,3 +564,9 @@
   - 路径预填：new-session route param 只初始化一次，用户编辑 workspace path 不被覆写；App/CLI 对 `~`、`$HOME`、`${HOME}` 统一展开，CLI daemon 启动、工具与 sandbox 路径使用同一绝对目录；显示回 `~` 只在目录边界替换（App `6b4da90b7`、CLI `6e358fb9c`）。
   - macOS 鼠标选择：`@/utils/platform` macOS compat 补齐 `usesMouseTextSelection`；`MarkdownView` 在 macOS 使用单个原生 `EnrichedMarkdownText`（无自定义 options/mermaid/svg/math 块时），支持跨段落/列表/代码块连续拖选，Debug 与 Release 均使用该路径（App `0591a5c6b`）。
   - 验证与部署：App typecheck + full unit `1662 passed`；CLI typecheck + userPath/runHappyAgent.integration/ApiSession 相关 `58 passed`；happy-wire projection `6 passed`；happy-wire 与 CLI bundle 重建为 `0.14.0-6e358fb9`，本地 launchd daemon 重启为 pid `82633`（CLI version `0.14.0-6e358fb9`，HTTP 55672）；HappyMac Release 重建并替换 `/Applications/HappyMac.app`（bundle 含新标记，Release pid `88163` 启动后无 JS 异常）；`wip/device-debug-cache`、`happy-cursor-ios`（`0ad7f3c60`）、`feature/cursor-agent` 均已推送。
+
+- 2026-12-29：复核剩余阻塞/暂缓项（对照官方 `@slopus/happy-agent-client@0.0.188` 与本地实现）：
+  - image before/after diff：官方 `ToolPresentation` union 仍无 image comparison/diff 类型（仅文本 `file_diff` 与 `media`），protocol fixtures 无相关字段；保持阻塞于契约，未改代码。
+  - artifact update：官方 client 已定义 `/v0/artifacts` 版本目录与 `updateArtifact` / `saveArtifactSecretAction`，但 happy-cli daemon 与 happy-server 均无 `/v0/artifacts`、`/v0/secrets`、`/v0/cluster/secrets`、`/v0/plugins` 路由；happy-server legacy `/v1/artifacts` update 只接收加密 header/body + expected version 且 `dataEncryptionKey` 在 create 时固定，CLI 无 account 私钥无法重加密既有 artifact；按 2026-12-29 用户指示 Happy Cloud 强绑定特性暂缓，未改代码。
+  - Gen UI secret/cluster_secret/plugin：官方 README 明确 direct-chat message embed 只启用 `message`/`copy`/plain https `open`，与现有 `genUiActionEnabled` 一致；artifact `secret` action、cluster secret catalog、plugin install/capabilities 依赖本地 daemon/server 尚无的能力面；保持禁用/暂缓，未改代码。
+  - Claude/Claude Agent SDK 扩展仍按 2026-12-28 用户指示暂缓；Desktop Task/Team 与 legacy harness 迁移维持范围外。未发现可在不新增契约/服务端/密钥能力的前提下直接解锁的剩余项。
