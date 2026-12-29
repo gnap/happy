@@ -5289,6 +5289,7 @@ export async function startDaemon(): Promise<void> {
                 before: query.before,
                 maxEntries: query.maxEntries,
                 subagent: query.subagent,
+                mainThread: query.mainThread,
               });
               return {
                 tag,

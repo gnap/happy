@@ -366,6 +366,8 @@ export type LanServerOptions = {
     before?: string;
     maxEntries?: number;
     subagent?: string;
+    /** Main conversation only; sub-agent streams are read with `subagent=` independently. */
+    mainThread?: boolean;
     /**
      * A bounded repair by the log's own coordinates: the writer's stream, counters `[fromN, toN]`.
      *
@@ -2176,14 +2178,20 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { tag } = request.params as { tag: string };
-    const { since, before, subagent, site, from_n, to_n } = request.query as {
+    const { since, before, subagent, main_thread, mainThread, site, from_n, to_n } = request.query as {
       since?: string;
       before?: string;
       subagent?: string;
+      main_thread?: string;
+      mainThread?: string;
       site?: string;
       from_n?: string;
       to_n?: string;
     };
+    const mainThreadFlag = main_thread === '1' || main_thread === 'true'
+      || mainThread === '1' || mainThread === 'true'
+      ? true
+      : undefined;
     const { limit } = request.query as { limit?: string };
     const maxEntries = limit !== undefined
       ? Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 0)) || undefined
@@ -2192,13 +2200,20 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     if (range === null) {
       return reply.code(400).send({ error: 'site, from_n and to_n must name one writer range' });
     }
-    const history = opts.getHistory({ tag }, { since, before, maxEntries, subagent, ...range });
+    const history = opts.getHistory({ tag }, {
+      since,
+      before,
+      maxEntries,
+      subagent,
+      ...(mainThreadFlag ? { mainThread: true } : {}),
+      ...range,
+    });
     if (!history) {
-      logger.debug(`[lan] history 404 tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'}`);
+      logger.debug(`[lan] history 404 tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'}`);
       return reply.code(404).send({ error: 'no local history for that tag' });
     }
     logger.debug(
-      `[lan] history tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} ` +
+      `[lan] history tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'} ` +
       `entries=${history.entries.length} hasNewer=${history.hasNewer} hasOlder=${history.hasOlder} reset=${history.reset}`,
     );
     return reply.send({ v: LAN_PROTOCOL_VERSION, ...history });
@@ -2765,30 +2780,43 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const { sessionId } = request.params as { sessionId: string };
     // No anchor at all means "the newest page": a reader that has just opened a session wants the
     // end of the log, not the beginning.
-    const { since, before, limit, subagent, site, from_n, to_n } = request.query as {
+    const { since, before, limit, subagent, main_thread, mainThread, site, from_n, to_n } = request.query as {
       since?: string;
       before?: string;
       limit?: string;
       subagent?: string;
+      main_thread?: string;
+      mainThread?: string;
       site?: string;
       from_n?: string;
       to_n?: string;
     };
+    const mainThreadFlag = main_thread === '1' || main_thread === 'true'
+      || mainThread === '1' || mainThread === 'true'
+      ? true
+      : undefined;
     const maxEntries = limit !== undefined ? Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 0)) || undefined : undefined;
     const range = rangeQuery({ site, from_n, to_n });
     if (range === null) {
       return reply.code(400).send({ error: 'site, from_n and to_n must name one writer range' });
     }
-    const history = opts.getHistory({ sessionId }, { since, before, maxEntries, subagent, ...range });
+    const history = opts.getHistory({ sessionId }, {
+      since,
+      before,
+      maxEntries,
+      subagent,
+      ...(mainThreadFlag ? { mainThread: true } : {}),
+      ...range,
+    });
     if (!history) {
       // 404 rather than an empty list: the client should retry later, not record "no history".
-      logger.debug(`[lan] history 404 ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'}`);
+      logger.debug(`[lan] history 404 ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'}`);
       return reply.code(404).send({ error: 'no local history for that session' });
     }
     // One line per read, because "the reader is behind" and "the reader is stuck on one page" look
     // identical from outside and are told apart only by whether the anchors move between reads.
     logger.debug(
-      `[lan] history ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} ` +
+      `[lan] history ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'} ` +
       `entries=${history.entries.length} bytes=${history.entries.reduce((n, e) => n + e.c.length, 0)} ` +
       `hasNewer=${history.hasNewer} hasOlder=${history.hasOlder} reset=${history.reset} ` +
       `cursor=${history.cursor} older=${history.older} from=${clientAddress(request)}`,

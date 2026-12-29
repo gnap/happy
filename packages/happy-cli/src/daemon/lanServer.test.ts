@@ -1032,6 +1032,21 @@ describe('lanServer read-only API', () => {
             expect(lastQuery).toEqual({ since: '1:2', before: undefined, maxEntries: undefined, subagent: 'sub-1' });
         });
 
+        it('passes the main-thread filter through, so sub-agent entries do not consume main paging', async () => {
+            await start();
+            const token = await getToken();
+
+            await fetch(url('/lan/sessions/sess-1/history?main_thread=1&since=1:2'), authorized(token));
+
+            expect(lastQuery).toEqual({
+                since: '1:2',
+                before: undefined,
+                maxEntries: undefined,
+                subagent: undefined,
+                mainThread: true,
+            });
+        });
+
         it('passes a bounded repair range through, by the writer\'s own counters', async () => {
             await start();
             const token = await getToken();
