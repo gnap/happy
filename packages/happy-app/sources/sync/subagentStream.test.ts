@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asSubagentRootMessages, subagentIdOfContent, withoutSubagentSidechains } from './subagentStream';
+import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent, withoutSubagentSidechains } from './subagentStream';
 import { createReducer, materializeReducerMessages, reducer } from './reducer/reducer';
 import type { NormalizedMessage } from './typesRaw';
 
@@ -167,5 +167,57 @@ describe('withoutSubagentSidechains', () => {
     });
     it('keeps legacy Task sidechains inline for other flavors', () => {
         expect(withoutSubagentSidechains({ metadata: { flavor: 'claude' } }, [root, child])).toEqual([root, child]);
+    });
+});
+
+describe('daemonReadNeedsServerFallback', () => {
+    const ready = { role: 'event', isSidechain: false };
+    const sidechain = { role: 'agent', isSidechain: true };
+    const mainAgent = { role: 'agent', isSidechain: false };
+    const heldReady = { kind: 'agent-event', event: { type: 'ready' } };
+
+    it('falls back when a Happy Harness daemon page has only sidechain entries', () => {
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'happy-agent',
+            page: [sidechain, ready],
+            held: [heldReady],
+            serverSeq: 99497,
+        })).toBe(true);
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'happy',
+            page: [sidechain],
+            held: [],
+            serverSeq: 1,
+        })).toBe(true);
+    });
+
+    it('keeps the daemon read when main content is already present in the page or window', () => {
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'happy-agent',
+            page: [mainAgent, sidechain, ready],
+            held: [heldReady],
+            serverSeq: 99497,
+        })).toBe(false);
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'happy-agent',
+            page: [sidechain, ready],
+            held: [{ kind: 'agent-text' }],
+            serverSeq: 99497,
+        })).toBe(false);
+    });
+
+    it('does not fall back without server history or for legacy sidechain flavors', () => {
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'happy-agent',
+            page: [sidechain, ready],
+            held: [heldReady],
+            serverSeq: 0,
+        })).toBe(false);
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'claude',
+            page: [sidechain, ready],
+            held: [heldReady],
+            serverSeq: 99497,
+        })).toBe(false);
     });
 });

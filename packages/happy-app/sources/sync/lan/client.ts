@@ -591,7 +591,7 @@ export async function fetchHistory(
     baseUrl: string,
     token: string,
     sessionId: string,
-    page: { since?: string; before?: string; subagent?: string; site?: string; fromN?: number; toN?: number } = {}
+    page: { since?: string; before?: string; subagent?: string; mainThread?: boolean; site?: string; fromN?: number; toN?: number } = {}
 ): Promise<LanHistory | null> {
     const params = new URLSearchParams();
     if (page.since) {
@@ -602,6 +602,9 @@ export async function fetchHistory(
     }
     if (page.subagent) {
         params.set('subagent', page.subagent);
+    }
+    if (page.mainThread) {
+        params.set('main_thread', '1');
     }
     // A bounded repair by the log's own coordinates: one writer's counters, inclusive. The
     // machine filters its plaintext stamp, so this asks for exactly what the reader is missing

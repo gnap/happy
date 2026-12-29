@@ -76,6 +76,24 @@ describe('readSessionOverLan pages', () => {
         expect(fetchHistory.mock.calls[0][3]).toEqual({ subagent: 'sub-1' });
     });
 
+    it('asks for main-thread entries only when reading the main conversation', async () => {
+        fetchHistory.mockResolvedValue(page());
+        decryptLanHistory.mockResolvedValue({ entries: [], decryptedCount: 0, sessionKey: new Uint8Array(32) });
+
+        await readOf({ ...base, page: { kind: 'tail' }, mainThread: true });
+
+        expect(fetchHistory.mock.calls[0][3]).toEqual({ mainThread: true });
+    });
+
+    it('does not combine main-thread filtering with an explicit sub-agent stream', async () => {
+        fetchHistory.mockResolvedValue(page());
+        decryptLanHistory.mockResolvedValue({ entries: [], decryptedCount: 0, sessionKey: new Uint8Array(32) });
+
+        await readOf({ ...base, page: { kind: 'tail' }, subagent: 'sub-1', mainThread: true });
+
+        expect(fetchHistory.mock.calls[0][3]).toEqual({ subagent: 'sub-1' });
+    });
+
     it('asks for a bounded repair by the writer\'s own counters, not by a server seq', async () => {
         fetchHistory.mockResolvedValue(page());
         decryptLanHistory.mockResolvedValue({ entries: [], decryptedCount: 0, sessionKey: new Uint8Array(32) });

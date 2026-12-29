@@ -13,7 +13,7 @@ import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
 import { HappyHarnessChatList } from '@/components/happyHarness/HappyHarnessChatList';
-import { happyHarnessTranscriptMode } from '@/components/happyHarness/transcriptMode';
+import { HAPPY_HARNESS_TRANSCRIPT_LOADING_TIMEOUT_MS, happyHarnessTranscriptMode } from '@/components/happyHarness/transcriptMode';
 import { ChatHeaderScrim } from '@/components/ChatHeaderScrim';
 import { WorktreeTabStrip, WORKTREE_TAB_STRIP_HEIGHT } from '@/components/WorktreeTabStrip';
 import { TitlebarIconButton } from '@/components/TitlebarIconButton';
@@ -762,11 +762,27 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         hasLegacyInteraction: hasLegacyHarnessInteraction,
         hasTarget: flavor === 'happy-agent' && sync.hasAgentApiTarget(sessionId),
     });
-    const useHappyHarnessTranscript = happyHarnessMode === 'happy' && happyHarnessAgentApi !== null;
+    const [happyHarnessLoadingTimedOut, setHappyHarnessLoadingTimedOut] = React.useState(false);
+    React.useEffect(() => {
+        if (happyHarnessMode !== 'loading') {
+            setHappyHarnessLoadingTimedOut(false);
+            return;
+        }
+        setHappyHarnessLoadingTimedOut(false);
+        const timer = setTimeout(
+            () => setHappyHarnessLoadingTimedOut(true),
+            HAPPY_HARNESS_TRANSCRIPT_LOADING_TIMEOUT_MS,
+        );
+        return () => clearTimeout(timer);
+    }, [happyHarnessMode, sessionId]);
+    const effectiveHappyHarnessMode = happyHarnessMode === 'loading' && happyHarnessLoadingTimedOut
+        ? 'legacy'
+        : happyHarnessMode;
+    const useHappyHarnessTranscript = effectiveHappyHarnessMode === 'happy' && happyHarnessAgentApi !== null;
     const happyHarnessAgentApiContext = useHappyHarnessTranscript
         ? happyHarnessAgentApi?.bootstrap?.context ?? null
         : null;
-    const happyHarnessTranscriptLoading = happyHarnessMode === 'loading';
+    const happyHarnessTranscriptLoading = effectiveHappyHarnessMode === 'loading';
     const happyHarnessMessageCount = useHappyHarnessTranscript
         ? (happyHarnessAgentApi?.runs ?? []).reduce((count, run) => count + (run.messages?.length ?? 0), 0)
             + (happyHarnessAgentApi?.pending?.length ?? 0)

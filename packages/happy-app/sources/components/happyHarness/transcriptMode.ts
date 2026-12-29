@@ -12,11 +12,20 @@ import type { AgentApiSessionState } from '@/sync/agentApi/store';
  */
 export type HappyHarnessTranscriptMode = 'happy' | 'loading' | 'legacy';
 
+/**
+ * How long the Agent API snapshot may hold the transcript on a spinner before the legacy
+ * transcript is allowed to render. The Agent API route runs over the selected LAN/relay channel;
+ * a slow relay answer or a daemon that never streams must not leave the conversation blank
+ * forever. Once the snapshot lands the normal Agent API transcript takes over again.
+ */
+export const HAPPY_HARNESS_TRANSCRIPT_LOADING_TIMEOUT_MS = 2_000;
+
 export function happyHarnessTranscriptMode(input: {
     flavor: string | null | undefined;
     api: AgentApiSessionState | null;
     hasLegacyInteraction: boolean;
     hasTarget: boolean;
+    loadingTimedOut?: boolean;
 }): HappyHarnessTranscriptMode {
     if (input.flavor !== 'happy-agent' || input.hasLegacyInteraction) {
         return 'legacy';
@@ -27,7 +36,8 @@ export function happyHarnessTranscriptMode(input: {
         return 'happy';
     }
     if (api === null) {
-        return input.hasTarget ? 'loading' : 'legacy';
+        if (!input.hasTarget) return 'legacy';
+        return input.loadingTimedOut ? 'legacy' : 'loading';
     }
     if (api.availability === 'unsupported') {
         return 'legacy';
@@ -36,7 +46,7 @@ export function happyHarnessTranscriptMode(input: {
         return 'legacy';
     }
     if (api.availability === 'unknown' || (api.availability === 'available' && !hasSnapshot)) {
-        return 'loading';
+        return input.loadingTimedOut ? 'legacy' : 'loading';
     }
     return 'legacy';
 }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/encryption/hmac_sha256', () => ({ hmac_sha256: vi.fn(async () => new Uint8Array(32)) }));
 
-const { fetchMachine, machineRpcAt, updateMachineMetadataAt } = await import('./client');
+const { fetchHistory, fetchMachine, machineRpcAt, updateMachineMetadataAt } = await import('./client');
 
 const base = 'http://10.0.0.2:55673';
 
@@ -27,6 +27,16 @@ const proof = {
     'x-happy-proof-at': '1',
     'x-happy-proof-signature': 'sig',
 };
+
+describe('fetchHistory', () => {
+    it('serializes the main-thread filter beside the page anchors', async () => {
+        const calls = stub({ status: 200, body: { tag: 't', entries: [] } });
+        await fetchHistory(base, 't1', 'session 1', { since: '0:42', mainThread: true });
+        expect(calls[0].url).toContain('/lan/sessions/session%201/history?');
+        expect(calls[0].url).toContain('since=0%3A42');
+        expect(calls[0].url).toContain('main_thread=1');
+    });
+});
 
 describe('fetchMachine', () => {
     it('reads the machine record with the account proof and no bearer token', async () => {

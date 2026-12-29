@@ -52,6 +52,30 @@ describe('happyHarnessTranscriptMode', () => {
         })).toBe('loading');
     });
 
+    it('falls back to the legacy transcript when the Agent API snapshot is too slow', () => {
+        expect(happyHarnessTranscriptMode({
+            flavor: 'happy-agent',
+            api: null,
+            hasLegacyInteraction: false,
+            hasTarget: true,
+            loadingTimedOut: true,
+        })).toBe('legacy');
+        expect(happyHarnessTranscriptMode({
+            flavor: 'happy-agent',
+            api: state({ availability: 'unknown' }),
+            hasLegacyInteraction: false,
+            hasTarget: true,
+            loadingTimedOut: true,
+        })).toBe('legacy');
+        expect(happyHarnessTranscriptMode({
+            flavor: 'happy-agent',
+            api: state({ availability: 'available', bootstrap }),
+            hasLegacyInteraction: false,
+            hasTarget: true,
+            loadingTimedOut: true,
+        })).toBe('happy');
+    });
+
     it('uses the Agent API snapshot whenever one is available, including offline replay', () => {
         expect(happyHarnessTranscriptMode({
             flavor: 'happy-agent',
