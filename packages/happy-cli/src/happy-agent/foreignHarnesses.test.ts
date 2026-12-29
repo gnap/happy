@@ -7,7 +7,7 @@ import { AcpProvider } from '@slopus/happy-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { profileCodexHomeDir } from '@/codex/profileCodexHome';
-import { createForeignHarnesses } from './foreignHarnesses';
+import { claudeCodeChildEnv, createForeignHarnesses } from './foreignHarnesses';
 
 const roots: string[] = [];
 
@@ -28,6 +28,29 @@ describe('createForeignHarnesses', () => {
         expect(harnesses.map((harness) => harness.id)).toEqual(['claude-code']);
         expect(harnesses[0].models[0]).toMatchObject({ providerId: 'claude-code' });
         expect(harnesses[0].createProvider({ ANTHROPIC_AUTH_TOKEN: 'token' })).toBeInstanceOf(AcpProvider);
+    });
+
+    it('clears inherited Claude model aliases for an OAuth claude-code child', () => {
+        const env = claudeCodeChildEnv({
+            CLAUDE_CODE_OAUTH_TOKEN: 'profile-oauth',
+            ANTHROPIC_BASE_URL: undefined,
+            ANTHROPIC_MODEL: 'opus',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'glm-5.3-mb[1m]',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.3-mb[1m]',
+            PATH: '/bin',
+        });
+        expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('profile-oauth');
+        expect(env.PATH).toBe('/bin');
+        expect(env.ANTHROPIC_MODEL).toBeUndefined();
+        expect(env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeUndefined();
+        expect(env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBeUndefined();
+        expect(Object.prototype.hasOwnProperty.call(env, 'ANTHROPIC_DEFAULT_OPUS_MODEL')).toBe(true);
+
+        const apiToken = claudeCodeChildEnv({
+            ANTHROPIC_AUTH_TOKEN: 'profile-token',
+            ANTHROPIC_MODEL: 'glm-5.3-mb[1m]',
+        });
+        expect(apiToken.ANTHROPIC_MODEL).toBe('glm-5.3-mb[1m]');
     });
 
     it('offers claude-code and codex-cli when both env families are present', async () => {

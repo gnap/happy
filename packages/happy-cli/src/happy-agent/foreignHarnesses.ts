@@ -38,6 +38,33 @@ export interface HappyForeignHarness {
     createProvider(env: NodeJS.ProcessEnv): BaseProvider | Promise<BaseProvider>;
 }
 
+const CLAUDE_CODE_MODEL_ENV_KEYS = [
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_SMALL_FAST_MODEL',
+    'ANTHROPIC_DEFAULT_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    'ANTHROPIC_DEFAULT_FABLE_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+] as const;
+
+/**
+ * A Claude Code child with an OAuth sign-in must not inherit the parent's model aliases: they
+ * describe the main session's proxy mapping (for example opus -> glm-5.3) and Claude Code would
+ * resolve its requested opus/sonnet through them, sending a model the OAuth account cannot use.
+ * The aliases are explicitly cleared (not deleted) so spawn layers merging process.env cannot
+ * put the parent's values back.
+ */
+export function claudeCodeChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const oauth = typeof env.CLAUDE_CODE_OAUTH_TOKEN === 'string'
+        && env.CLAUDE_CODE_OAUTH_TOKEN.trim().length > 0;
+    if (!oauth) return env;
+    const next: NodeJS.ProcessEnv = { ...env };
+    for (const key of CLAUDE_CODE_MODEL_ENV_KEYS) next[key] = undefined;
+    return next;
+}
+
 function hasEnvFamily(env: NodeJS.ProcessEnv, prefixes: readonly string[]): boolean {
     return Object.keys(env).some((key) => env[key] !== undefined && prefixes.some((prefix) => key.startsWith(prefix)));
 }
@@ -176,7 +203,7 @@ export function createForeignHarnesses(
                 }
                 // Codex reads its provider and login from CODEX_HOME, not env vars alone. A
                 // profile's login/endpoint therefore needs a managed home per session/profile/harness.
-                let connectEnv: NodeJS.ProcessEnv = env;
+                let connectEnv: NodeJS.ProcessEnv = type === 'claude-code' ? claudeCodeChildEnv(env) : env;
                 if (type === 'codex-cli' && options?.happyHomeDir && options?.sessionKey) {
                     const codexConfig = readProfileCodexConfig(env);
                     if (codexConfig) {
