@@ -574,6 +574,7 @@ class ApiSocket {
 
             try {
                 socket.emit('ping', () => {
+                    this.lastMessageReceivedAt = Date.now();
                     finish(true);
                 });
             } catch {
@@ -588,13 +589,11 @@ class ApiSocket {
 
     /**
      * Periodic health check called from sync.ts's refresh interval.
-     * Detects silent TCP drops (socket.connected === true but no data flowing)
-     * and forces a reconnect. This catches the case where the app stays in
-     * foreground but the OS silently drops the connection (e.g., iOS long idle).
      *
-     * Only acts when the socket appears connected but no message has been
-     * received in the last 45 seconds. On mobile this triggers a fresh connect;
-     * on desktop it probes first.
+     * A quiet application channel is not a dead one: Socket.IO's server ping/pong keeps the
+     * transport alive and is not surfaced to `onAny`. Silencing the app events therefore cannot be
+     * treated as a drop — doing so disconnected healthy idle sockets on every refresh tick. Probe
+     * the connection instead and let a failed probe decide whether to reconnect.
      */
     checkHealthAndReconnect() {
         if (this.currentStatus !== 'connected') return;
@@ -604,11 +603,12 @@ class ApiSocket {
         const silentMs = Date.now() - this.lastMessageReceivedAt;
         if (silentMs < 45000) return; // Still within healthy window
 
-        // Socket appears connected but no data for 45+ seconds — likely a silent TCP drop.
-        // Reconnect to restore data flow.
-        console.warn(`[apiSocket] Silent connection detected (${Math.round(silentMs / 1000)}s without messages), forcing reconnect`);
-        this.disconnect();
-        this.connect();
+        const socket = this.socket;
+        void this.probeConnection(1500).then((alive) => {
+            if (!alive && this.socket === socket) {
+                console.warn(`[apiSocket] Connection did not answer a health probe after ${Math.round(silentMs / 1000)}s without messages, reconnecting`);
+            }
+        });
     }
 
     //

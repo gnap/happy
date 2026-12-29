@@ -984,14 +984,9 @@ class Sync {
                     // thing to wake, not the screen lifecycle (which would re-announce the focus).
                     this.readScheduler.markStale();
                 });
-            } else {
+            } else if (nextAppState === 'background') {
                 log.log(`📱 App state changed to: ${nextAppState}`);
-                // `inactive` is an overlay (Control Center, an app-switch animation) and can come
-                // back in a second; only `background` is a suspension, and only its sockets are
-                // suspect on the way back.
-                if (nextAppState === 'background') {
-                    this.wentToBackground = true;
-                }
+                this.wentToBackground = true;
                 // A coalesced cache write may be waiting on a timer that suspension will not run.
                 // This is the last reliable moment before the App can be killed, so write now.
                 this.backgroundedAt = Date.now();
@@ -1003,6 +998,13 @@ class Sync {
                 // while `connected` still reads true.
                 apiSocket.pauseReconnection({ osSuspend: true });
                 this.maybeStartBackgroundSendWatchdog();
+            } else {
+                log.log(`📱 App state changed to: ${nextAppState}`);
+                // `inactive` is an overlay (Control Center, an app-switch animation, and on macOS
+                // simply another window taking focus). It can come back in a second and is not a
+                // suspension: leave sockets and their reset timers alone. Treating it as one armed
+                // a 45s reset and forced a reconnect on the next activation, which on desktop and
+                // mobile alike looked like a dead connection that recovered.
             }
         });
 
