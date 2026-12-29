@@ -27,6 +27,7 @@ import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
+import { HappyHarnessLegacyReadDeferrals, happyHarnessLegacyReadGate } from './agentApi/legacyReadGate';
 import type { MessageMeta } from './typesMessageMeta';
 import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { Profile, profileParse } from './profile';
@@ -686,6 +687,9 @@ class Sync {
         clientVersion: lanClientVersion(),
         onAvailability: (sessionId, availability) => {
             log.log(`[agent-api] session=${sessionId} availability=${availability}`);
+            if (availability !== 'unknown') {
+                this.legacyReadDeferrals.release(sessionId, `agent-api-${availability}`);
+            }
         },
         onUnsupported: (sessionId, reason) => {
             log.log(`[agent-api] session=${sessionId} stream unavailable: ${reason}`);
@@ -693,6 +697,11 @@ class Sync {
         onRetryWanted: () => { this.reconcileAgentWireStreams(); },
         log: (message) => { log.log(message); },
     });
+    /** Legacy history reads held while a cold Happy Harness Agent API snapshot is loading. */
+    private legacyReadDeferrals = new HappyHarnessLegacyReadDeferrals(
+        (sessionId) => { this.getMessagesSync(sessionId).invalidate(); },
+        (message) => { log.log(message); },
+    );
     /**
      * The session key each LAN read unwrapped, by session. The live socket is handed entries with
      * no read and no wrapped key around them, so this is the only place it can come from.
@@ -1626,6 +1635,7 @@ class Sync {
             // The one fallback timer follows the screen. A hidden session refreshes when it is
             // opened again, not on a timer of its own.
             this.readScheduler.setVisible(null);
+            this.legacyReadDeferrals.cancel(sessionId);
             this.reconcileAgentWireStreams();
         }
     }
@@ -4213,6 +4223,7 @@ class Sync {
             clearTimeout(timer);
         }
         this.messageReadDeadlines.clear();
+        this.legacyReadDeferrals.clear();
         for (const timer of this.pushedEntryTimers.values()) {
             clearTimeout(timer);
         }
@@ -4625,12 +4636,46 @@ class Sync {
         return this.serverSessionSeq.get(sessionId) ?? 0;
     }
 
+    /**
+     * Decide whether a cold Happy Harness open should let its Agent API snapshot load before the
+     * legacy history read starts. The timer is the safety net for a controller that never settles;
+     * `onAvailability` releases the read earlier as soon as the Agent API answers.
+     */
+    private shouldDeferLegacyReadForHappyHarness(sessionId: string): boolean {
+        const session = getSession(sessionId);
+        if (!session) return false;
+        const apiState = this.agentApi.getState(sessionId);
+        const pendingQuestionIds = new Set<string>();
+        for (const question of Object.values(apiState?.questions ?? {})) {
+            if (question.status === 'pending') pendingQuestionIds.add(question.id);
+        }
+        const hasLegacyInteraction = Object.keys(session.agentState?.requests ?? {})
+            .some((id) => !pendingQuestionIds.has(id));
+        const legacy = getSessionMessages(sessionId);
+        const decision = happyHarnessLegacyReadGate({
+            flavor: session.metadata?.flavor,
+            hasAgentApiTarget: this.hasAgentApiTarget(sessionId),
+            hasAgentApiSnapshot: apiState?.bootstrap != null,
+            agentApiAvailability: apiState?.availability ?? null,
+            hasLegacyMessages: !!legacy?.isLoaded && legacy.messages.length > 0,
+            hasLegacyInteraction,
+        });
+        if (decision.kind === 'read') return false;
+        return this.legacyReadDeferrals.shouldDefer(sessionId, {
+            reason: decision.reason,
+            timeoutMs: decision.timeoutMs,
+        });
+    }
+
     private fetchMessages = async (sessionId: string) => {
         // The cached window first, outside the lock: this is the tap's first frame. The two
         // numbers are logged separately because they answer different questions: hydrate is the
         // tap's time to first content, the total is how long the read behind it took.
         const startedAt = performance.now();
         await this.hydrateSession(sessionId);
+        if (this.shouldDeferLegacyReadForHappyHarness(sessionId)) {
+            return;
+        }
         const hydratedAt = performance.now();
         log.log(`💬 fetchMessages starting for session ${sessionId} - acquiring lock`);
         const lock = this.getSessionMessageLock(sessionId);
@@ -5826,6 +5871,7 @@ class Sync {
 
             // Clear any cached git status
             gitStatusSync.clearForSession(sessionId);
+            this.legacyReadDeferrals.cancel(sessionId);
             this.messagesSync.delete(sessionId);
             this.sendSync.delete(sessionId);
             this.pendingOutbox.delete(sessionId);
