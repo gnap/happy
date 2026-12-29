@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新 CLI `0.14.0-bd7cdd6c` 已部署到本地 launchd daemon，并通过真实 Happy Harness 会话（generation 30）复验 Agent API、后台进程与退出通知。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
+**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新 CLI `0.14.0-6e358fb9` 已部署到本地 launchd daemon，并通过真实 Happy Harness 会话（generation 30）复验 Agent API、后台进程与退出通知；随后完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择（见 §8 末条）。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
@@ -9,7 +9,7 @@
 
 ## 剩余计划与收口盘点（2026-12-29）
 
-**当前部署基线**：本地 launchd daemon `0.14.0-bd7cdd6c`（CLI commit `bd7cdd6cc`），真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 已复验。
+**当前部署基线**：本地 launchd daemon `0.14.0-6e358fb9`（CLI commit `6e358fb9c`，pid `82633`），真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 已复验。
 
 以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录，当前真正未完成的是：image before/after diff（阻塞于契约）、artifact update（阻塞于密钥），以及已标记暂缓/范围外的项目。已完成 Phase 0–5 / P1/P2 项详见 §4 Gap Board 和 §8 进度记录。
 
@@ -36,7 +36,7 @@
 
 ### 下一步建议顺序
 
-1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-bd7cdd6c`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
+1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-6e358fb9`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
 2. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
 3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
@@ -556,3 +556,10 @@
   - 根因 1：`useDemoMessages` 固定使用 `demo-messages-session`，失败操作按 session/message 持久化在模拟器 App 数据中；重复运行 flow 时 `tool-only-error` 已处于 `Retried`，因此 action 按钮按设计消失，触发旧断言失败。`useDemoMessages` 支持可选 sessionId，`turn-fold-baseline.tsx` 每次 mount 生成新的 fixture session，隔离已持久化的 failure resolution。
   - 根因 2：fixture 的 `now` 是 module 级时间戳，长原生 flow 复用同一 JS bundle 数分钟后，`mixed-summary` 的 live turn 因静默超时被判定 settled，`tool-section-summary` 不出现。fixture 按 state 打开时刻平移所有消息/tool/compaction 时间戳并保持 duration，同时用 `fixtureNow` 构造 session metadata/updatedAt/thinkingAt。
   - 验证：`yarn typecheck` 通过；Web dev-loop 全量 109 passed / 19 skipped（含 turn fold baseline、tool-only、mixed-summary）；iOS Maestro `.maestro/turn-fold-baseline.yml` 全流程通过（含所有 fixture，至 outside-failure retried），22 张截图复制到 `.dev-loop/artifacts/turnfold-baseline-ios-*.png`。临时 dev-loop server/web/Metro-8083 已清理，stable Metro 8081 未触碰。
+
+- 2026-12-29：真实会话 4ae7f640 收口修复（模型显示、重复消息/过期行、路径预填、macOS 选择）：
+  - 主 Agent 显示实际模型：CLI `runHappyAgent` 将 provider 实际回报模型写入 Agent API context，App `SessionView`/Session Info 优先使用 Agent API run usage/context；profile tier 别名（如 `opus`）不标红，具体模型降级保留 warning 色（App `6b4da90b7`、CLI `6e358fb9c`）。确认 4ae7f640 的 `opus` 来自 profile 配置别名，实际 usage 为 `GLM-5.3-FP8`，不是子 Agent 污染。
+  - 会话行与 Agent API 历史：daemon roster 导入的 server 行不再误标为 daemon origin；full refresh 只保留 local-first 行；有响应的机器按完整 roster 清理 stale daemon 行（2 分钟宽限）；CLI `routeIncomingMessage` 用 `body.localKey` 回补缺失 wire `localId` 并对日志去重；`happy-wire` 历史投影按 message id 去重，App `dedupeAgentWireRuns` 在加载/刷新/翻页时跨 run 去重并丢弃空 `standalone:pending`（App `6b4da90b7`、CLI `6e358fb9c`）。Debug/Release 缓存验证：4ae7f640 不再出现重复 user message 或 standalone pending run。
+  - 路径预填：new-session route param 只初始化一次，用户编辑 workspace path 不被覆写；App/CLI 对 `~`、`$HOME`、`${HOME}` 统一展开，CLI daemon 启动、工具与 sandbox 路径使用同一绝对目录；显示回 `~` 只在目录边界替换（App `6b4da90b7`、CLI `6e358fb9c`）。
+  - macOS 鼠标选择：`@/utils/platform` macOS compat 补齐 `usesMouseTextSelection`；`MarkdownView` 在 macOS 使用单个原生 `EnrichedMarkdownText`（无自定义 options/mermaid/svg/math 块时），支持跨段落/列表/代码块连续拖选，Debug 与 Release 均使用该路径（App `0591a5c6b`）。
+  - 验证与部署：App typecheck + full unit `1662 passed`；CLI typecheck + userPath/runHappyAgent.integration/ApiSession 相关 `58 passed`；happy-wire projection `6 passed`；happy-wire 与 CLI bundle 重建为 `0.14.0-6e358fb9`，本地 launchd daemon 重启为 pid `82633`（CLI version `0.14.0-6e358fb9`，HTTP 55672）；HappyMac Release 重建并替换 `/Applications/HappyMac.app`（bundle 含新标记，Release pid `88163` 启动后无 JS 异常）；`wip/device-debug-cache`、`happy-cursor-ios`（`0ad7f3c60`）、`feature/cursor-agent` 均已推送。
