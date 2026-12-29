@@ -15,6 +15,7 @@ import {
     type ClaudeCredential,
     type CodexCredential,
     type ProviderModality,
+    type ProviderUsage,
     type SessionReasoningEffort,
 } from '@slopus/happy-providers';
 import type { AgentModel } from '@slopus/happy-agent-base';
@@ -87,6 +88,8 @@ export interface HappyHarnessRuntimeOptions {
     readonly machineKey?: Uint8Array;
     readonly accountSigningPublicKey?: Uint8Array;
     readonly relayUrl?: string | null;
+    /** Receives account rate-limit readings the provider sees during inference. */
+    readonly onAccountUsage?: (usage: ProviderUsage) => void;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -389,6 +392,7 @@ export async function resolveHappyHarnessRuntime(
                 cwd: nonEmpty(env.HAPPY_AGENT_CWD) ?? process.cwd(),
                 model,
                 ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
+                ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
             });
             return {
                 kind: 'claude',
@@ -418,6 +422,7 @@ export async function resolveHappyHarnessRuntime(
                 credential,
                 model: selectedModel?.trim() || model,
                 ...(endpoint ? { endpoint } : {}),
+                ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
             });
             const provider = providerForModel();
             return {

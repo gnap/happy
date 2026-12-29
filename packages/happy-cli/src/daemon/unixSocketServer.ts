@@ -8,7 +8,7 @@ import { logger } from '@/ui/logger';
 import type { AgentApiRequest, AgentApiResponse } from './agentApiTypes';
 
 export interface DaemonSocketMessage {
-    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'agent-api-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'memory-request' | 'memory-response' | 'rpc-result' | 'agent-api' | 'agent-api-result';
+    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'agent-api-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'memory-request' | 'memory-response' | 'rpc-result' | 'agent-api' | 'agent-api-result' | 'provider-usage';
     sessionId?: string;
     pid?: number;
     sessionTag?: string;
@@ -36,6 +36,8 @@ export interface DaemonSocketMessage {
     requestId?: string;
     /** For `memory-request`: the operation payload handled by the daemon's memory service. */
     request?: unknown;
+    /** For `provider-usage`: a live account-usage reading reported by the session provider. */
+    providerUsage?: unknown;
     /** For `rpc` / `rpc-result`: one forwarded session RPC and its encrypted result. */
     rpcId?: string;
     result?: unknown;
@@ -90,6 +92,12 @@ export type AgentApiEventHandler = (
     event: Record<string, unknown>,
 ) => void;
 
+/** A session forwarding an account-level usage reading reported during inference. */
+export type ProviderUsageHandler = (
+    sessionId: string | null,
+    observation: unknown,
+) => void;
+
 const SOCKET_BASE = process.env.HAPPY_HOME_DIR || join(homedir(), '.happy');
 const SOCKET_PATH = join(SOCKET_BASE, 'daemon.sock');
 const HEARTBEAT_TIMEOUT_MS = 12_000; // 12s without heartbeat = dead (2x heartbeat interval)
@@ -106,6 +114,8 @@ export function startUnixSocketServer(callbacks: {
     onLanDelivery: LanDeliveryHandler;
     /** Happy Harness Agent API live events (only happy-agent sessions send these). */
     onAgentApiEvent?: AgentApiEventHandler;
+    /** Live account usage reported by a session provider (for the daemon's usage cache). */
+    onProviderUsage?: ProviderUsageHandler;
     /** Resolve a profile-vault request for a registered session; answer travels back on the socket. */
     onProfileRequest?: (
         address: { sessionId: string | null; sessionTag: string | null },
@@ -260,6 +270,11 @@ export function startUnixSocketServer(callbacks: {
                         case 'agent-api-event':
                             if (state.sessionId && msg.event && callbacks.onAgentApiEvent) {
                                 callbacks.onAgentApiEvent(state.sessionId, msg.event);
+                            }
+                            break;
+                        case 'provider-usage':
+                            if (msg.providerUsage && callbacks.onProviderUsage) {
+                                callbacks.onProviderUsage(state.sessionId, msg.providerUsage);
                             }
                             break;
                         case 'lan-delivered':

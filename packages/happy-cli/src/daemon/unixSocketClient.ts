@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { logger } from '@/ui/logger';
+import type { ProviderUsageObservation } from '@/usage/providerUsage';
 
 const SOCKET_BASE = process.env.HAPPY_HOME_DIR || join(homedir(), '.happy');
 const SOCKET_PATH = join(SOCKET_BASE, 'daemon.sock');
@@ -90,6 +91,23 @@ function send(socket: Socket, msg: Record<string, unknown>): void {
     }
 }
 
+/**
+ * Newest live usage reading per profile. Like mirroredState this survives a socket that is not
+ * open yet: an inference can report its limits before the daemon socket finishes connecting, and
+ * replaying the last reading on connect lets the usage cache catch up without another probe.
+ */
+const mirroredProviderUsage = new Map<string, ProviderUsageObservation>();
+const MAX_MIRRORED_PROVIDER_USAGE = 32;
+
+function rememberProviderUsage(observation: ProviderUsageObservation): void {
+    const key = `${observation.harness}\0${observation.profileId}`;
+    mirroredProviderUsage.delete(key);
+    mirroredProviderUsage.set(key, observation);
+    if (mirroredProviderUsage.size <= MAX_MIRRORED_PROVIDER_USAGE) return;
+    const oldest = mirroredProviderUsage.keys().next().value;
+    if (typeof oldest === 'string') mirroredProviderUsage.delete(oldest);
+}
+
 function startHeartbeat(client: SessionSocketState, socket: Socket): void {
     if (client.heartbeatTimer) clearInterval(client.heartbeatTimer);
     client.heartbeatTimer = setInterval(() => {
@@ -121,6 +139,9 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
         // declaring update usually precedes this connection, and a daemon restart loses its mirror.
         if (mirroredState) {
             send(socket, { type: 'session-event', event: { t: 'update-session', ...mirroredState } });
+        }
+        for (const observation of mirroredProviderUsage.values()) {
+            send(socket, { type: 'provider-usage', providerUsage: observation });
         }
         startHeartbeat(client, socket);
         client.onConnect?.();
@@ -408,6 +429,27 @@ export function forwardAgentApiEventToDaemon(event: Record<string, unknown>): bo
     }
     send(socket, { type: 'agent-api-event', event });
     return true;
+}
+
+/**
+ * Forwards a live provider account-usage reading to the daemon's usage cache.
+ *
+ * Fire-and-forget like the other mirrors: usage reporting sits beside inference and must never
+ * affect a turn. The newest reading per profile is replayed when a daemon socket opens.
+ */
+export function forwardProviderUsageToDaemon(observation: ProviderUsageObservation): boolean {
+    rememberProviderUsage(observation);
+    const socket = activeClient?.socket ?? null;
+    if (!socket || socket.readyState !== 'open') {
+        return false;
+    }
+    send(socket, { type: 'provider-usage', providerUsage: observation });
+    return true;
+}
+
+export function __resetUnixSocketClientMirrorsForTest(): void {
+    mirroredState = null;
+    mirroredProviderUsage.clear();
 }
 
 /**

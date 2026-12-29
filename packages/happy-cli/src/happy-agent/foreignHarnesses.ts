@@ -8,6 +8,7 @@ import {
     type AcpPermissionQuestion,
     type BaseProvider,
     type ForeignAgentType,
+    type ProviderUsage,
 } from '@slopus/happy-providers';
 import { agentEnvironment, agentPermissionMode, type AgentModel } from '@slopus/happy-agent-base';
 
@@ -85,6 +86,8 @@ export type CreateForeignHarnessesOptions = {
     machineKey?: Uint8Array;
     accountSigningPublicKey?: Uint8Array;
     relayUrl?: string | null;
+    /** Receives account rate-limit readings reported by the child agent during inference. */
+    onAccountUsage?: (usage: ProviderUsage) => void;
 };
 
 export function createForeignHarnesses(
@@ -132,7 +135,12 @@ export function createForeignHarnesses(
                     }
                     const accountId = readProfileAgyAuthAccountId(env);
                     const buildProvider = (connectEnv: NodeJS.ProcessEnv, args: string[]) => new AcpProvider({
-                        connect: agent.connect({ command, args, env: connectEnv }),
+                        connect: agent.connect({
+                            command,
+                            args,
+                            env: connectEnv,
+                            ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
+                        }),
                         stateDirectory,
                         environment: (ctx) => ({
                             cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
@@ -216,7 +224,10 @@ export function createForeignHarnesses(
                     }
                 }
                 return new AcpProvider({
-                    connect: agent.connect({ env: connectEnv }),
+                    connect: agent.connect({
+                        env: connectEnv,
+                        ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
+                    }),
                     stateDirectory,
                     environment: (ctx) => ({
                         cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),

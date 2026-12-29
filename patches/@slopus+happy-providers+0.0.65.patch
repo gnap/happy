@@ -347,3 +347,66 @@ diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveCla
 -//# sourceMappingURL=resolveClaudeCodeExecutablePath.js.map
 \ No newline at end of file
 +//# sourceMappingURL=resolveClaudeCodeExecutablePath.js.map
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js b/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js
+@@ -102,6 +102,7 @@
+         if (thread.turn !== undefined)
+             throw new Error("A Claude turn is already running.");
+         return await new Promise((resolve, reject) => {
++            thread.pendingSteers = 0;
+             thread.turn = { resolve, reject, cancelled: false };
+             thread.input.push(userMessage(params.prompt, undefined));
+         });
+@@ -112,12 +113,14 @@
+             return false;
+         // "next" joins the running turn at its next step, the way typing into Claude Code does.
+         thread.input.push(userMessage(params.prompt, "next"));
++        thread.pendingSteers += 1;
+         return true;
+     }
+     async cancel(params) {
+         const thread = this.#threads.get(params.sessionId);
+         if (thread?.turn === undefined)
+             return;
++        thread.pendingSteers = 0;
+         thread.turn.cancelled = true;
+         await thread.query.interrupt().catch(() => undefined);
+     }
+@@ -197,6 +200,7 @@
+             input,
+             models: sdk.supportedModels().catch(() => []),
+             turn: undefined,
++            pendingSteers: 0,
+             model: undefined,
+             effort: undefined,
+             mode: "default",
+@@ -319,6 +323,17 @@
+                 if (message.type !== "result")
+                     continue;
+                 const turn = thread.turn;
++                // "next" input joins the running Claude turn, but the SDK emits one result for
++                // the original response and another once the steering prompt is answered. Keep
++                // the ACP prompt open until the steering result arrives; resolving on the first
++                // one ended the Happy response and dropped the answer the person asked for.
++                if (turn?.cancelled !== true
++                    && thread.pendingSteers > 0
++                    && claudeTurnFailure(message) === undefined) {
++                    thread.pendingSteers -= 1;
++                    continue;
++                }
++                thread.pendingSteers = 0;
+                 thread.turn = undefined;
+                 const failure = claudeTurnFailure(message);
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js b/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js
+@@ -41,7 +41,7 @@
+                     : mode === "workspace_write"
+                         ? "acceptEdits"
+                         : mode === "auto"
+-                            ? "auto"
++                            ? "default"
+                             : "bypassPermissions",
+             },
+         ],

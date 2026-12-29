@@ -7,6 +7,7 @@ import {
     CodexProvider,
     GrokProvider,
     OpenAICompatibleProvider,
+    type ProviderUsage,
 } from '@slopus/happy-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -219,6 +220,24 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(runtime.kind).toBe('claude');
         expect(runtime.provider).toBeInstanceOf(AnthropicProvider);
         expect(runtime.model).toBe('deepseek-v4.1-flash-mb[1m]');
+    });
+
+    it('forwards account usage reports from Claude and Codex providers', async () => {
+        const onAccountUsage = (_usage: ProviderUsage) => {};
+        const claude = await resolveHappyHarnessRuntime({
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_MODEL: 'claude-opus-4-6',
+        }, { onAccountUsage });
+        expect(claude.provider).toBeInstanceOf(AnthropicProvider);
+
+        const codex = await resolveHappyHarnessRuntime({
+            OPENAI_API_KEY: 'key',
+            OPENAI_MODEL: 'gpt-6.2-sol',
+        }, { onAccountUsage });
+        expect((codex.provider as CodexProvider).onAccountUsage).toBe(onAccountUsage);
+        const astra = codex.providerForModel?.('gpt-6.2-astra') as CodexProvider;
+        expect(astra).toBeInstanceOf(CodexProvider);
+        expect(astra.onAccountUsage).toBe(onAccountUsage);
     });
 
     it('fails clearly when the profile carries no provider credentials', async () => {

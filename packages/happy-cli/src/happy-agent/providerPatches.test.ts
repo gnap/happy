@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import {
     AnthropicProvider,
     ClaudeApiKeyCredential,
+    foreignAgent,
     type SessionEvent,
 } from '@slopus/happy-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,22 @@ afterEach(async () => {
 });
 
 describe('patched @slopus/happy-providers behavior', () => {
+    it('maps Happy auto permission mode onto Claude Code default mode', () => {
+        const agent = foreignAgent('claude-code', 'claude-code');
+        expect(agent.profile.permissionOptions?.('auto')).toEqual([
+            { configId: 'mode', value: 'default' },
+        ]);
+        expect(agent.profile.permissionOptions?.('workspace_write')).toEqual([
+            { configId: 'mode', value: 'acceptEdits' },
+        ]);
+        expect(agent.profile.permissionOptions?.('read_only')).toEqual([
+            { configId: 'mode', value: 'plan' },
+        ]);
+        expect(agent.profile.permissionOptions?.('full_access')).toEqual([
+            { configId: 'mode', value: 'bypassPermissions' },
+        ]);
+    });
+
     it('refreshes a symlinked Codex auth file through the linked account file', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happy-codex-auth-'));
         roots.push(root);

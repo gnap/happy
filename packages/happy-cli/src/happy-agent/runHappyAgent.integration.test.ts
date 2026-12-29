@@ -7,11 +7,12 @@
  * attachment blocks, and an external-harness child agent with its subagent envelope stream.
  */
 import { EventEmitter } from 'node:events';
+import http from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { BaseProvider, BaseSession } from '@slopus/happy-providers';
+import { BaseProvider, BaseSession, resolveClaudeCodeExecutablePath } from '@slopus/happy-providers';
 import type { SessionEvent, SessionRunRequest } from '@slopus/happy-providers';
 
 const { state } = vi.hoisted(() => ({
@@ -28,6 +29,8 @@ const { state } = vi.hoisted(() => ({
         mainRequests: [] as SessionRunRequest[],
         childRequests: [] as SessionRunRequest[],
         failOnceRequests: 0,
+        realForeignHarnesses: false,
+        usageObservations: [] as any[],
     },
 }));
 
@@ -71,6 +74,10 @@ vi.mock('@/daemon/unixSocketClient', () => ({
     startUnixSocketClient: vi.fn(() => vi.fn()),
     forwardSessionEventToDaemon: vi.fn(() => false),
     forwardAgentApiEventToDaemon: vi.fn(() => false),
+    forwardProviderUsageToDaemon: vi.fn((observation: any) => {
+        state.usageObservations.push(observation);
+        return false;
+    }),
     listDaemonProfiles: vi.fn(async () => []),
     resolveDaemonProfile: vi.fn(async () => null),
 }));
@@ -142,18 +149,32 @@ vi.mock('./harnessEnv', async (importOriginal) => {
     };
 });
 
-vi.mock('./foreignHarnesses', () => ({
-    createForeignHarnesses: vi.fn((_root: string, env: NodeJS.ProcessEnv) => {
-        state.foreignEnvCalls.push({ ...env });
-        return state.foreignHarnesses;
-    }),
-}));
+vi.mock('./foreignHarnesses', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./foreignHarnesses')>();
+    return {
+        createForeignHarnesses: vi.fn((root: string, env: NodeJS.ProcessEnv, ask?: any, options?: any) => {
+            state.foreignEnvCalls.push({ ...env });
+            return state.realForeignHarnesses
+                ? actual.createForeignHarnesses(root, env, ask, options)
+                : state.foreignHarnesses;
+        }),
+    };
+});
 
 import { runHappyAgent } from './runHappyAgent';
 import { forwardAgentApiEventToDaemon, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+const canRunRealClaudeCode = process.platform !== 'win32' && (() => {
+    try {
+        resolveClaudeCodeExecutablePath();
+        return true;
+    } catch {
+        return false;
+    }
+})();
 
 class FakeProvider extends BaseProvider {
     static readonly name = 'fake';
@@ -366,6 +387,16 @@ async function waitForText(session: FakeSession, text: string, timeoutMs = 10_00
     throw new Error(`timed out waiting for agent text "${text}" in ${JSON.stringify(last)}`);
 }
 
+async function approvePendingPermissions(session: FakeSession): Promise<void> {
+    for (const id of Object.keys(session.state.requests ?? {})) {
+        if (!session.state.requests[id]) continue;
+        await session.rpcHandlerManager.handleRequest({
+            method: 'permission',
+            params: JSON.stringify({ id, approved: true, decision: 'approved' }),
+        }).catch(() => undefined);
+    }
+}
+
 async function waitForCompactionStatus(
     session: FakeSession,
     status: 'running' | 'completed' | 'failed',
@@ -409,6 +440,24 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             harness: 'claude-code',
             profile: 'vault-profile',
             description: 'Profile Claude Child',
+        });
+    }
+    if (text.includes('spawn real claude steer child')) {
+        return toolCallEvents('call-real-claude-steer-child-1', 'create_agent', {
+            prompt: 'real steer child thing',
+            harness: 'claude-code',
+            model: 'sonnet',
+            effort: 'high',
+            description: 'Real Steer Child',
+        });
+    }
+    if (text.includes('spawn real claude child')) {
+        return toolCallEvents('call-real-claude-child-1', 'create_agent', {
+            prompt: 'real child thing',
+            harness: 'claude-code',
+            model: 'sonnet',
+            effort: 'high',
+            description: 'Real Claude Child',
         });
     }
     if (text.includes('spawn invalid claude child')) {
@@ -500,6 +549,204 @@ function foreignResponder(request: SessionRunRequest): SessionEvent[] {
     return textEvents(`CHILD:${prompt}:${request.model}`, actualModel);
 }
 
+type MockAnthropicRequest = {
+    path: string;
+    body: any;
+    headers: http.IncomingHttpHeaders;
+};
+
+function claudeSseHeaders(): Record<string, string> {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        'anthropic-ratelimit-unified-status': 'allowed',
+        'anthropic-ratelimit-unified-reset': String(now + 3600),
+        'anthropic-ratelimit-unified-5h-status': 'allowed',
+        'anthropic-ratelimit-unified-5h-utilization': '0.25',
+        'anthropic-ratelimit-unified-5h-reset': String(now + 3600),
+        'anthropic-ratelimit-unified-7d-status': 'allowed',
+        'anthropic-ratelimit-unified-7d-utilization': '0.4',
+        'anthropic-ratelimit-unified-7d-reset': String(now + 86400),
+    };
+}
+
+function writeClaudeSse(
+    res: http.ServerResponse,
+    model: string,
+    blocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+    >,
+): void {
+    res.writeHead(200, claudeSseHeaders());
+    const send = (event: string, data: Record<string, unknown>) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    send('message_start', {
+        type: 'message_start',
+        message: {
+            id: `msg_${Date.now()}`,
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 12, output_tokens: 1 },
+        },
+    });
+    blocks.forEach((block, index) => {
+        if (block.type === 'text') {
+            send('content_block_start', {
+                type: 'content_block_start',
+                index,
+                content_block: { type: 'text', text: '' },
+            });
+            send('content_block_delta', {
+                type: 'content_block_delta',
+                index,
+                delta: { type: 'text_delta', text: block.text },
+            });
+        } else {
+            send('content_block_start', {
+                type: 'content_block_start',
+                index,
+                content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+            });
+            send('content_block_delta', {
+                type: 'content_block_delta',
+                index,
+                delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) },
+            });
+        }
+        send('content_block_stop', { type: 'content_block_stop', index });
+    });
+    send('message_delta', {
+        type: 'message_delta',
+        delta: {
+            stop_reason: blocks.some((block) => block.type === 'tool_use') ? 'tool_use' : 'end_turn',
+            stop_sequence: null,
+        },
+        usage: { output_tokens: 6 },
+    });
+    send('message_stop', { type: 'message_stop' });
+    res.end();
+}
+
+function startClaudeSseText(res: http.ServerResponse, model: string, text: string): void {
+    res.writeHead(200, claudeSseHeaders());
+    const send = (event: string, data: Record<string, unknown>) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    send('message_start', {
+        type: 'message_start',
+        message: {
+            id: `msg_${Date.now()}`,
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 12, output_tokens: 1 },
+        },
+    });
+    send('content_block_start', {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'text', text: '' },
+    });
+    send('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text },
+    });
+}
+
+function finishClaudeSseText(res: http.ServerResponse, text: string): void {
+    const send = (event: string, data: Record<string, unknown>) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    if (text.length > 0) {
+        send('content_block_delta', {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text },
+        });
+    }
+    send('content_block_stop', { type: 'content_block_stop', index: 0 });
+    send('message_delta', {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn', stop_sequence: null },
+        usage: { output_tokens: 6 },
+    });
+    send('message_stop', { type: 'message_stop' });
+    res.end();
+}
+
+async function startMockAnthropicServer(
+    respond: (request: MockAnthropicRequest, res: http.ServerResponse) => void,
+): Promise<{
+    port: number;
+    requests: MockAnthropicRequest[];
+    close: () => Promise<void>;
+}> {
+    const requests: MockAnthropicRequest[] = [];
+    const server = http.createServer(async (req, res) => {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        let body: any = {};
+        try {
+            body = JSON.parse(raw);
+        } catch {
+            // Leave a non-JSON body empty; only /v1/messages is exercised.
+        }
+        const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+        const request = { path, body, headers: req.headers };
+        requests.push(request);
+        if (path !== '/v1/messages') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{}');
+            return;
+        }
+        respond(request, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    return {
+        port,
+        requests,
+        close: async () => {
+            server.closeAllConnections();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        },
+    };
+}
+
+function hasToolResult(body: any): boolean {
+    return Array.isArray(body?.messages)
+        && body.messages.some((message: any) =>
+            Array.isArray(message?.content)
+            && message.content.some((block: any) => block?.type === 'tool_result'));
+}
+
+function mockClaudeEnv(baseDir: string, port: number): void {
+    for (const key of Object.keys(process.env)) {
+        if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_') || key === 'CLAUDECODE') {
+            delete process.env[key];
+        }
+    }
+    process.env.HOME = baseDir;
+    process.env.CLAUDE_CONFIG_DIR = join(baseDir, '.claude');
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${port}`;
+    process.env.ANTHROPIC_AUTH_TOKEN = 'test-token';
+    process.env.ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001';
+    process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+    process.env.DISABLE_AUTOUPDATER = '1';
+    process.env.HAPPY_INITIAL_PROFILE_ID = 'claude-real-profile';
+}
+
 describe('runHappyAgent integration', () => {
     let originalEnv: NodeJS.ProcessEnv;
     let runPromise: Promise<void>;
@@ -516,6 +763,8 @@ describe('runHappyAgent integration', () => {
         state.childRequests = [];
         state.failOnceRequests = 0;
         state.foreignEnvCalls = [];
+        state.realForeignHarnesses = false;
+        state.usageObservations = [];
         vi.mocked(resolveDaemonProfile).mockReset();
         vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
         state.foreignHarnesses = [];
@@ -605,7 +854,7 @@ describe('runHappyAgent integration', () => {
         await session.kill();
         await runPromise.catch(() => undefined);
         process.env = originalEnv;
-        rmSync(tempDir, { recursive: true, force: true });
+        rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
 
     function startAgent(startedBy: 'daemon' | 'terminal' = 'terminal'): void {
@@ -1115,6 +1364,216 @@ describe('runHappyAgent integration', () => {
         });
         expect(session.subagents.find((item) => item.id === record.id)?.status).toBe('completed');
     });
+
+    it.skipIf(!canRunRealClaudeCode)('runs a real claude-code child through the Claude Agent SDK with an MCP Happy tool and reported model', async () => {
+        const mock = await startMockAnthropicServer((request, res) => {
+            const model = 'claude-sonnet-4-5-20250929';
+            const messages = JSON.stringify(request.body.messages ?? []);
+            if (messages.includes('SWITCH-MODEL-TURN')) {
+                writeClaudeSse(res, 'claude-opus-5-5', [{ type: 'text', text: 'SWITCH-DONE' }]);
+                return;
+            }
+            if (!hasToolResult(request.body)) {
+                writeClaudeSse(res, model, [{
+                    type: 'tool_use',
+                    id: 'toolu_real_claude_1',
+                    name: 'mcp__happy__bash',
+                    input: { command: 'printf REAL-CLAUDE-MCP-OK', description: 'print marker' },
+                }]);
+            } else {
+                writeClaudeSse(res, model, [{ type: 'text', text: 'REAL-CLAUDE-DONE' }]);
+            }
+        });
+        try {
+            const claudeHome = join(tempDir, 'claude-home');
+            mkdirSync(claudeHome, { recursive: true });
+            mockClaudeEnv(claudeHome, mock.port);
+            state.realForeignHarnesses = true;
+            startAgent();
+            await waitForReady();
+
+            session.sendUserMessage(
+                { type: 'text', text: 'spawn real claude child' },
+                { permissionMode: 'bypassPermissions' },
+            );
+            await waitForText(session, 'PARENT:', 20_000);
+            const mainText = session.envelopes
+                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
+                .map((envelope) => String(envelope.ev.text ?? ''))
+                .join('\n');
+            expect(mainText).toContain('REAL-CLAUDE-DONE');
+
+            const record = session.subagents.find((item) => item.description === 'Real Claude Child');
+            expect(record).toMatchObject({ agentType: 'Claude Code', startModel: 'sonnet' });
+            expect(record.model).toBe('claude-sonnet-4-5-20250929');
+
+            const initialRequest = mock.requests.find((request) => !hasToolResult(request.body));
+            expect(initialRequest?.body.model).toContain('sonnet');
+            expect(initialRequest?.body.output_config).toMatchObject({ effort: 'high' });
+            const toolResultRequest = mock.requests.find((request) => hasToolResult(request.body));
+            expect(JSON.stringify(toolResultRequest?.body.messages)).toContain('REAL-CLAUDE-MCP-OK');
+
+            const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+                | ((request: any) => Promise<any>)
+                | undefined;
+            expect(agentApi).toBeTypeOf('function');
+            const followUp = await agentApi!({
+                op: 'send',
+                subagent: record!.id,
+                body: {
+                    id: 'real-switch-1',
+                    text: 'SWITCH-MODEL-TURN',
+                    delivery: 'queue',
+                    mode: {
+                        providerId: 'claude-code',
+                        modelId: 'claude-code/opus',
+                        effort: 'low',
+                        serviceTier: null,
+                        permissionMode: 'full_access',
+                    },
+                },
+            });
+            expect(followUp.ok).toBe(true);
+            await waitForText(session, 'SWITCH-DONE', 10_000);
+            const switchRequest = mock.requests.find((request) =>
+                JSON.stringify(request.body.messages ?? []).includes('SWITCH-MODEL-TURN'));
+            expect(switchRequest?.body.model).toContain('opus');
+            expect(switchRequest?.body.output_config).toMatchObject({ effort: 'low' });
+            const switchedBootstrap = await agentApi!({ op: 'bootstrap', subagent: record!.id });
+            expect(switchedBootstrap.result.mode).toMatchObject({
+                providerId: 'claude-code',
+                modelId: 'claude-code/opus',
+                effort: 'low',
+            });
+        } finally {
+            await mock.close();
+        }
+    });
+
+    it.skipIf(!canRunRealClaudeCode)('steers a running real claude-code child mid-turn through the Agent SDK', async () => {
+        const held: { response: http.ServerResponse | null } = { response: null };
+        const mock = await startMockAnthropicServer((request, res) => {
+            const model = 'claude-sonnet-4-5-20250929';
+            const messages = JSON.stringify(request.body.messages ?? []);
+            if (messages.includes('STEER-MID-TURN')) {
+                writeClaudeSse(res, model, [{ type: 'text', text: 'AFTER-STEER' }]);
+                return;
+            }
+            if (held.response === null) {
+                held.response = res;
+                startClaudeSseText(res, model, 'FIRST-PART');
+                return;
+            }
+            writeClaudeSse(res, model, [{ type: 'text', text: 'FIRST-DONE' }]);
+        });
+        try {
+            const claudeHome = join(tempDir, 'claude-steer-home');
+            mkdirSync(claudeHome, { recursive: true });
+            mockClaudeEnv(claudeHome, mock.port);
+            state.realForeignHarnesses = true;
+            startAgent();
+            await waitForReady();
+
+            session.sendUserMessage(
+                { type: 'text', text: 'spawn real claude steer child' },
+                { permissionMode: 'bypassPermissions' },
+            );
+            for (let attempt = 0; attempt < 400; attempt += 1) {
+                if (mock.requests.length > 0 && session.subagents.some((item) => item.description === 'Real Steer Child')) {
+                    break;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            const record = session.subagents.find((item) => item.description === 'Real Steer Child');
+            expect(record).toBeDefined();
+            const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+                | ((request: any) => Promise<any>)
+                | undefined;
+            expect(agentApi).toBeTypeOf('function');
+
+            const steered = await agentApi!({
+                op: 'send',
+                subagent: record!.id,
+                body: {
+                    id: 'real-steer-mid-turn-1',
+                    text: 'STEER-MID-TURN',
+                    delivery: 'steer',
+                    mode: {
+                        providerId: 'claude-code',
+                        modelId: 'claude-code/sonnet',
+                        effort: 'high',
+                        serviceTier: null,
+                        permissionMode: 'full_access',
+                    },
+                },
+            });
+            expect(steered.ok).toBe(true);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            if (held.response && !held.response.destroyed && !held.response.writableEnded) {
+                finishClaudeSseText(held.response, '-DONE');
+            }
+            await waitForText(session, 'AFTER-STEER', 10_000);
+            await waitForText(session, 'PARENT:', 10_000);
+            expect(mock.requests.some((request) => JSON.stringify(request.body.messages ?? []).includes('STEER-MID-TURN'))).toBe(true);
+            expect(session.subagentUserMessages).toHaveLength(1);
+            expect(session.subagentUserMessages[0]).toMatchObject({
+                subagent: record!.id,
+                localId: 'real-steer-mid-turn-1',
+            });
+            expect(session.subagents.find((item) => item.id === record!.id)?.status).toBe('completed');
+        } finally {
+            await mock.close();
+        }
+    }, 20_000);
+
+    it.skipIf(!canRunRealClaudeCode)('maps auto permission mode onto a real claude-code child and surfaces its asks', async () => {
+        const mock = await startMockAnthropicServer((request, res) => {
+            const model = 'claude-sonnet-4-5-20250929';
+            if (!hasToolResult(request.body)) {
+                writeClaudeSse(res, model, [{
+                    type: 'tool_use',
+                    id: 'toolu_permission_1',
+                    name: 'mcp__happy__bash',
+                    input: { command: 'printf REAL-PERMISSION-OK', description: 'print permission marker' },
+                }]);
+            } else {
+                writeClaudeSse(res, model, [{ type: 'text', text: 'REAL-PERMISSION-DONE' }]);
+            }
+        });
+        const approveTimer = setInterval(() => {
+            void approvePendingPermissions(session);
+        }, 10);
+        try {
+            const claudeHome = join(tempDir, 'claude-permission-home');
+            mkdirSync(claudeHome, { recursive: true });
+            mockClaudeEnv(claudeHome, mock.port);
+            state.realForeignHarnesses = true;
+            startAgent();
+            await waitForReady();
+
+            session.sendUserMessage(
+                { type: 'text', text: 'spawn real claude child' },
+                { permissionMode: 'default' },
+            );
+            await waitForText(session, 'PARENT:', 10_000);
+            const text = session.envelopes
+                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
+                .map((envelope) => String(envelope.ev.text ?? ''))
+                .join('\n');
+            expect(text).toContain('REAL-PERMISSION-DONE');
+            const permissionTools = session.envelopes
+                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'permission-request')
+                .map((envelope) => envelope.ev.tool);
+            expect(permissionTools).toEqual(expect.arrayContaining(['create_agent', 'claude-code:permission', 'bash']));
+            const completed = Object.values(session.state.completedRequests ?? {}).map((request: any) => request.tool);
+            expect(completed).toEqual(expect.arrayContaining(['create_agent', 'claude-code:permission', 'bash']));
+            const toolResultRequest = mock.requests.find((request) => hasToolResult(request.body));
+            expect(JSON.stringify(toolResultRequest?.body.messages)).toContain('REAL-PERMISSION-OK');
+        } finally {
+            clearInterval(approveTimer);
+            await mock.close();
+        }
+    }, 20_000);
 
     it('runs /compact as a standalone compaction turn without calling the model', async () => {
         vi.mocked(forwardAgentApiEventToDaemon).mockClear();

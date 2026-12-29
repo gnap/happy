@@ -80,7 +80,7 @@ import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublish
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { getProviderUsage } from '@/usage/providerUsage';
+import { getProviderUsage, observeProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
 import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
@@ -493,6 +493,20 @@ export async function startDaemon(): Promise<void> {
     // Ensure auth and machine registration BEFORE anything else
     const { credentials, machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[DAEMON RUN] Auth and machine setup complete');
+
+    const providerUsageContext = () => {
+      const encryption = credentials.encryption;
+      return {
+        happyHomeDir: configuration.happyHomeDir,
+        relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+        ...(encryption.type === 'dataKey'
+          ? {
+              machineKey: encryption.machineKey,
+              accountSigningPublicKey: encryption.signPublicKey,
+            }
+          : {}),
+      };
+    };
 
     // Machine SSH identity is served by the independent local services process; sessions get
     // its stable socket path while it exists, and daemon restarts do not invalidate it.
@@ -4327,6 +4341,29 @@ export async function startDaemon(): Promise<void> {
         }
         return { ok: false, error: 'invalid profile request' };
       },
+      onProviderUsage(_sessionId, raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+        const observation = raw as Partial<ProviderUsageObservation>;
+        if (typeof observation.profileId !== 'string' || observation.profileId.length === 0) return;
+        if (observation.harness !== 'claude' && observation.harness !== 'codex') return;
+        const profile = profileVaultClient?.profile(observation.profileId);
+        if (!profile) {
+          logger.debug(`[provider-usage] live observation for profile ${observation.profileId.slice(0, 8)} ignored: not in vault`);
+          return;
+        }
+        const entry = observeProviderUsage(
+          {
+            profileId: observation.profileId,
+            harness: observation.harness,
+            usage: observation.usage as ProviderUsageObservation['usage'],
+          },
+          providerUsageContext(),
+          profile.environmentVariables ?? {},
+        );
+        if (entry) {
+          logger.debug(`[provider-usage] live ${entry.harness}:${(entry.profileId ?? '').slice(0, 8)} windows=${entry.windows.length}`);
+        }
+      },
       onSessionEvent(sessionId, event) {
         // The fan-out point for the LAN socket: a session forwarding one of its own server-shaped
         // updates so a LAN reader can see it live. The daemon has no other view of session traffic
@@ -6055,17 +6092,7 @@ export async function startDaemon(): Promise<void> {
       archiveSession,
       restartSession,
       getProviderUsage: async (request) => {
-        const encryption = credentials.encryption;
-        return await getProviderUsage(request, {
-          happyHomeDir: configuration.happyHomeDir,
-          relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
-          ...(encryption.type === 'dataKey'
-            ? {
-                machineKey: encryption.machineKey,
-                accountSigningPublicKey: encryption.signPublicKey,
-              }
-            : {}),
-        });
+        return await getProviderUsage(request, providerUsageContext());
       },
       getUsageActivity: async (request) => {
         return await getUsageActivity(request, {

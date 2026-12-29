@@ -19,7 +19,7 @@ import {
     type AnyAgentTool,
 } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
-import type { SessionContext, SessionInputBlock } from '@slopus/happy-providers';
+import type { ProviderUsage, SessionContext, SessionInputBlock } from '@slopus/happy-providers';
 import {
     createEnvelope,
     type AgentWireContextUsage,
@@ -39,7 +39,7 @@ import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessag
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
-import { forwardAgentApiEventToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, forwardProviderUsageToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -125,7 +125,9 @@ type ChildAgentEntry = {
     readonly harness: string;
     /** Provider id the child resolves (for example `happy` or `claude-code`). */
     readonly model: string;
-    readonly modelLabel: string;
+    modelLabel: string;
+    /** Foreign harness prefix (for example `claude-code`) used to normalize follow-up model ids. */
+    readonly foreignHarnessId?: string;
     /** Provider-reported serving model, once the child's response reports it. */
     actualModel?: string;
     readonly description: string;
@@ -302,6 +304,16 @@ async function readMainAgentId(file: string): Promise<string | undefined> {
 export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const verbose = opts.verbose === true;
     const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
+    let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
+    const forwardAccountUsage = (profileId: string | null | undefined, usage: ProviderUsage): void => {
+        if (!profileId) return;
+        const harness = usage.vendor === 'claude' ? 'claude' : usage.vendor === 'codex' ? 'codex' : null;
+        if (!harness) return;
+        forwardProviderUsageToDaemon({ profileId, harness, usage });
+    };
+    const forwardCurrentAccountUsage = (usage: ProviderUsage): void => {
+        forwardAccountUsage(currentProfileId, usage);
+    };
     const codexAuthRuntimeOptions = (() => {
         const encryption = opts.credentials.encryption;
         if (encryption.type !== 'dataKey' || !encryption.signPublicKey) return {};
@@ -318,6 +330,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         happyHomeDir: configuration.happyHomeDir,
         sessionKey: sessionTag,
         ...codexAuthRuntimeOptions,
+        onAccountUsage: forwardCurrentAccountUsage,
     });
     logger.debug(`[happy-agent] provider=${runtime.kind} model=${runtime.model}`);
 
@@ -846,6 +859,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         happyHomeDir: configuration.happyHomeDir,
         sessionKey: sessionTag,
         ...codexAuthRuntimeOptions,
+        onAccountUsage: forwardCurrentAccountUsage,
     });
 
     const providers = new AgentProviders();
@@ -1412,11 +1426,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     happyHomeDir: configuration.happyHomeDir,
                     sessionKey: `${sessionTag}-profile-${profileHash}`,
                     ...codexAuthRuntimeOptions,
+                    onAccountUsage: (usage) => forwardAccountUsage(requestedProfileId, usage),
                 });
             }
             let providerId: string;
             let model: string;
             let harnessLabel: string;
+            let foreignHarnessId: string | undefined;
             let childContextWindow: number | null = null;
             let childAutoCompactWindow: number | null = null;
             let defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
@@ -1456,6 +1472,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                             happyHomeDir: configuration.happyHomeDir,
                             sessionKey: `${sessionTag}-profile-${profileHash}`,
                             ...codexAuthRuntimeOptions,
+                            onAccountUsage: (usage) => forwardAccountUsage(requestedProfileId, usage),
                         },
                     )
                     : foreignHarnesses;
@@ -1466,6 +1483,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     const available = ['happy', ...harnessCatalog.map((harness) => harness.id)].join(', ');
                     throw new Error(`Unknown harness "${args.harness}". Available harnesses: ${available}.`);
                 }
+                foreignHarnessId = foreign.id;
                 if (profileEnv && requestedProfileId) {
                     const signature = happyProfileSignature(profileEnv);
                     const providerIdForProfile = `${foreign.id}-profile-${profileHash}`;
@@ -1517,6 +1535,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 harness: harnessLabel,
                 model: providerId,
                 modelLabel: model,
+                ...(foreignHarnessId === undefined ? {} : { foreignHarnessId }),
                 description,
                 taskCall,
                 startedAt: Date.now(),
@@ -1805,7 +1824,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentProfileSignature = happyProfileSignature(process.env);
-    let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
     let currentContextTokens: number | null = null;
@@ -2045,6 +2063,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 happyHomeDir: configuration.happyHomeDir,
                 sessionKey: sessionTag,
                 ...codexAuthRuntimeOptions,
+                onAccountUsage: forwardCurrentAccountUsage,
             }, process.env, currentProfileSignature);
             if (switched.changed) {
                 runtime = switched.runtime;
@@ -2210,6 +2229,12 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             entry.abortRequested = false;
             const effort = normalizeHappyAgentEffort(message.meta?.effort) ?? entry.effort;
             const permissionMode = toAgentPermissionMode(message.meta?.permissionMode) ?? entry.permissionMode;
+            const requestedModel = typeof message.meta?.model === 'string' ? message.meta.model.trim() : '';
+            if (requestedModel.length > 0) {
+                entry.modelLabel = entry.foreignHarnessId && !requestedModel.includes('/')
+                    ? `${entry.foreignHarnessId}/${requestedModel}`
+                    : requestedModel;
+            }
             entry.effort = effort;
             entry.permissionMode = permissionMode;
             const mode: AgentWireMode = {
