@@ -35,6 +35,27 @@ export function resolveMessageProfileEnv(
 }
 
 /**
+ * The environment a restarted process boots with. It carries the profile id the spawn path
+ * expects (`HAPPY_INITIAL_PROFILE_ID`) so the new process publishes and uses the same profile
+ * before any new message arrives. Without it a restart came back as "No profile".
+ */
+export function resolveRestartProfileEnv(
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null } | null;
+    },
+    customProfiles: AIBackendProfile[],
+): Record<string, string> | undefined {
+    const profile = profileForSession(session, customProfiles);
+    if (!profile) {
+        return undefined;
+    }
+    return {
+        ...getProfileEnvironmentVariables(profile),
+        HAPPY_INITIAL_PROFILE_ID: profile.id,
+    };
+}
+
+/**
  * The profile a message should carry settings from, or null when this session's agent is not one
  * the profile supports.
  *

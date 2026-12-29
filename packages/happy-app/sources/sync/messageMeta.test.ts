@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay, resolveRestartProfileEnv } from './messageMeta';
 import type { AIBackendProfile } from './settings';
 
 describe('resolveMessageModeMeta', () => {
@@ -128,6 +128,16 @@ describe('resolveMessageProfileEnv', () => {
     it('returns undefined when no profile is selected', () => {
         expect(resolveMessageProfileEnv({ profileId: null }, [llmCenterProfile])).toBeUndefined();
         expect(resolveMessageProfileEnv({ profileId: undefined }, [llmCenterProfile])).toBeUndefined();
+    });
+
+    it('carries the profile id when restarting a profile-backed session', () => {
+        expect(resolveRestartProfileEnv({ profileId: 'llm-center-test' }, [llmCenterProfile])).toEqual({
+            ANTHROPIC_BASE_URL: 'https://llm-center.example/llm',
+            ANTHROPIC_AUTH_TOKEN: 'sk-test',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'CLAUDE_test',
+            HAPPY_INITIAL_PROFILE_ID: 'llm-center-test',
+        });
+        expect(resolveRestartProfileEnv({ profileId: null }, [llmCenterProfile])).toBeUndefined();
     });
 
     it('sends direct by default and follows an explicit relay opt-in', () => {

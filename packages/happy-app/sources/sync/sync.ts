@@ -93,7 +93,7 @@ import { getFriendsList, getUserProfile } from './apiFriends';
 import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
-import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay, resolveRestartProfileEnv } from './messageMeta';
 import type { AgentWireMode } from '@slopus/happy-wire';
 import {
     buildVaultSnapshot,
@@ -8273,7 +8273,7 @@ class Sync {
         // an injection point rather than a replay of the previous message.
         const session = getSession(sessionId);
         const profiles = storage.getState().settings.profiles ?? [];
-        const environmentVariables = session ? resolveMessageProfileEnv(session, profiles) : undefined;
+        const environmentVariables = session ? resolveRestartProfileEnv(session, profiles) : undefined;
         const proxyViaRelay = session ? resolveMessageProxyViaRelay(session, profiles) : undefined;
         const ask: RestartAsk = {
             ...options,
