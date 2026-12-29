@@ -65,6 +65,30 @@ describe('projectLegacySessionToAgentWire', () => {
         expect(assistant.content[1]).toMatchObject({ type: 'tool_call', id: 'c1', status: 'completed', result: 'ok' });
     });
 
+
+    it('drops a duplicate user entry instead of leaving it in standalone pending', () => {
+        const runs = projectLegacySessionToAgentWire([
+            {
+                id: 'u1', at: 100,
+                body: { role: 'user', content: { type: 'text', text: 'Fix the cache' } },
+            },
+            {
+                id: 'e1', at: 101,
+                body: { role: 'session', content: envelope('e1', 101, 'agent', { t: 'turn-start' }, 't1') },
+            },
+            {
+                id: 'e2', at: 102,
+                body: { role: 'session', content: envelope('e2', 102, 'agent', { t: 'turn-end', status: 'completed' }, 't1') },
+            },
+            {
+                id: 'u1', at: 103,
+                body: { role: 'user', content: { type: 'text', text: 'Fix the cache' } },
+            },
+        ]);
+        expect(runs.map((run) => run.id)).toEqual(['turn:t1']);
+        expect(runs[0]?.messages?.filter((message) => message.role === 'user')).toHaveLength(1);
+    });
+
     it('projects service failures and compaction into service messages', () => {
         const runs = projectLegacySessionToAgentWire([
             {

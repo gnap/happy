@@ -14,6 +14,7 @@ import { NormalizedMessage } from "./typesRaw";
 import { withoutSubagentSidechains } from './subagentStream';
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, resolveSessionDesktopState, type DaemonSessionEntry, type DaemonSessionReport, type SessionDesktopState, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
+import { retainDaemonSessionOnFullRefresh } from './daemonRosterReconcile';
 
 export type { DaemonSessionEntry } from './daemonSessionList';
 
@@ -1305,11 +1306,15 @@ export const storage = create<StorageState>()((set, get) => {
             const savedProfileIds = loadSessionProfileIds();
             const savedSandboxIsolations = loadSessionSandboxIsolations();
 
-            // Full refresh: replace server-held rows, but keep the ones a machine owns — a session
-            // this App learned from a daemon is not the server's to drop because the server's page
-            // did not mention it. Delta refresh: merge as before.
+            // Full refresh replaces server-held rows, but keeps machine-owned local-first rows
+            // (keyed by their public uid or still pending in the roster). A daemon-origin row
+            // keyed by a server id is the server's record and must be replaced or dropped by the
+            // server's answer — keeping every origin:'daemon' row forever let deleted sessions
+            // linger. Delta refresh merges as before.
             const mergedSessions: Record<string, Session> = fullRefresh
-                ? Object.fromEntries(Object.entries(heldSessions).filter(([, session]) => session.origin === 'daemon'))
+                ? Object.fromEntries(Object.entries(heldSessions).filter(([, session]) => (
+                    retainDaemonSessionOnFullRefresh(session, state.daemonSessionList)
+                )))
                 : { ...heldSessions };
 
             const nextUnread: Record<string, true> = { ...state.unreadSessionIds };

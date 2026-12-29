@@ -22,7 +22,7 @@ import { InlineMath } from './InlineMath';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { KATEX_CSS_FULL } from './katex-css-full';
 import { t } from '@/text';
-import { isRunningInTauri } from '@/utils/platform';
+import { isRunningInTauri, usesMouseTextSelection } from '@/utils/platform';
 import { fileReferenceFromInlineCode } from './filePathSpans';
 
 // Option type for callback
@@ -81,8 +81,14 @@ export const MarkdownView = React.memo((props: {
     // we disable the selectable property on individual text segments on mobile only. Instead, the long press
     // will be handled by a wrapper Pressable. If we don't disable the selectable property, then you will see
     // the native copy modal come up at the same time as the long press handler is fired.
+    //
+    // Desktop pointer shells never use the touch hold menu: dragging the mouse and the native
+    // context menu select text in place, regardless of the mobile copy-v2 preference.
+    const mouseSelection = usesMouseTextSelection();
     const markdownCopyV2 = useLocalSetting('markdownCopyV2');
-    const selectable = props.selectable === false ? false : (Platform.OS === 'web' || (!markdownCopyV2 && !props.forceTextSelection));
+    const selectable = props.selectable === false
+        ? false
+        : (mouseSelection || (!markdownCopyV2 && !props.forceTextSelection));
     const router = useRouter();
 
     const handleLongPress = React.useCallback(() => {
@@ -118,7 +124,7 @@ export const MarkdownView = React.memo((props: {
                     } else if (block.type === 'options') {
                         return <RenderOptionsBlock items={block.items} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} onOptionPress={props.onOptionPress} />;
                     } else if (block.type === 'table') {
-                        return <RenderTableBlock headers={block.headers} rows={block.rows} key={index} first={index === 0} last={index === blocks.length - 1} textColor={textColor} codeBg={codeBg} />;
+                        return <RenderTableBlock headers={block.headers} rows={block.rows} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} textColor={textColor} codeBg={codeBg} />;
                     } else if (block.type === 'math') {
                         const copyLatex = (text: string) => {
                             if (Platform.OS === 'web') {
@@ -183,14 +189,10 @@ export const MarkdownView = React.memo((props: {
         );
     }
 
-    if ((!markdownCopyV2 && !props.forceTextSelection) || props.selectable === false) {
+    if (mouseSelection || (!markdownCopyV2 && !props.forceTextSelection) || props.selectable === false) {
         return renderContent();
     }
 
-    if (Platform.OS === 'web') {
-        return renderContent();
-    }
-    
     // Use GestureDetector with LongPress gesture - it doesn't block pan gestures
     // so horizontal scrolling in code blocks and tables still works
     const longPressGesture = Gesture.LongPress()
@@ -480,6 +482,7 @@ function RenderTableBlock(props: {
     rows: string[][],
     first: boolean,
     last: boolean,
+    selectable: boolean,
     textColor: string,
     codeBg: string
 }) {
@@ -529,7 +532,7 @@ function RenderTableBlock(props: {
                                     );
                                 }
                                 return (
-                                    <Text style={[style.tableHeaderText, { alignSelf: 'stretch' }]} numberOfLines={2}>
+                                    <Text selectable={props.selectable} style={[style.tableHeaderText, { alignSelf: 'stretch' }]} numberOfLines={2}>
                                         <RenderSpans spans={headerSpans} baseStyle={style.tableHeaderText} />
                                     </Text>
                                 );
@@ -562,7 +565,7 @@ function RenderTableBlock(props: {
                                         );
                                     }
                                     return (
-                                        <Text style={style.tableCellText}>
+                                        <Text selectable={props.selectable} style={style.tableCellText}>
                                             <RenderSpans spans={cellSpans} baseStyle={style.tableCellText} />
                                         </Text>
                                     );

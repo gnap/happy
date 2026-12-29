@@ -23,6 +23,20 @@ import { LAN_SERVICE_TYPE, LAN_PROTOCOL_VERSION, type DiscoveredMachine } from '
 import { browseViaTauri } from './tauriDiscovery';
 import { toDiscoveredMachine } from './discoveredService';
 
+// Resolve the native module once. Dynamic import is still deferred to the first scan (see
+// discoverMachines), but caching the promise keeps the minute-by-minute scanner from asking the
+// dev server for the same module bundle on every tick. A failed attempt is retried next time.
+let zeroconfModule: Promise<typeof import('expo-zeroconf')> | null = null;
+function loadZeroconf(): Promise<typeof import('expo-zeroconf')> {
+    if (!zeroconfModule) {
+        zeroconfModule = import('expo-zeroconf').catch((error) => {
+            zeroconfModule = null;
+            throw error;
+        });
+    }
+    return zeroconfModule;
+}
+
 /**
  * Non-secret, stable fingerprint of the account — must equal `accountFingerprintOf` in
  * `packages/happy-cli/src/daemon/lanServer.ts` byte for byte, or the filter below silently
@@ -129,7 +143,7 @@ export async function discoverMachines(options: {
         // Importing at scan time makes that outcome deterministic instead of a startup race.
         let zeroconf: typeof import('expo-zeroconf');
         try {
-            zeroconf = await import('expo-zeroconf');
+            zeroconf = await loadZeroconf();
         } catch {
             options.onUnavailable?.();
             return [];

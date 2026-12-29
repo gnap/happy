@@ -8,7 +8,7 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Avatar } from '@/components/Avatar';
-import { storage, useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useMachine, useSessionDesktop, useSessionRuntimeEntry, useSetting } from '@/sync/storage';
+import { storage, useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useSessionUsage, useMachine, useSessionDesktop, useSessionRuntimeEntry, useSetting } from '@/sync/storage';
 import { sync, type ChannelReason } from '@/sync/sync';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
@@ -20,6 +20,8 @@ import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/componen
 import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
+import { useHappyHarnessAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
+import { agentApiReportedModel } from '@/sync/agentApi/usage';
 import * as Clipboard from 'expo-clipboard';
 import { Modal } from '@/modal';
 import { sessionArchive, sessionDelete, sessionRestart } from '@/sync/ops';
@@ -176,6 +178,11 @@ function formatDangerouslySkipPermissionsMetadata(
 function SessionInfoContent({ session }: { session: Session }) {
     // Whether this session needs a desktop session, and whether one is available right now.
     const desktop = useSessionDesktop(session.id);
+    const sessionUsage = useSessionUsage(session.id);
+    const happyHarnessAgentApi = useHappyHarnessAgentApiState(session.id);
+    const happyHarnessReportedModel = session.metadata?.flavor === 'happy-agent'
+        ? agentApiReportedModel(happyHarnessAgentApi)
+        : null;
     const { theme } = useUnistyles();
     const router = useRouter();
     // The native screen's bar is clear over the page and lets iOS 26's soft scroll edge be the
@@ -548,8 +555,9 @@ function SessionInfoContent({ session }: { session: Session }) {
      * draws the result; this page is where both are visible together.
      */
     const modelIdentity = resolveSessionModelIdentity({
-        usageModel: session.latestUsage?.model,
-        modelKey: session.latestUsage?.modelKey,
+        usageModel: happyHarnessReportedModel?.model ?? sessionUsage?.model ?? session.latestUsage?.model,
+        modelKey: happyHarnessReportedModel?.modelKey ?? sessionUsage?.modelKey ?? session.latestUsage?.modelKey,
+        contextModel: sessionUsage?.contextModel ?? session.latestUsage?.contextModel,
         configuredModel: session.metadata?.sessionModel,
         fallbackOriginalModel: session.metadata?.modelFallback?.originalModel,
         fallbackModel: session.metadata?.modelFallback?.fallbackModel,
@@ -627,7 +635,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                     color: modelIdentity.mismatch ? theme.colors.textDestructive : theme.colors.text,
                                     ...Typography.ui('semiBold'),
                                 }}>
-                                    {getSessionModelName(session.metadata, session.modelMode, t) ?? t('profiles.defaultModel')}
+                                    {modelIdentity.label ?? getSessionModelName(session.metadata, session.modelMode, t) ?? t('profiles.defaultModel')}
                                 </Text>
                                 <Text
                                     testID={modelIdentity.mismatch ? 'session-info-model-mismatch' : undefined}

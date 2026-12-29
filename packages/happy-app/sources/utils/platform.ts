@@ -21,3 +21,11 @@ export function isRunningOnMac(): boolean {
 export function isRunningInTauri(): boolean {
     return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
+
+/**
+ * Desktop pointer shells select text directly (drag/click + the platform's copy shortcut and
+ * context menu). Touch platforms keep the long-press copy/select hold menu.
+ */
+export function usesMouseTextSelection(): boolean {
+    return Platform.OS === 'web' || Platform.OS === 'macos';
+}

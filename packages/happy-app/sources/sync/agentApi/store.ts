@@ -11,6 +11,7 @@ import {
     type AgentWireQuestion,
     type AgentWireRun,
 } from '@slopus/happy-wire';
+import { dedupeAgentWireRuns } from './runDedupe';
 import { AgentApiError, HappyAgentApiClient, type AgentApiSendBody } from './client';
 
 /**
@@ -729,6 +730,7 @@ export class AgentApiSessionStore {
             for (const question of bootstrap.questions ?? []) {
                 questions[question.id] = question;
             }
+            runs = dedupeAgentWireRuns(runs);
             const snapshotPending = (bootstrap.pending ?? []).filter((message) => message.status === 'pending');
             this.setState({
                 ...this.state,
@@ -765,10 +767,11 @@ export class AgentApiSessionStore {
                 }
             }
             const merged = mergeLatestRuns(this.state.runs, messages.runs);
+            const runs = dedupeAgentWireRuns(merged.runs);
             this.setState({
                 ...this.state,
-                runs: merged.runs,
-                pending: removePending(this.state.pending, messageIdsInRuns(merged.runs)),
+                runs,
+                pending: removePending(this.state.pending, messageIdsInRuns(runs)),
                 lastCursor: messages.cursor ?? this.state.lastCursor,
                 lastSyncedAt: this.now(),
                 hasMore: merged.preservedOlder ? this.state.hasMore : messages.hasMore,
@@ -799,7 +802,7 @@ export class AgentApiSessionStore {
             if (current.availability !== 'available') return;
             this.setState({
                 ...current,
-                runs: mergeOlderRuns(page.runs, current.runs),
+                runs: dedupeAgentWireRuns(mergeOlderRuns(page.runs, current.runs)),
                 hasMore: page.hasMore && page.runs.length > 0,
                 loadingOlder: false,
                 olderError: null,

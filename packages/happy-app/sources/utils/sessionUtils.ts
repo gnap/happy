@@ -5,6 +5,7 @@ import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessi
 import { t } from '@/text';
 import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
 import { resolveSessionState, type SessionState } from '@/utils/sessionDisplayState';
+import { formatPathRelativeToHome } from '@/utils/pathUtils';
 export type { SessionState } from '@/utils/sessionDisplayState';
 
 
@@ -231,34 +232,7 @@ export function getSessionAvatarId(session: Session): string {
     return session.id;
 }
 
-/**
- * Formats a path relative to home directory if possible.
- * If the path starts with the home directory, replaces it with ~
- * Otherwise returns the full path.
- */
-export function formatPathRelativeToHome(path: string, homeDir?: string): string {
-    if (!homeDir) return path;
-    
-    // Normalize paths to handle trailing slashes
-    const normalizedHome = homeDir.endsWith('/') ? homeDir.slice(0, -1) : homeDir;
-    const normalizedPath = path;
-    
-    // Check if path starts with home directory
-    if (normalizedPath.startsWith(normalizedHome)) {
-        // Replace home directory with ~
-        const relativePath = normalizedPath.slice(normalizedHome.length);
-        // Add ~ and ensure there's a / after it if needed
-        if (relativePath.startsWith('/')) {
-            return '~' + relativePath;
-        } else if (relativePath === '') {
-            return '~';
-        } else {
-            return '~/' + relativePath;
-        }
-    }
-    
-    return path;
-}
+export { formatPathRelativeToHome } from '@/utils/pathUtils';
 
 /**
  * Returns the session path for the subtitle.

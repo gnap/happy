@@ -63,6 +63,7 @@ import { channelAvailability } from './channels/resolve';
 import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
+import { daemonRosterNamesByMachine, staleDaemonSessionIds } from './daemonRosterReconcile';
 import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, fetchMachine, machineRpcAt, updateMachineMetadataAt, previewUrlFor, spawnSessionAt, type LanMachineMetadataUpdateResult, type LanSpawnVerdict, type SessionListing } from './lan/client';
 import { downloadSessionFileFromDaemon, downloadSessionFolderFromDaemon } from './lan/fileDownload';
 import { getGitStatusFiles as getGitStatusFilesViaRpc, parseGitStatusFiles, type GitStatusFiles } from './gitStatusFiles';
@@ -2834,11 +2835,16 @@ class Sync {
                 // The deployed server has no presence field in its list response. Keep what this
                 // device already knows rather than resetting every session to idle on each fetch;
                 // a turn transition still arrives immediately over the activity frame.
+                const existingIsLocalFirst = existingThinking?.origin === 'daemon'
+                    && (existingThinking.sessionUid ?? existingThinking.metadata?.sessionUid) !== undefined;
+                const processedOrigin: 'daemon' | 'server' = existingIsLocalFirst ? 'daemon' : 'server';
                 const processedSession = {
                     ...session,
-                    // A row first learned from a machine keeps that origin across server refreshes;
-                    // the server did not create it, it merely caught up with it.
-                    origin: existingThinking?.origin ?? 'server',
+                    // A local-first row keeps the machine as its origin across server refreshes;
+                    // the server did not create it, it merely caught up with it. A server-id row a
+                    // daemon roster imported first is still the server's, so a later full refresh
+                    // can remove it when it is gone.
+                    origin: processedOrigin,
                     thinking: session.thinking ?? existingThinking?.thinking ?? false,
                     thinkingAt: session.thinkingAt
                         ?? (session.thinking !== undefined
@@ -8718,6 +8724,13 @@ class Sync {
             // a tap does nothing. The same version is the same plaintext, so only the first sight
             // of a row (or a genuine version bump) pays for a decrypt.
             const existing = getSession(id);
+            // A machine's roster includes every server session it imported. Those are names in
+            // its copy of the server list, not sessions the machine owns: creating an
+            // origin:'daemon' row from one made the row outlive every server refresh. The server
+            // list (or the catalog pass below, keyed by server id) creates that row instead.
+            if (existing === undefined && summary.origin === 'server') {
+                continue;
+            }
             const metadataIsNewer = summary.metadata !== undefined
                 && summary.metadataVersion !== undefined
                 && (existing === undefined
@@ -9106,6 +9119,20 @@ class Sync {
             }
         }
 
+        // A daemon's roster is a complete statement for the sessions it owns. When a machine
+        // answered this round, an old daemon-origin row that machine no longer names is stale:
+        // a deleted session, or a server row an importer had wrongly stamped as machine-owned.
+        // Machines that did not answer are left alone — their rows may simply be offline.
+        const rosterNamesByMachine = daemonRosterNamesByMachine(fresh);
+        const staleDaemonRows = staleDaemonSessionIds(
+            Object.values(getSessions()),
+            rosterNamesByMachine,
+            now,
+        );
+        for (const id of staleDaemonRows) {
+            storage.getState().deleteSession(id);
+        }
+
         // Rows the old lifecycle/roster paths left behind and no catalog names: drop them once.
         const stalePlaceholders = Object.values(getSessions()).filter((session) =>
             !catalogIds.has(session.id)
@@ -9118,8 +9145,8 @@ class Sync {
         for (const session of stalePlaceholders) {
             storage.getState().deleteSession(session.id);
         }
-        if (catalogRows.length > 0 || tombstoned.size > 0 || stalePlaceholders.length > 0) {
-            log.log(`📡 roster state: ${catalogRows.length} row(s) applied, ${tombstoned.size} tombstone(s), ${stalePlaceholders.length} stale placeholder(s) dropped`);
+        if (catalogRows.length > 0 || tombstoned.size > 0 || staleDaemonRows.length > 0 || stalePlaceholders.length > 0) {
+            log.log(`📡 roster state: ${catalogRows.length} row(s) applied, ${tombstoned.size} tombstone(s), ${staleDaemonRows.length} stale daemon row(s), ${stalePlaceholders.length} stale placeholder(s) dropped`);
         }
 
         for (const answer of answers) {

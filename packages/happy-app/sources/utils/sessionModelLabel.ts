@@ -7,7 +7,7 @@
  * switch can make them disagree. Keep both rather than collapsing them into the
  * one label the header draws.
  */
-import { modelBaseName, sameModelName } from './modelIdentity';
+import { isModelTierAlias, modelBaseName, sameModelName } from './modelIdentity';
 
 export interface SessionModelIdentity {
     /** The model the session was configured with at `system` init. */
@@ -61,6 +61,11 @@ export function resolveSessionModelIdentity(sources: {
         ? fallbackOriginal
         : undefined;
     const baseline = fallbackFrom ?? initModel;
+    // A configured tier (for example a profile whose `ANTHROPIC_MODEL` is `opus` but whose
+    // `ANTHROPIC_DEFAULT_OPUS_MODEL` points at a GLM endpoint) names a profile alias, not a
+    // concrete provider model. Only a safeguard fallback can prove a downgrade from such a
+    // tier; comparing its arbitrary served model would flash red on every alias.
+    const configuredAlias = fallbackFrom === undefined && initModel !== undefined && isModelTierAlias(initModel);
     // The assistant stream can name the same model differently from the SDK init
     // (`GLM-5.3` vs `glm-5.3-mb[1m]`). Only the result's `modelUsage` key is the
     // configured/provider code init also speaks; without it (an older CLI) a
@@ -71,7 +76,8 @@ export function resolveSessionModelIdentity(sources: {
         resultKey,
         ...(fallbackFrom !== undefined ? { fallbackFrom } : {}),
         label: resultModel ?? contextModel ?? initModel ?? undefined,
-        mismatch: baseline !== undefined
+        mismatch: !configuredAlias
+            && baseline !== undefined
             && resultKey !== undefined
             && !sameModelName(baseline, resultKey),
     };

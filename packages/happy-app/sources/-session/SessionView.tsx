@@ -38,6 +38,7 @@ import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { getProfileEnvironmentVariables } from '@/sync/settings';
 import { permissionModeToAgentWire } from '@/sync/messageMeta';
+import { agentApiReportedModel } from '@/sync/agentApi/usage';
 import {
     happyHarnessSlashText,
     happyHarnessSlashToolRequest,
@@ -101,6 +102,16 @@ export const SessionView = React.memo((props: { id: string }) => {
     // Message-derived usage (reducer latestUsage). Declared before the header memo because the
     // header's model subtitle reads the real provider-reported model from it.
     const sessionUsage = useSessionUsage(sessionId);
+    // Happy Harness transcripts are drawn from the Agent API store and may have no legacy reducer
+    // usage yet; its run usage carries the same provider-reported model. The configured mode can
+    // be a profile alias, so the serving model must come from this reported pair when available.
+    const happyHarnessAgentApi = useHappyHarnessAgentApiState(sessionId);
+    const happyHarnessReportedModel = React.useMemo(
+        () => session?.metadata?.flavor === 'happy-agent'
+            ? agentApiReportedModel(happyHarnessAgentApi)
+            : null,
+        [session?.metadata?.flavor, happyHarnessAgentApi],
+    );
     const sessionChannel = useSessionChannel(sessionId);
     const sessionListGrouping = useSetting('sessionListGrouping');
     const sessionListViewData = useSessionListViewData();
@@ -402,8 +413,8 @@ export const SessionView = React.memo((props: { id: string }) => {
             || runtimeInFlight
             || (sessionRuntime?.phase === undefined && sessionIsRestarting(session));
         const modelIdentity = resolveSessionModelIdentity({
-            usageModel: sessionUsage?.model,
-            modelKey: sessionUsage?.modelKey,
+            usageModel: happyHarnessReportedModel?.model ?? sessionUsage?.model,
+            modelKey: happyHarnessReportedModel?.modelKey ?? sessionUsage?.modelKey,
             contextModel: sessionUsage?.contextModel,
             configuredModel: session.metadata?.sessionModel,
             fallbackOriginalModel: session.metadata?.modelFallback?.originalModel,
@@ -431,7 +442,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel, checkoutLocation, checkoutGitStatus]);
+    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, happyHarnessReportedModel?.model, happyHarnessReportedModel?.modelKey, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel, checkoutLocation, checkoutGitStatus]);
 
     const macCardRim = theme.dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.08)';
     const macCollapsedTabsInset = isMacShell ? macCollapsedRevealWidth(windowChrome) : 0;

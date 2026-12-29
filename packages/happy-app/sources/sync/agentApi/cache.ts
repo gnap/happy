@@ -1,4 +1,5 @@
 import type { AgentApiSessionState } from './store';
+import { dedupeAgentWireRuns } from './runDedupe';
 import { getSyncStore, type HotWindowStore } from '../cache/hotWindow';
 
 /**
@@ -97,7 +98,7 @@ function serializableState(state: AgentApiSessionState): StoredState['state'] {
         sessionId: state.sessionId,
         availability: state.bootstrap !== null ? 'available' : 'unavailable',
         bootstrap: state.bootstrap,
-        runs: state.runs,
+        runs: dedupeAgentWireRuns(state.runs),
         pending: state.pending,
         questions: state.questions,
         lastCursor: state.lastCursor,
@@ -128,7 +129,7 @@ export function loadAgentApiCachedState(sessionId: string): AgentApiSessionState
             sessionId,
             availability: stored.availability === 'available' ? 'available' : 'unavailable',
             bootstrap: stored.bootstrap,
-            runs: Array.isArray(stored.runs) ? stored.runs : [],
+            runs: Array.isArray(stored.runs) ? dedupeAgentWireRuns(stored.runs) : [],
             pending: Array.isArray(stored.pending) ? stored.pending : [],
             questions: stored.questions && typeof stored.questions === 'object' ? stored.questions : {},
             loading: false,
