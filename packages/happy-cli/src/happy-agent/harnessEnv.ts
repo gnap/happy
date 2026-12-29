@@ -10,6 +10,7 @@ import {
     GrokProvider,
     OpenAICompatibleProvider,
     loadCodexCredential,
+    resolveClaudeCodeExecutablePath,
     type BaseProvider,
     type ClaudeCredential,
     type CodexCredential,
@@ -376,11 +377,18 @@ export async function resolveHappyHarnessRuntime(
         const credential = await loadClaudeCredential(env);
         if (credential) {
             const model = claudeModelForEnv(env, 'default');
+            let pathToClaudeCodeExecutable: string | undefined;
+            try {
+                pathToClaudeCodeExecutable = resolveClaudeCodeExecutablePath();
+            } catch {
+                // Let the SDK try its own resolution when no optional platform package is installed.
+            }
             const provider = new AnthropicProvider({
                 credential,
                 env,
                 cwd: nonEmpty(env.HAPPY_AGENT_CWD) ?? process.cwd(),
                 model,
+                ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
             });
             return {
                 kind: 'claude',

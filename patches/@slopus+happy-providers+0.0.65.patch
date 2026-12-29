@@ -296,3 +296,54 @@ index 76beb53..7c78922 100644
      }
      finally {
          await unlink(temporaryPath).catch((error) => {
+
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js b/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
+@@ -1,5 +1,24 @@
+ import { createRequire } from "node:module";
++import { existsSync } from "node:fs";
+ const require = createRequire(import.meta.url);
++function prefersMusl() {
++    if (process.platform !== "linux")
++        return false;
++    const report = process.report?.getReport?.();
++    if (report?.header && typeof report.header.glibcVersionRuntime === "string")
++        return false;
++    // Bun can omit glibcVersionRuntime from a long-lived process's report. Fall back to the
++    // loaders actually present on disk rather than assuming musl and breaking glibc hosts.
++    const musl = ["/lib/ld-musl-aarch64.so.1", "/lib/ld-musl-x86_64.so.1"]
++        .some((path) => existsSync(path));
++    const glibc = ["/lib/ld-linux-aarch64.so.1", "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2"]
++        .some((path) => existsSync(path));
++    if (glibc && !musl)
++        return false;
++    if (musl && !glibc)
++        return true;
++    return report?.header?.glibcVersionRuntime === undefined;
++}
+ export function resolveClaudeCodeExecutablePath() {
+     const executableSuffix = process.platform === "win32" ? ".exe" : "";
+     const packagePrefix = "@anthropic-ai/claude-agent-sdk";
+@@ -7,11 +26,9 @@
+     if (process.platform === "linux") {
+         const standardPackage = `${packagePrefix}-linux-${process.arch}`;
+         const muslPackage = `${standardPackage}-musl`;
+-        const report = process.report?.getReport();
+-        platformPackages =
+-            report?.header?.glibcVersionRuntime === undefined
+-                ? [muslPackage, standardPackage]
+-                : [standardPackage, muslPackage];
++        platformPackages = prefersMusl()
++            ? [muslPackage, standardPackage]
++            : [standardPackage, muslPackage];
+     }
+     else {
+         platformPackages = [`${packagePrefix}-${process.platform}-${process.arch}`];
+@@ -26,4 +43,4 @@
+     }
+     throw new Error(`Claude Code is unavailable for ${process.platform}-${process.arch}. Reinstall Rig with optional dependencies enabled.`);
+ }
+-//# sourceMappingURL=resolveClaudeCodeExecutablePath.js.map
+\ No newline at end of file
++//# sourceMappingURL=resolveClaudeCodeExecutablePath.js.map
