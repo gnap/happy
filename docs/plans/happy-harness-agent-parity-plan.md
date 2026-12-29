@@ -18,7 +18,7 @@
 
 | 项 | 状态 | 下一步 |
 |---|---|---|
-| 远端 daemon 升级 / `main_thread` 服务端过滤验证 | 升级已完成（待旧会话进程重启后复验） | clawbox-05（`4cca6851`）已从 `0.14.0-20ca2292` 升级到 `0.14.0-304d72c5` 并重启 daemon，SSE/Agent API 与现有会话重新注册正常；现有会话进程 `2702525` 未重启，仍运行旧 bundle，`main_thread` 过滤需在会话重启或新会话中复验。App 侧超时回退 + server fallback 继续生效。 |
+| 远端 daemon 升级 / `main_thread` 服务端过滤验证 | 已完成 | clawbox-05（`4cca6851`）已从 `0.14.0-20ca2292` 升级到 `0.14.0-304d72c5` 并重启 daemon；daemon 日志已出现 `/lan/sessions/.../history?main_thread=1` 的 `mainThread=1` 请求并返回主线程历史；原卡死会话 `4ae7f640-...` 已重启为 generation 3（pid `3289274`，`owed` 清空，旧 pid `2702525` 退出，新进程加载 `0.14.0-304d72c5`）。App 侧超时回退 + server fallback 继续生效。 |
 | image before/after diff | 阻塞于契约 | 官方 `@slopus/happy-agent-client@0.0.188` 的 `ToolPresentation` / fixtures 仍无 image comparison 类型；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥/服务端契约 | 官方 `/v0/artifacts` 版本目录已定义，但本地 daemon/happy-server 只有 legacy `/v1/artifacts`，`dataEncryptionKey` 在 create 时固定，CLI 无 account 私钥无法重加密；Happy Cloud 强绑定特性按用户指示暂缓。 |
 | Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | direct-chat 消息内嵌继续仅允许 `message`/`copy`/plain `https` `open`；artifact secret、cluster secret、plugin capabilities 依赖当前 daemon/server 尚未提供的能力面。 |
@@ -50,7 +50,7 @@
 ### 下一步建议顺序
 
 1. 当前本机基线是 `0.14.0-304d72c5`（CLI commit `304d72c55`，daemon pid `49165`）；clawbox-05 也已同步 `0.14.0-304d72c5`（pid `3280249`）。后续 CLI 变更按需重新部署并回归。
-2. 远端机器 `4cca6851` 已升级到 `0.14.0-304d72c5`；现有旧会话进程重启或新会话后验证服务端 `main_thread=1` 过滤与翻页。App 侧超时回退/server fallback 继续作为兜底。
+2. 远端机器 `4cca6851` 已升级到 `0.14.0-304d72c5` 并重启，服务端 `main_thread=1` 过滤已在 daemon 日志验证；原卡死会话也已重启为 generation 3。App 侧超时回退/server fallback 继续作为兜底。
 3. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
 4. 阻塞项继续等契约/密钥：image before/after diff 缺官方 presentation 字段，artifact update 需 daemon `/v0/artifacts` 版本 API + 密钥/存储方案（Happy Cloud 强绑定特性按 2026-12-29 指示暂缓）；暂缓项为 Claude 模型档位/官方目录补充、Gen UI artifact secret / cluster_secret / plugin 表单（需 daemon/server capability 面）；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
@@ -621,7 +621,7 @@
 - 2026-12-29：诊断并修复 ClaudeSession / MCP tool bridge 死锁并部署 daemon（CLI `304d72c55`）：
   - 诊断：clawbox-05 上 `cmy85d1wmqq1n012asmv850jn`（sessionUid `4ae7f640-...`，进程 `2702525`）的 main agent SQLite 停在 record 511（用户“看下进展”），之后无 assistant/tool block；`owed` 为 inference，20:44/21:38/21:53 的 send/steering 消息全部滞留在 durable queue。Claude Code 子进程 `2726735` 持续每 30s 输出 `tool_progress` heartbeat，显示它从约 20:31 起一直等待 `mcp__rig__Bash` 工具 `call_c588af70da4a4c19a08f06ae` 的结果；父进程从未记录该 tool call，也没有 Bash 子进程，确认是子进程等 MCP 结果、父进程等 provider stream 结束的互锁。
   - 修复：更新 `patches/@slopus+happy-providers+0.0.65.patch` 的 ClaudeSession——当完整 `assistant` 消息包含未通过 `stream_event` 下发的 tool_use（或 content_block_stop 丢失）时，补发 text/toolcall 事件、注册 tool bridge、写入 `lastQueryToolCalls` 并以 `done(state: "tool_call")` 结束当前推理，让 AgentBase 执行工具并 resolve MCP bridge；新增 `handledToolCallIds` / `seenAssistantMessageIds` 防重复处理并在 closeActiveQuery 清理。`providerPatches.test.ts` 增加无 stream_event 的完整 assistant Bash 调用回归用例。
-  - 验证：CLI typecheck 通过；provider patch 测试 4 passed；本地与 clawbox 的 bundle 均重建为 `0.14.0-304d72c5`。本地 launchd daemon 重启为 pid `49165`；clawbox-05 daemon 重启为 pid `3280249`（旧会话 `2702525` 未重启并已重新注册，仍为旧代码/旧卡死 turn）。远端部署前把旧补丁的 ClaudeSession 还原为 pristine 0.0.65 后由 `ensure-provider-patches` 重新应用刷新后的 patch。
+  - 验证：CLI typecheck 通过；provider patch 测试 4 passed；本地与 clawbox 的 bundle 均重建为 `0.14.0-304d72c5`。本地 launchd daemon 重启为 pid `49165`；clawbox-05 daemon 重启为 pid `3280249`。随后在 clawbox 执行重启卡死会话 `4ae7f640-...`：generation 3 accepted，新进程 pid `3289274`、状态 running、加载 `0.14.0-304d72c5`，旧 pid `2702525` 退出，Agent SQLite 的 `owed` 已清空；重启前滞留的 3 条 durable queue 消息仍在队列中（20:44 send / 21:38 steering / 21:53 steering），等待后续新消息或人工处理。远端部署前把旧补丁的 ClaudeSession 还原为 pristine 0.0.65 后由 `ensure-provider-patches` 重新应用刷新后的 patch。
 
 - 2026-12-29：排查并修复 Happy Harness 首载时 legacy history 并发阻塞（App `702bcab6b`）：
   - 根因：`onSessionVisible` 同时触发 Agent API controller 与 legacy `fetchMessages`；远端旧 daemon 忽略 `main_thread=1`，legacy 页返回 149–150 条加密条目，App 在 fallback 判断前已执行 HTTP 读取 + JS 线程 decrypt/normalize（实测曾占 4.5s 并阻塞轮询/渲染），与首屏 Agent API snapshot 争抢 relay 与 JS。即使最终 `daemonReadNeedsServerFallback` 判为 absent，这部分成本已经支付。
