@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentWireMessage, AgentWireRun } from '@slopus/happy-wire';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
-import { buildHappyHarnessRows, findHappyHarnessMessage, liveHappyHarnessRun } from './adapter';
+import { buildHappyHarnessRows, findHappyHarnessMessage, liveHappyHarnessRun, type HappyHarnessToolCallMessage } from './adapter';
 
 function message(overrides: Partial<AgentWireMessage> & Pick<AgentWireMessage, 'id' | 'role' | 'content'>): AgentWireMessage {
     return {
@@ -691,7 +691,7 @@ describe('Happy Harness transcript adapter', () => {
         const rows = buildHappyHarnessRows(state([run]));
         const opaque = rows.flatMap((row) =>
             row.kind === 'tool-section' ? row.messages : row.kind === 'message' && row.message.kind === 'tool-call' ? [row.message] : [],
-        ).filter((leaf) => leaf.opaqueBlock);
+        ).filter((leaf): leaf is HappyHarnessToolCallMessage => leaf.opaqueBlock !== undefined);
         expect(opaque.map((leaf) => leaf.opaqueBlock!.type)).toEqual(['ui', 'action', 'quick_replies']);
         expect(findHappyHarnessMessage(state([run]), 'legacy-message:opaque:0')).toMatchObject({ kind: 'tool-call' });
     });

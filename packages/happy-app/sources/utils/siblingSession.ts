@@ -159,6 +159,7 @@ export function buildSiblingSpawnOptions(
         machineId: snapshot.machineId,
         directory: snapshot.directory,
         agent,
+        profileId: snapshot.profileId,
         ...(environmentVariables ? { environmentVariables } : {}),
         ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
         ...(sandboxConfig ? { sandboxConfig } : {}),

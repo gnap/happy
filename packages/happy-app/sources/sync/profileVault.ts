@@ -1,11 +1,13 @@
 /**
  * App-side profile vault publishing.
  *
- * The App remains the source of truth for profiles, and keeps sending the selected profile's env on
- * every message as before. This module only adds the relay-published snapshot that lets daemons
- * use *other* profiles when spawning sub-agents: it generates a fresh data-encryption key, wraps it
- * once for each daemon that has published a vault public key (verified with the machine key) and
- * once for the account, encrypts the snapshot, and signs the envelope with the account signing key.
+ * The App remains the source of truth for profiles. Daemons that advertise `profileIdResolution`
+ * and have a published snapshot covering this machine resolve spawn/restart/message profiles by
+ * `profileId`; the App only sends the selected profile's env as a fallback when that is not
+ * guaranteed. This module builds the relay-published snapshot: it generates a fresh
+ * data-encryption key, wraps it once for each daemon that has published a vault public key
+ * (verified with the machine key) and once for the account, encrypts the snapshot, and signs the
+ * envelope with the account signing key.
  */
 import type { AIBackendProfile } from './settings';
 import { agyAuthReferenceAccountIdFromPlaceholder, codexAuthReferenceAccountIdFromPlaceholder, getProfileEnvironmentVariables } from './settings';

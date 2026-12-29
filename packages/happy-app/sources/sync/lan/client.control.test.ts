@@ -159,6 +159,19 @@ describe('restartAskBody', () => {
         expect(restartAskBody({ requiresDesktop: true, generation: 4, expectAccepted: true }))
             .toEqual({ requiresDesktop: true, generation: 4, expect: 'accepted' });
     });
+
+    it('prefers a profileId and only carries env with the fallback flag', () => {
+        expect(restartAskBody({ profileId: 'profile-1' })).toEqual({ profileId: 'profile-1' });
+        expect(restartAskBody({
+            profileId: 'profile-1',
+            profileEnvFallback: true,
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'fallback' },
+        })).toEqual({
+            profileId: 'profile-1',
+            profileEnvFallback: true,
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'fallback' },
+        });
+    });
 });
 
 describe('restartSessionAt', () => {
