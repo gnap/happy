@@ -31,7 +31,7 @@ import { HappyHarnessLegacyReadDeferrals, happyHarnessLegacyReadGate } from './a
 import type { MessageMeta } from './typesMessageMeta';
 import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { Profile, profileParse } from './profile';
-import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, type PersistedLanWindow } from './persistence';
+import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, loadRelayDirectoryMachineIds, saveRelayDirectoryMachineIds, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
 import { initializeTracking, tracking } from '@/track';
 import { parseToken } from '@/utils/parseToken';
@@ -57,6 +57,7 @@ import { RelayHub, relayHubUrl, type HubMachine, type SocketLike } from './lan/r
 import { fetchRelayRoutes } from './relayRoutes';
 import type { RelayDirectoryEntry } from './lan/relayDirectory';
 import { normalizeChannelPriority, pickChannel } from './lan/channelOrder';
+import { selectRelayRosterEndpoints } from './lan/relayRoster';
 import { federationKeysFor } from './lan/federationKeys';
 import { channelEnabled, enabledChannels } from '@/utils/enabledChannels';
 import { channelDrivers as buildChannelDrivers, relayOriginFrom } from './channels/measure';
@@ -697,6 +698,8 @@ class Sync {
         onRetryWanted: () => { this.reconcileAgentWireStreams(); },
         log: (message) => { log.log(message); },
     });
+    /** Machine ids the relay held in the last named directory this App saw. */
+    private relayDirectoryKnownIds = new Set<string>();
     /** Legacy history reads held while a cold Happy Harness Agent API snapshot is loading. */
     private legacyReadDeferrals = new HappyHarnessLegacyReadDeferrals(
         (sessionId) => { this.getMessagesSync(sessionId).invalidate(); },
@@ -1365,6 +1368,9 @@ class Sync {
         // Must not await here or init never completes and UI stays black (setInitState never runs).
         void preloadSessionCacheDB();
         void preloadSessionsListCache();
+        for (const machineId of loadRelayDirectoryMachineIds()) {
+            this.relayDirectoryKnownIds.add(machineId);
+        }
 
         // Subscribe to updates
         this.subscribeToUpdates();
@@ -9296,11 +9302,19 @@ class Sync {
             return 0;
         }
         const routes = this.daemonRoutesEnabled();
+        const state = storage.getState();
+        // Every stored relay route starts a two-request challenge/session handshake on the same
+        // host. Narrow the roster fan-out to machines the relay actually holds (or held at the
+        // last cold start) so stale routes cannot queue the session token behind them.
+        const currentLive = Object.keys(state.relayDirectory);
+        const liveMachineIds = new Set(currentLive.length > 0 ? currentLive : this.relayDirectoryKnownIds);
         const answers = await listSessionsOverLan({
             accountPublicKey,
             // Resolved per machine: a key only answers its own machine's challenge.
             machineKeyFor: (machineId) => this.getMachineKey(machineId),
-            relays: routes.relay ? Object.values(storage.getState().relayEndpoints) : [],
+            relays: routes.relay
+                ? selectRelayRosterEndpoints(Object.values(state.relayEndpoints), liveMachineIds)
+                : [],
             browseLan: routes.lan,
             // Where this App is already holding a machine on this network: a live LAN socket sits at
             // an address that answered, and that address serves a roster the same way — which is what
@@ -9700,6 +9714,25 @@ class Sync {
         // same one — the tag is a hash, and only the machine's key turns it back into a machine.
         const named = entries.map((entry) => entry.machineId.slice(0, 8)).join(' ');
         log.log(`📡 relay directory: ${this.relayDirectoryRaw.length} machine(s) held by the relay, ${entries.length} named, ${unknownTags.length} unnamed${named ? ` — ${named}` : ''}`);
+        const machineIds = entries.map((entry) => entry.machineId);
+        // A raw directory whose tags cannot be named yet is not an empty directory — wait for the
+        // key derivation to map it rather than clearing the hint the next cold start uses.
+        const authoritative = this.relayDirectoryRaw.length === 0 || entries.length > 0;
+        if (authoritative) {
+            const known = this.relayDirectoryKnownIds;
+            const hasNewlyLive = known.size > 0 && machineIds.some((machineId) => !known.has(machineId));
+            const changed = machineIds.length !== known.size
+                || machineIds.some((machineId) => !known.has(machineId));
+            if (changed) {
+                saveRelayDirectoryMachineIds(machineIds);
+                this.relayDirectoryKnownIds = new Set(machineIds);
+            }
+            if (hasNewlyLive) {
+                // A machine that was not in the last directory just came up; its stored route was
+                // skipped by the startup roster, so ask again for what it owns.
+                this.refreshRosterSoon();
+            }
+        }
         storage.getState().applyRelayDirectory(entries, unknownTags);
         this.reconcileDaemonSockets();
         this.scheduleProfileVaultPublish();
