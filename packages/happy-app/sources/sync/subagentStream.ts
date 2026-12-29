@@ -72,3 +72,32 @@ export function withoutSubagentSidechains(
     if (flavor !== 'happy-agent' && flavor !== 'happy') return [...messages];
     return messages.filter((message) => !message.isSidechain);
 }
+
+/** Whether a page carries any main-thread conversational message, not only sidechain/events. */
+export function hasMainTranscriptContent(
+    messages: readonly { role: string; isSidechain?: boolean }[],
+): boolean {
+    return messages.some((message) =>
+        message.isSidechain !== true && (message.role === 'user' || message.role === 'agent')
+    );
+}
+
+/**
+ * A Happy Harness daemon log page can consist only of recent sub-agent sidechain entries. The
+ * main transcript filters those out, so the page is real but carries nothing the main conversation
+ * can show. When the server has history for the session, that read should fall through to the
+ * server instead of treating the empty main page as the whole conversation.
+ */
+export function daemonReadNeedsServerFallback(input: {
+    flavor: string | null | undefined;
+    page: readonly { role: string; isSidechain?: boolean }[];
+    held: readonly { kind: string; event?: { type?: string } | null }[];
+    serverSeq: number;
+}): boolean {
+    if (input.flavor !== 'happy-agent' && input.flavor !== 'happy') return false;
+    if (input.serverSeq <= 0) return false;
+    if (hasMainTranscriptContent(input.page)) return false;
+    return !input.held.some((message) =>
+        message.kind !== 'agent-event' || message.event?.type !== 'ready'
+    );
+}

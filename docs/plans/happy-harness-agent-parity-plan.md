@@ -595,3 +595,9 @@
   - App 在 spawn/restart/message metadata 写入 `profileId` 一等字段；只有 daemon 无法从已发布 vault 解析 profile 时才发送该 profile 环境变量，并以 fallback 标记让 daemon 优先采用较新本地编辑。
   - CLI 将 `profileId` 作为 spawn/restart 输入并广告 `profileIdResolution` 能力；所有 runner 与消息处理（Happy Harness、Claude、Codex、Cursor、ACP）优先用 daemon vault 解析 profile，vault 不可用时保持 App env fallback；daemon restart 通过 `HAPPY_INITIAL_PROFILE_ID` 恢复 profile，避免重启后显示 no profile。
   - 验证：CLI 补充 `fetchSessionProfileMeta`/`lanServer`/`runHappyAgent.integration` 覆盖，App 补充 control/profileVault/相关 integration 覆盖；隔离本地 daemon 验证正常，随后本地 daemon 部署最新 CLI。
+
+- 2026-12-29：修复 dev app Agent API loading 卡住与 sidechain-only history 翻页污染：
+  - 根因（`cmy85d1wmqq1n012asmv850jn` / App row `4ae7f640-...`）：daemon 日志 tail 149 条中 148 条为 subagent sidechain、仅 1 条 ready event；App 主 transcript 过滤后为空。旧 daemon 不支持 main-thread 过滤，App 又因 daemon 读取返回“成功”而不回退 server；同时 Happy Harness 模式等待慢 relay Agent API snapshot（实测约 24s），期间显示 loading。
+  - App：`happyHarnessTranscriptMode` 支持 `loadingTimedOut`，SessionView 等待 Agent API snapshot 超过 `HAPPY_HARNESS_TRANSCRIPT_LOADING_TIMEOUT_MS`（2s）后回退 legacy transcript，snapshot 到达后恢复 Agent API 视图；Happy Harness 主会话 LAN 读默认带 `main_thread=1`（子 Agent 读继续独立使用 `subagent=`）；若旧 daemon 仍返回仅 sidechain 的页面且 server 有历史，App 将本次 daemon 读视为 absent 并在同一 tick 回退 server。
+  - CLI：LAN `/lan/sessions/:id/history` 与 `/lan/tags/:tag/history` 接受 `main_thread`/`mainThread` 并转发至 `readSessionLogPage({ mainThread: true })`，在页预算前过滤 subagent 流；`lanServer.test.ts` 与 `sessionLog.test.ts` 覆盖。
+  - 验证：App typecheck + full unit 166 files / 1678 passed（57 skipped），定向 4 files / 35 passed；CLI `lanServer.test.ts` + `sessionLog.test.ts` 165 passed（1 skipped），build 通过；CLI commit `1c646e897`、App commit `5c31d8b76`。本地 daemon 已重建部署 `0.14.0-1c646e89`（pid 41940）；远端 daemon `4cca6851` 若仍为旧版则由 App server fallback 兜底，后续需同步升级以启用服务端 main-thread 过滤。

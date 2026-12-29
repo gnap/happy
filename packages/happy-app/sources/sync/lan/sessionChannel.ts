@@ -351,6 +351,12 @@ export async function readSessionOverLan(options: {
      */
     subagent?: string;
     /**
+     * Read main-thread entries only. Happy Harness sub-agent streams live in the same log beside
+     * the main conversation; excluding them before the page budget is applied keeps a busy child
+     * from consuming main-history pages.
+     */
+    mainThread?: boolean;
+    /**
      * Whether the reader already holds this entry. A daemon page is bounded but whole — it can be
      * hundreds of entries when only a handful are new — and decrypting and normalising the rest
      * is the cost of a read measured in seconds. The envelope carries id/localId in the clear, so
@@ -397,7 +403,7 @@ export async function readSessionOverLan(options: {
          * stale mid-read fail the read instead of being replaced underneath it.
          */
         const request = async (page: typeof options.page) => {
-            const query: { since?: string; before?: string; subagent?: string; site?: string; fromN?: number; toN?: number } = {
+            const query: { since?: string; before?: string; subagent?: string; mainThread?: boolean; site?: string; fromN?: number; toN?: number } = {
                 ...(page.kind === 'follow'
                     ? { since: page.cursor }
                     : page.kind === 'older'
@@ -406,6 +412,7 @@ export async function readSessionOverLan(options: {
                             ? { site: page.site, fromN: page.fromN, toN: page.toN }
                             : {}),
                 ...(options.subagent !== undefined ? { subagent: options.subagent } : {}),
+                ...(options.mainThread === true && options.subagent === undefined ? { mainThread: true } : {}),
             };
             // Acquired outside the try: a rejected *proof* is a credential problem, not a token
             // problem, and treating it as one would answer a wrong machine key with a second

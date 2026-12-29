@@ -26,7 +26,7 @@ import { Platform, AppState, InteractionManager, type AppStateStatus } from 'rea
 import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
-import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
+import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
 import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { Profile, profileParse } from './profile';
@@ -5367,6 +5367,12 @@ class Sync {
         return this.serverAxisSeq(sessionId, session?.seq ?? 0) > 0;
     }
 
+    /** Happy Harness keeps sub-agent streams in the same file; read the main thread separately. */
+    private mainThreadReadFor(sessionId: string): boolean {
+        const flavor = getSession(sessionId)?.metadata?.flavor;
+        return flavor === 'happy-agent' || flavor === 'happy';
+    }
+
     /**
      * Scrolls back one page through the daemon's log.
      *
@@ -5406,6 +5412,7 @@ class Sync {
                     machineKey,
                     encryption: this.encryption,
                     page: { kind: 'older', before: link.older },
+                    ...(this.mainThreadReadFor(sessionId) ? { mainThread: true } : {}),
                     connection: link.connection,
                     candidates: this.readCandidates(link.machineId, [link.connection.route]),
                 });
@@ -6813,6 +6820,7 @@ class Sync {
             encryption: this.encryption,
             page,
             ...(subagent !== undefined ? { subagent } : {}),
+            ...(subagent === undefined && this.mainThreadReadFor(sessionId) ? { mainThread: true } : {}),
             connection: link?.connection ?? this.lanMachineConnections.get(machineId),
             candidates: this.readCandidates(machineId, this.readRoutes(sessionId, machineId)),
         });
@@ -6903,6 +6911,7 @@ class Sync {
                 machineKey,
                 encryption: this.encryption,
                 page,
+                ...(this.mainThreadReadFor(sessionId) ? { mainThread: true } : {}),
                 connection,
                 candidates,
                 // Known entries are skipped only for a read that extends the held window. A tail
@@ -11681,6 +11690,21 @@ class Sync {
                 ? `📡 fetchMessages: on LAN — read ${read.messages.length} message(s), ${read.decryptedCount}/${read.total} decrypted`
                 : '📡 fetchMessages: on LAN — no page from the daemon this tick'
         );
+        const session = getSession(sessionId);
+        if (read && daemonReadNeedsServerFallback({
+            flavor: session?.metadata?.flavor,
+            page: read.messages,
+            held: getSessionMessages(sessionId)?.messages ?? [],
+            serverSeq: this.serverAxisSeq(sessionId, session?.seq ?? 0),
+        })) {
+            // A Happy Harness daemon tail can be only sub-agent sidechain entries. The main
+            // transcript filters those out, so treat the page as absent for this read and let
+            // fetchMessages fall through to the server's durable history in the same tick.
+            this.stopDaemonPolling(sessionId);
+            this.daemonReadOutcome.set(sessionId, 'absent');
+            log.log(`📡 fetchMessages: daemon page for ${sessionId} has no main transcript; switching this read to the server`);
+            return false;
+        }
         // Polling is the fallback, not the mechanism. A socket that is up pushes `log-grew` the
         // moment anything is written to the log, so a tick would only re-ask a question already
         // answered — that is what made this run a full read twice a second forever.
