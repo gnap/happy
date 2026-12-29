@@ -112,6 +112,14 @@ describe('resolveSessionModelIdentity', () => {
         }).mismatch).toBe(false);
     });
 
+    it('does not color a configured profile tier resolved through its environment', () => {
+        expect(resolveSessionModelIdentity({
+            usageModel: 'GLM-5.3-FP8',
+            modelKey: 'GLM-5.3-FP8',
+            configuredModel: 'opus',
+        }).mismatch).toBe(false);
+    });
+
     it('flags a concrete version downgrade', () => {
         expect(resolveSessionModelIdentity({
             usageModel: 'claude-opus-4-8',

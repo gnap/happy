@@ -39,7 +39,7 @@ import { NewSessionTargetMenu, type TargetMenuAnchor, type TargetMenuItem } from
 import { newSessionLaunchState } from '@/utils/newSessionLaunch';
 import { useEnvironmentVariables, resolveEnvVarSubstitution, extractEnvVarReferences } from '@/hooks/useEnvironmentVariables';
 import { formatPathRelativeToHome } from '@/utils/sessionUtils';
-import { resolveAbsolutePath } from '@/utils/pathUtils';
+import { normalizeWorkspacePath, resolveAbsolutePath } from '@/utils/pathUtils';
 import { MultiTextInput } from '@/components/MultiTextInput';
 import { machineIsReachable } from '@/utils/machineUtils';
 import { StatusDot } from '@/components/StatusDot';
@@ -672,25 +672,40 @@ function NewSessionWizard() {
     const [isCreating, setIsCreating] = React.useState(false);
     const [showAdvanced, setShowAdvanced] = React.useState(false);
 
+    // Route params seed the dialog once. They must not re-apply when the person edits a field
+    // afterwards: a sibling chat's prefill is a starting point, not a lock, and keeping the
+    // original path after the workspace picker changed it was exactly what made edits look ignored.
+    const appliedMachineParamRef = React.useRef<string | null>(null);
+    const appliedPathParamRef = React.useRef<string | null>(null);
+
     // Handle machineId route param from picker screens (main's navigation pattern)
     React.useEffect(() => {
         if (typeof machineIdParam !== 'string' || machines.length === 0) {
+            return;
+        }
+        if (appliedMachineParamRef.current === machineIdParam) {
             return;
         }
         const canonical = canonicalMachineId(machineIdParam, machineChoices);
         if (!canonical || !machines.some(m => m.id === canonical)) {
             return;
         }
+        appliedMachineParamRef.current = machineIdParam;
         if (canonical !== selectedMachineId) {
             setSelectedMachineId(canonical);
-            const bestPath = getRecentPathForMachine(
-                canonical,
-                recentMachinePaths,
-                machineChoiceFor(canonical, machineChoices)?.machineIds,
-            );
-            setSelectedPath(bestPath);
+            // A sibling prefill may name both the machine and an explicit directory; keep that
+            // directory. Only a picker route that named no path falls back to a recent one.
+            const explicitPath = typeof pathParam === 'string' ? pathParam.trim() : '';
+            if (!explicitPath) {
+                const bestPath = getRecentPathForMachine(
+                    canonical,
+                    recentMachinePaths,
+                    machineChoiceFor(canonical, machineChoices)?.machineIds,
+                );
+                setSelectedPath(bestPath);
+            }
         }
-    }, [machineIdParam, machines, machineChoices, recentMachinePaths, selectedMachineId]);
+    }, [machineIdParam, machines, machineChoices, recentMachinePaths, selectedMachineId, pathParam]);
 
     // Handle path route param from picker screens (main's navigation pattern)
     React.useEffect(() => {
@@ -698,10 +713,12 @@ function NewSessionWizard() {
             return;
         }
         const trimmedPath = pathParam.trim();
-        if (trimmedPath && trimmedPath !== selectedPath) {
-            setSelectedPath(trimmedPath);
+        if (!trimmedPath || appliedPathParamRef.current === trimmedPath) {
+            return;
         }
-    }, [pathParam, selectedPath]);
+        appliedPathParamRef.current = trimmedPath;
+        setSelectedPath(trimmedPath);
+    }, [pathParam]);
 
     // Path selection state - initialize with formatted selected path
 
@@ -1260,12 +1277,15 @@ function NewSessionWizard() {
                 undefined,
                 { placeholder: '~/project', confirmText: t('common.ok') },
             ).then((value) => {
-                if (value?.trim()) setSelectedPath(value.trim());
+                const normalized = value?.trim()
+                    ? normalizeWorkspacePath(value, selectedMachine?.metadata?.homeDir)
+                    : '';
+                if (normalized) setSelectedPath(normalized);
             });
             return;
         }
         setSelectedPath(key);
-    }, [targetMenu, recentMachinePaths, machineChoices]);
+    }, [targetMenu, recentMachinePaths, machineChoices, selectedMachine?.metadata?.homeDir]);
 
     // Session creation
     const handleCreateSession = React.useCallback(async () => {
@@ -1281,11 +1301,22 @@ function NewSessionWizard() {
         setIsCreating(true);
 
         try {
-            let actualPath = selectedPath;
+            // One canonical directory crosses the wire: a `~`, `$HOME` or trailing-slash spelling
+            // is expanded against the selected machine's home before the daemon sees it.
+            const normalizedSelectedPath = normalizeWorkspacePath(
+                selectedPath,
+                selectedMachine?.metadata?.homeDir,
+            );
+            if (!normalizedSelectedPath) {
+                Modal.alert(t('common.error'), t('newSession.noPathSelected'));
+                setIsCreating(false);
+                return;
+            }
+            let actualPath = normalizedSelectedPath;
 
             // Handle worktree creation
             if (sessionType === 'worktree') {
-                const worktreeResult = await createWorktree(selectedMachineId, selectedPath);
+                const worktreeResult = await createWorktree(selectedMachineId, normalizedSelectedPath);
 
                 if (!worktreeResult.success) {
                     if (worktreeResult.error === 'Not a Git repository') {
@@ -1301,7 +1332,7 @@ function NewSessionWizard() {
             }
 
             // Save settings.
-            const updatedPaths = [{ machineId: selectedMachineId, path: selectedPath }, ...recentMachinePaths.filter(rp => rp.machineId !== selectedMachineId)].slice(0, 10);
+            const updatedPaths = [{ machineId: selectedMachineId, path: normalizedSelectedPath }, ...recentMachinePaths.filter(rp => rp.machineId !== selectedMachineId)].slice(0, 10);
             sync.applySettings({
                 recentMachinePaths: updatedPaths,
                 lastUsedProfile: selectedProfileId,

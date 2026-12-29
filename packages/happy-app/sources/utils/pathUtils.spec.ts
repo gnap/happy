@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveAbsolutePath, resolvePath } from './pathUtils';
+import { formatPathRelativeToHome, normalizeWorkspacePath, resolveAbsolutePath, resolvePath } from './pathUtils';
 
 describe('pathUtils', () => {
     describe('resolveAbsolutePath', () => {
@@ -222,5 +222,32 @@ describe('pathUtils', () => {
             expect(resolveAbsolutePath('/absolute/path', macHomeDir)).toBe('/absolute/path');
             expect(resolveAbsolutePath('./relative', macHomeDir)).toBe('./relative');
         });
+    });
+});
+describe('normalizeWorkspacePath', () => {
+    it('expands ~ and $HOME spellings to one absolute path', () => {
+        expect(normalizeWorkspacePath('~/project/', '/Users/steve')).toBe('/Users/steve/project');
+        expect(normalizeWorkspacePath('$HOME/project', '/Users/steve')).toBe('/Users/steve/project');
+        expect(normalizeWorkspacePath('${HOME}/project', '/Users/steve')).toBe('/Users/steve/project');
+        expect(normalizeWorkspacePath(' /Users/steve/project/ ', '/Users/steve')).toBe('/Users/steve/project');
+    });
+
+    it('keeps the home separator for Windows-style home paths', () => {
+        expect(normalizeWorkspacePath('$HOME\\project', 'C:\\Users\\steve')).toBe('C:\\Users\\steve\\project');
+        expect(normalizeWorkspacePath('~\\project', 'C:\\Users\\steve')).toBe('C:\\Users\\steve\\project');
+    });
+
+    it('keeps absolute paths outside home unchanged apart from trailing separators', () => {
+        expect(normalizeWorkspacePath('/opt/project/', '/Users/steve')).toBe('/opt/project');
+        expect(normalizeWorkspacePath('/Users/steve2', '/Users/steve')).toBe('/Users/steve2');
+    });
+});
+
+describe('formatPathRelativeToHome', () => {
+    it('uses ~ only at a separator boundary', () => {
+        expect(formatPathRelativeToHome('/Users/steve', '/Users/steve')).toBe('~');
+        expect(formatPathRelativeToHome('/Users/steve/Projects', '/Users/steve')).toBe('~/Projects');
+        expect(formatPathRelativeToHome('/Users/steve2', '/Users/steve')).toBe('/Users/steve2');
+        expect(formatPathRelativeToHome('/Users/steve/Projects/', '/Users/steve/')).toBe('~/Projects');
     });
 });

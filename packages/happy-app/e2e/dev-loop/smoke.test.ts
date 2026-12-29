@@ -952,9 +952,47 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(final).toBeVisible();
 });
 
-test('holding a compact tool row lifts its subject for copy', async ({ context, page }) => {
+test('desktop messages select text with the mouse instead of the touch hold menu', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto('/dev/messages-demo');
+    await expect(page.getByText('Can you help me debug my application and make some improvements?')).toBeVisible({ timeout: 60_000 });
+
+    // Holding the mouse on a message must not lift the iOS hold card.
+    const bubble = page.getByTestId('user-message-bubble-user-1');
+    const bubbleBox = await bubble.boundingBox();
+    expect(bubbleBox).not.toBeNull();
+    const text = page.getByText('Can you help me debug my application and make some improvements?');
+    const textBox = await text.boundingBox();
+    expect(textBox).not.toBeNull();
+    const startX = textBox!.x + 4;
+    const endX = Math.min(textBox!.x + textBox!.width - 4, textBox!.x + 280);
+    const lineY = textBox!.y + textBox!.height / 2;
+    await page.mouse.move(startX, lineY);
+    await page.mouse.down();
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId('message-lift-card')).toHaveCount(0);
+    await page.mouse.move(endX, lineY, { steps: 14 });
+    await page.mouse.up();
+    const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+    expect(selected.length).toBeGreaterThan(0);
+    expect(selected).toContain('Can you help me');
+    await screenshot(page, 'desktop-message-selection');
+
+    // The quick whole-message copy stays on desktop.
+    await page.getByTestId('user-message-copy-user-1').click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        'Can you help me debug my application and make some improvements?',
+    );
+    await expect(bubble).toBeVisible();
+    expect(bubbleBox!.width).toBeGreaterThan(0);
+});
+
+test('holding a compact tool row copies its subject without the touch hold menu', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.goto('/dev/turn-fold-baseline');
     await expect(page.getByTestId('agent-turn-traces')).toBeVisible({ timeout: 60_000 });
     await page.getByTestId('agent-turn-traces').click();
@@ -967,9 +1005,9 @@ test('holding a compact tool row lifts its subject for copy', async ({ context, 
     await page.mouse.down();
     await page.waitForTimeout(700);
     await page.mouse.up();
-    await expect(page.getByTestId('message-lift-card')).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId('message-lift-card')).toContainText('CacheTests.swift');
-    await screenshot(page, 'turnfold-baseline-web-tool-hold');
+    await expect(page.getByTestId('message-lift-card')).toHaveCount(0);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('CacheTests.swift');
+    await screenshot(page, 'turnfold-baseline-web-tool-copy');
 });
 
 test('turn fold baseline keeps tool-only and running turns from collapsing', async ({ context, page }) => {

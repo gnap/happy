@@ -28,6 +28,7 @@ import { Modal } from '@/modal';
 import { compactionNoticeSubject } from '@/utils/compactionNotice';
 import { AttachmentPreviewModal, isImageAttachment } from './AttachmentPreviewModal';
 import { AttachmentFileCard } from './AttachmentFileCard';
+import { usesMouseTextSelection } from '@/utils/platform';
 import {
   failureActionForMessage,
   failureResolutionFromMetadata,
@@ -76,6 +77,7 @@ export const MessageView = React.memo(function MessageView(props: {
 }) {
   const [hovered, setHovered] = React.useState(false);
   const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
+  const mouseSelection = usesMouseTextSelection();
   const showTime = Platform.OS !== 'web' || hovered;
   const hoverProps = Platform.OS === 'web'
     ? ({
@@ -86,6 +88,12 @@ export const MessageView = React.memo(function MessageView(props: {
   const containerRef = React.useRef<View>(null);
   const onLongPressCopy = React.useCallback(async (text: string, eventOrAnchor: any) => {
     if (!text) return;
+    // Desktop's pointer selection owns messages; a held tool row keeps its quick subject copy
+    // without opening the touch hold card.
+    if (mouseSelection) {
+      await Clipboard.setStringAsync(text);
+      return;
+    }
     // A code block's long press belongs to native text selection, not the message hold.
     if (codeBlockTouchedRecently()) return;
     hapticsLight();
@@ -117,7 +125,7 @@ export const MessageView = React.memo(function MessageView(props: {
       }
     }
     setHold({ text, anchor, snapshot });
-  }, []);
+  }, [mouseSelection]);
   if (props.message.kind === 'tool-call') {
     const name = (props.message as any).tool?.name;
     if (name === 'TaskCreate' || name === 'TaskUpdate' || name === 'TaskGet' || name === 'TaskList') {
@@ -141,14 +149,16 @@ export const MessageView = React.memo(function MessageView(props: {
           failureSwitchTarget={props.failureSwitchTarget}
         />
       </View>
-      <MessageHoldOverlay
-        visible={hold !== null}
-        text={hold?.text ?? ''}
-        anchor={hold?.anchor ?? { x: 0, y: 0, width: 0, height: 0 }}
-        snapshot={hold?.snapshot}
-        align={props.message.kind === 'user-text' ? 'right' : 'left'}
-        onClose={() => setHold(null)}
-      />
+      {!mouseSelection && (
+        <MessageHoldOverlay
+          visible={hold !== null}
+          text={hold?.text ?? ''}
+          anchor={hold?.anchor ?? { x: 0, y: 0, width: 0, height: 0 }}
+          snapshot={hold?.snapshot}
+          align={props.message.kind === 'user-text' ? 'right' : 'left'}
+          onClose={() => setHold(null)}
+        />
+      )}
     </View>
   );
 });
@@ -225,7 +235,10 @@ function UserTextBlock(props: {
   const { theme } = useUnistyles();
   const outbox = useOutboxEntry(props.message.localId);
   const onFilePress = useFilePress(props.sessionId);
+  const mouseSelection = usesMouseTextSelection();
   const copyText = props.message.displayText || props.message.text || '';
+  const [copied, setCopied] = React.useState(false);
+  const copiedTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const bubbleRef = React.useRef<View>(null);
   const handleLongPress = React.useCallback((event: any) => {
     const node = bubbleRef.current;
@@ -262,84 +275,129 @@ function UserTextBlock(props: {
     }
   }, [props.message.localId]);
 
+  const copyMessage = React.useCallback(async () => {
+    if (!copyText) return;
+    await Clipboard.setStringAsync(copyText);
+    setCopied(true);
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), 1600);
+  }, [copyText]);
+
+  React.useEffect(() => () => {
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+  }, []);
+
   const isQueued = props.queued === true;
+  const bubbleStyle = [styles.userMessageBubble, isSending && styles.userMessageBubbleSending, isQueued && styles.userMessageBubbleQueued];
+  const bubbleBody = (
+    <>
+      {props.message.meta?.origin === 'peer' && (
+        <Text style={styles.peerMessageLabel}>{t('session.peerMessage')}</Text>
+      )}
+      {props.message.files && props.message.files.length > 0 && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
+          {props.message.files.map((file, i) => (
+            isImageAttachment(file) ? (
+              <Pressable
+                key={i}
+                testID={`user-attachment-image-${i}`}
+                accessibilityRole="button"
+                accessibilityLabel={file.name || t('files.file')}
+                onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
+                style={({ pressed }) => [{ borderRadius: 8, overflow: 'hidden', opacity: pressed ? 0.8 : 1 }]}
+              >
+                <Image
+                  source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
+                  style={{ width: 120, height: 120, borderRadius: 8 }}
+                  contentFit="cover"
+                />
+              </Pressable>
+            ) : (
+              <AttachmentFileCard
+                key={i}
+                testID={`user-attachment-file-${i}`}
+                file={file}
+                sessionId={props.sessionId}
+                sending={isSending}
+              />
+            )
+          ))}
+        </View>
+      )}
+      <MarkdownView
+        markdown={copyText}
+        onOptionPress={handleOptionPress}
+        onFilePress={onFilePress}
+        selectable={mouseSelection}
+      />
+      {/* Telegram's own-bubble foot: the clock, time and delivery mark
+          stay inside the bubble, after the words. */}
+      <View style={styles.userFoot}>
+        <Text style={styles.userFootTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
+        {isFailed ? (
+          <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
+            <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
+          </Pressable>
+        ) : isQueued ? (
+          <View style={styles.userDeliveryMark}>
+            <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
+          </View>
+        ) : isSending ? (
+          <View style={styles.userDeliveryMark}>
+            <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
+          </View>
+        ) : isAcked ? (
+          <View style={styles.userDeliveryMark}>
+            <Ionicons name="checkmark" size={13} color={theme.colors.textSecondary} />
+          </View>
+        ) : (
+          <View style={styles.userDeliveryMark}>
+            <Ionicons name="checkmark-done" size={15} color={theme.colors.textSecondary} />
+          </View>
+        )}
+        {mouseSelection && (
+          <Pressable
+            testID={`user-message-copy-${props.message.id}`}
+            onPress={() => { void copyMessage(); }}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.copy')}
+            style={({ pressed }) => [styles.userDeliveryMark, { opacity: pressed ? 0.45 : 0.7 }]}
+          >
+            <Ionicons
+              name={copied ? 'checkmark-outline' : 'copy-outline'}
+              size={12}
+              color={copied ? theme.colors.success : theme.colors.textSecondary}
+            />
+          </Pressable>
+        )}
+      </View>
+    </>
+  );
   return (
     <View style={[styles.userMessageContainer, isQueued && styles.userMessageContainerQueued]}>
       <View style={styles.userMessageRow}>
-        <Pressable
-          ref={bubbleRef}
-          testID={`user-message-bubble-${props.message.id}`}
-          accessibilityState={{ busy: isQueued || undefined }}
-          onLongPress={handleLongPress}
-          delayLongPress={400}
-          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, isQueued && styles.userMessageBubbleQueued]}
-        >
-          {props.message.meta?.origin === 'peer' && (
-            <Text style={styles.peerMessageLabel}>{t('session.peerMessage')}</Text>
-          )}
-          {props.message.files && props.message.files.length > 0 && (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
-              {props.message.files.map((file, i) => (
-                isImageAttachment(file) ? (
-                  <Pressable
-                    key={i}
-                    testID={`user-attachment-image-${i}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={file.name || t('files.file')}
-                    onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
-                    style={({ pressed }) => [{ borderRadius: 8, overflow: 'hidden', opacity: pressed ? 0.8 : 1 }]}
-                  >
-                    <Image
-                      source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
-                      style={{ width: 120, height: 120, borderRadius: 8 }}
-                      contentFit="cover"
-                    />
-                  </Pressable>
-                ) : (
-                  <AttachmentFileCard
-                    key={i}
-                    testID={`user-attachment-file-${i}`}
-                    file={file}
-                    sessionId={props.sessionId}
-                    sending={isSending}
-                  />
-                )
-              ))}
-            </View>
-          )}
-          <MarkdownView
-            markdown={copyText}
-            onOptionPress={handleOptionPress}
-            onFilePress={onFilePress}
-            selectable={false}
-          />
-          {/* Telegram's own-bubble foot: the clock, time and delivery mark
-              stay inside the bubble, after the words. */}
-          <View style={styles.userFoot}>
-            <Text style={styles.userFootTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
-            {isFailed ? (
-              <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
-                <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
-              </Pressable>
-            ) : isQueued ? (
-              <View style={styles.userDeliveryMark}>
-                <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
-              </View>
-            ) : isSending ? (
-              <View style={styles.userDeliveryMark}>
-                <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
-              </View>
-            ) : isAcked ? (
-              <View style={styles.userDeliveryMark}>
-                <Ionicons name="checkmark" size={13} color={theme.colors.textSecondary} />
-              </View>
-            ) : (
-              <View style={styles.userDeliveryMark}>
-                <Ionicons name="checkmark-done" size={15} color={theme.colors.textSecondary} />
-              </View>
-            )}
+        {mouseSelection ? (
+          <View
+            ref={bubbleRef}
+            testID={`user-message-bubble-${props.message.id}`}
+            accessibilityState={{ busy: isQueued || undefined }}
+            style={bubbleStyle}
+          >
+            {bubbleBody}
           </View>
-        </Pressable>
+        ) : (
+          <Pressable
+            ref={bubbleRef}
+            testID={`user-message-bubble-${props.message.id}`}
+            accessibilityState={{ busy: isQueued || undefined }}
+            onLongPress={handleLongPress}
+            delayLongPress={400}
+            style={bubbleStyle}
+          >
+            {bubbleBody}
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -376,6 +434,7 @@ function AgentTextBlock(props: {
 }) {
   const { theme } = useUnistyles();
   const onFilePress = useFilePress(props.sessionId);
+  const mouseSelection = usesMouseTextSelection();
   const blockRef = React.useRef<View>(null);
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title);
@@ -411,22 +470,17 @@ function AgentTextBlock(props: {
     );
   }
 
-  return (
-    <Pressable
-      ref={blockRef}
-      testID={`agent-message-block-${props.message.id}`}
-      onLongPress={handleLongPress}
-      delayLongPress={400}
-      style={[styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }]}
-    >
+  const blockStyle = [styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }];
+  const blockBody = (
+    <>
       {/* The hold menu carries Copy and Select; Select opens the in-place
-          selection card, not a pushed page. */}
+          selection card, not a pushed page. Desktop selects in place instead. */}
       <View style={props.hideCopy ? styles.happyClosingBody : undefined}>
         <MarkdownView
           markdown={props.message.text}
           onOptionPress={handleOptionPress}
           onFilePress={onFilePress}
-          selectable={false}
+          selectable={mouseSelection}
         />
       </View>
       {!props.hideCopy && (
@@ -445,6 +499,25 @@ function AgentTextBlock(props: {
           )}
         </View>
       )}
+    </>
+  );
+  return mouseSelection ? (
+    <View
+      ref={blockRef}
+      testID={`agent-message-block-${props.message.id}`}
+      style={blockStyle}
+    >
+      {blockBody}
+    </View>
+  ) : (
+    <Pressable
+      ref={blockRef}
+      testID={`agent-message-block-${props.message.id}`}
+      onLongPress={handleLongPress}
+      delayLongPress={400}
+      style={blockStyle}
+    >
+      {blockBody}
     </Pressable>
   );
 }

@@ -14,6 +14,21 @@ export function modelBaseName(name: string): string {
     return normalized.replace(/-\d{8}$/, '');
 }
 
+const MODEL_TIER_ALIASES = new Set([
+    'default', 'adaptiveusage', 'sonnet', 'opus', 'haiku', 'fable',
+    'sol', 'astra', 'terra', 'luna',
+]);
+
+/**
+ * A launch target that names a profile tier rather than a provider model. The configured tier
+ * resolves through the profile's environment to whatever concrete model that profile serves
+ * (an operator may map `opus` to a non-Anthropic endpoint), so a difference from the reported
+ * model is an alias, not a downgrade.
+ */
+export function isModelTierAlias(name: string): boolean {
+    return MODEL_TIER_ALIASES.has(name.trim().toLowerCase());
+}
+
 export function sameModelName(a: string, b: string): boolean {
     const left = modelBaseName(a);
     const right = modelBaseName(b);

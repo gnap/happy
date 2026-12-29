@@ -159,6 +159,15 @@ export function projectLegacySessionToAgentWire(
     const runByKey = new Map<string, AgentWireRun>();
     const assistantByRun = new Map<string, AgentWireMessage>();
     const pendingUserMessages: AgentWireMessage[] = [];
+    // The same user entry can exist twice in the log (local delivery and its server echo).
+    // A duplicate after the turn start would otherwise sit in `standalone:pending` forever and
+    // reappear at the end of every later transcript. Message ids identify the one copy.
+    const seenUserMessageIds = new Set<string>();
+    const pushPendingUserMessage = (message: AgentWireMessage): void => {
+        if (seenUserMessageIds.has(message.id)) return;
+        seenUserMessageIds.add(message.id);
+        pendingUserMessages.push(message);
+    };
 
     const ensureRun = (key: string, createdAt: number, init?: Partial<AgentWireRun>): AgentWireRun => {
         const existing = runByKey.get(key);
@@ -210,7 +219,7 @@ export function projectLegacySessionToAgentWire(
             }
             const blocks = userMessageBlocks(body);
             if (blocks.length === 0) continue;
-            pendingUserMessages.push({
+            pushPendingUserMessage({
                 id: entry.id,
                 role: 'user',
                 createdAt: entry.at,
@@ -399,7 +408,7 @@ export function projectLegacySessionToAgentWire(
                 ...(image && typeof image.height === 'number' ? { height: image.height } : {}),
                 ...(image && typeof image.thumbhash === 'string' ? { thumbhash: image.thumbhash } : {}),
             };
-            pendingUserMessages.push({
+            pushPendingUserMessage({
                 id: entry.id,
                 role: 'user',
                 createdAt: envelope.time,
