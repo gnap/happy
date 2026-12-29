@@ -304,7 +304,7 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
       : {}),
   };
   for (const key of [
-    'displayText', 'profileId', 'environmentVariables', 'proxyViaRelay', 'maxMode',
+    'displayText', 'profileId', 'environmentVariables', 'profileEnvFallback', 'proxyViaRelay', 'maxMode',
     'sandboxIsolation', 'sentFrom', 'failureResolution',
   ]) {
     if (Object.prototype.hasOwnProperty.call(metadataSource, key)) {

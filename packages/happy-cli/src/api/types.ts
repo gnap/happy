@@ -192,6 +192,12 @@ export const DaemonStateSchema = z.object({
   startedWithCliVersion: z.string().optional(),
   restartRequired: z.boolean().optional(),
   /**
+   * This daemon resolves a spawn/restart/agent profile from its vault by `profileId`, without
+   * needing the App to send the full environment as the only source. Additive capability bit:
+   * older daemons lack it and keep receiving the App's environment fallback.
+   */
+  profileIdResolution: z.boolean().optional(),
+  /**
    * Where this machine can be reached on the LAN, published so a client can cache it while
    * the server is healthy and fall back to it when the server is not. Only populated when
    * the LAN API is enabled.
@@ -234,6 +240,8 @@ export const MessageMetaSchema = z.object({
   effort: z.string().nullable().optional(), // Thinking/reasoning effort for this message (null = reset)
   maxMode: z.boolean().optional(), // Cursor max mode for this message (cli-config.json snapshot at spawn)
   environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars (${VAR} expanded at spawn), applied only when profileId changes
+  /** True when environmentVariables is an intentional fallback because the daemon vault cannot answer. */
+  profileEnvFallback: z.boolean().optional(),
   proxyViaRelay: z.boolean().optional(), // Send this profile's traffic through the relay (hop or straight out); absent keeps the current choice
   fallbackModel: z.string().nullable().optional(), // Fallback model for this message (null = reset)
   customSystemPrompt: z.string().nullable().optional(), // Custom system prompt for this message (null = reset)

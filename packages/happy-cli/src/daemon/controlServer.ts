@@ -396,6 +396,8 @@ export function startDaemonControlServer({
           directory: z.string(),
           sessionId: z.string().optional(),
           agent: z.enum(['claude', 'codex', 'cursor', 'cursor-acp', 'gemini', 'agy', 'happy-agent']).optional(),
+          profileId: z.string().nullable().optional(),
+          profileEnvFallback: z.boolean().optional(),
           environmentVariables: z.record(z.string()).optional(),
           resumeSessionTag: z.string().optional(),
           sandboxConfig: z.any().optional(),
@@ -450,11 +452,13 @@ export function startDaemonControlServer({
         }
       }
     }, async (request, reply) => {
-      const { directory, sessionId, agent, environmentVariables, resumeSessionTag, sandboxConfig, expect, generation, proxyViaRelay } = request.body;
+      const { directory, sessionId, agent, profileId, profileEnvFallback, environmentVariables, resumeSessionTag, sandboxConfig, expect, generation, proxyViaRelay } = request.body;
 
-      logger.debug(`[CONTROL SERVER] Spawn session request: dir=${directory}, sessionId=${sessionId || 'new'}, agent=${agent ?? 'default'}, sandbox=${sandboxConfig ? 'yes' : 'no'}, expect=${expect ?? 'blocking'}`);
+      logger.debug(`[CONTROL SERVER] Spawn session request: dir=${directory}, sessionId=${sessionId || 'new'}, agent=${agent ?? 'default'}, profile=${profileId ?? '(none)'}, sandbox=${sandboxConfig ? 'yes' : 'no'}, expect=${expect ?? 'blocking'}`);
       const result = await spawnSession({
         directory, sessionId, agent, environmentVariables, resumeSessionTag, sandboxConfig,
+        ...(profileId !== undefined ? { profileId } : {}),
+        ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
         ...(expect === 'accepted' ? { expectAccepted: true } : {}),
         ...(generation !== undefined ? { generation } : {}),
         ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
@@ -543,6 +547,8 @@ export function startDaemonControlServer({
           /** The generation the caller observed; a repeat is answered, not repeated. */
           generation: z.number().int().min(0).optional(),
           /** The profile the caller holds now, for a restart asked before the next message. */
+          profileId: z.string().nullable().optional(),
+          profileEnvFallback: z.boolean().optional(),
           environmentVariables: z.record(z.string()).optional(),
           proxyViaRelay: z.boolean().optional(),
         }),
@@ -563,17 +569,19 @@ export function startDaemonControlServer({
         }
       }
     }, async (request) => {
-      const { sessionId, requiresDesktop, expect, generation, environmentVariables, proxyViaRelay } = request.body;
-      logger.debug(`[CONTROL SERVER] Restart session request: ${sessionId}, expect=${expect ?? 'wait'}, generation=${generation ?? '-'}, profile=${environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
+      const { sessionId, requiresDesktop, expect, generation, profileId, profileEnvFallback, environmentVariables, proxyViaRelay } = request.body;
+      logger.debug(`[CONTROL SERVER] Restart session request: ${sessionId}, expect=${expect ?? 'wait'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
       return restartSession(
         sessionId,
         undefined,
         typeof requiresDesktop === 'boolean' ? requiresDesktop : undefined,
         generation,
         expect === 'accepted' ? 'accept' : 'wait',
-        environmentVariables !== undefined || proxyViaRelay !== undefined
+        profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
           ? {
+              ...(profileId !== undefined ? { profileId } : {}),
               ...(environmentVariables !== undefined ? { environmentVariables } : {}),
+              ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
               ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
             }
           : undefined,

@@ -1768,18 +1768,23 @@ export async function startDaemon(): Promise<void> {
         }
 
         // Layer 2: Profile environment variables
-        // Priority: GUI-provided profile > CLI local active profile > none
+        // Priority: vault by profileId > App-provided fallback env > CLI local active profile > none
         let profileEnv: Record<string, string> = {};
         /** The local profile's relay/direct choice, when that is where the profile came from. */
         let localProfileViaRelay: boolean | undefined;
+        const explicitProfileId = typeof options.profileId === 'string' && options.profileId.trim().length > 0
+          ? options.profileId.trim()
+          : undefined;
+        const explicitNoProfile = options.profileId === null;
 
         if (options.environmentVariables && Object.keys(options.environmentVariables).length > 0) {
-          // GUI provided profile environment variables - highest priority for profile settings
+          // GUI provided profile environment variables - either the profile source (old callers)
+          // or the deliberate fallback when the daemon vault cannot answer.
           profileEnv = options.environmentVariables;
           logger.info(`[DAEMON RUN] Using GUI-provided profile environment variables (${Object.keys(profileEnv).length} vars)`);
           logger.debug(`[DAEMON RUN] GUI profile env var keys: ${Object.keys(profileEnv).join(', ')}`);
-        } else {
-          // Fallback to CLI local active profile
+        } else if (!explicitProfileId && !explicitNoProfile) {
+          // Fallback to CLI local active profile only when the caller did not name a profile.
           try {
             const settings = await readSettings();
             if (settings.activeProfileId) {
@@ -1804,22 +1809,29 @@ export async function startDaemon(): Promise<void> {
           }
         }
 
-        // For happy-agent, the daemon vault is the authoritative profile source when it already
-        // has this spawn's profile. Keep App-provided values as the fallback for old profiles or
-        // before the first vault refresh lands.
-        if (options.agent === 'happy-agent') {
-          const initialProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
-          const vault = initialProfileId ? vaultProfileById(initialProfileId) : null;
+        // Resolve the requested profile from the daemon vault for every runner. The App sends
+        // `profileId` as the primary input; `environmentVariables` is only the fallback when the
+        // vault cannot answer (or when an older caller carries the id inside env).
+        const carriedProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
+        const initialProfileId = explicitProfileId ?? (carriedProfileId || undefined);
+        const preferCallerEnv = options.profileEnvFallback === true;
+        if (initialProfileId) {
+          const vault = preferCallerEnv ? null : vaultProfileById(initialProfileId);
           if (vault) {
             profileEnv = {
               ...stripProfileManagedEnv(profileEnv),
               ...vault.environmentVariables,
-              ...(initialProfileId ? { HAPPY_INITIAL_PROFILE_ID: initialProfileId } : {}),
+              HAPPY_INITIAL_PROFILE_ID: initialProfileId,
             };
             if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
-            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for happy-agent spawn`);
-          } else if (initialProfileId) {
-            logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env`);
+            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for ${options.agent ?? 'agent'} spawn`);
+          } else {
+            profileEnv = { ...profileEnv, HAPPY_INITIAL_PROFILE_ID: initialProfileId };
+            if (options.profileEnvFallback === true || options.environmentVariables !== undefined) {
+              logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env fallback`);
+            } else {
+              logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable and no App profile env fallback for ${options.agent ?? 'agent'} spawn`);
+            }
           }
         }
 
@@ -3181,6 +3193,7 @@ export async function startDaemon(): Promise<void> {
         directory: target.directory,
         agent: target.agent,
         ...(spec.tag !== undefined ? { resumeSessionTag: spec.tag } : {}),
+        ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -3854,24 +3867,46 @@ export async function startDaemon(): Promise<void> {
       // daemon's baseline env and learns the profile from the next user message -- so giving
       // up early costs nothing that the unbounded wait was buying.
       //
-      // The caller's own copy wins. A restart is asked for after an edit and before any message
-      // exists to carry the new environment; the last message would hand the child the old route
-      // and the old credentials, which is exactly the injection gap this closes.
-      const recoveredProfile = recoverProfileWithVault(
-        profile && (profile.environmentVariables !== undefined || profile.proxyViaRelay !== undefined)
-          ? profile
-          : await Promise.race([
-              fetchSessionProfileMeta(sessionId, machineId, sessionTag),
-              delay(PROFILE_META_DEADLINE_MS).then(() => null),
-            ]),
-        vaultProfileById,
-      );
+      // The caller names the profile first; its vault is authoritative. The caller's env is only
+      // the fallback (old daemon/App or a profile edit not yet published), and older daemons still
+      // recover a profile from the last message when no caller value is present.
+      const callerProfile = profile && (
+        profile.profileId !== undefined
+        || profile.environmentVariables !== undefined
+        || profile.proxyViaRelay !== undefined
+      ) ? profile : null;
+      const profileToRecover = callerProfile ?? await Promise.race([
+        fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+        delay(PROFILE_META_DEADLINE_MS).then(() => null),
+      ]);
+      let recoveredProfile = recoverProfileWithVault(profileToRecover, vaultProfileById);
+      if (callerProfile
+        && recoveredProfile?.environmentVariables == null
+        && callerProfile.profileId !== null
+        && callerProfile.profileId !== undefined) {
+        // The caller named a profile the vault could not resolve (and sent no fallback env). Try
+        // the session's own last-message profile before giving up.
+        const fallback = await Promise.race([
+          fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+          delay(PROFILE_META_DEADLINE_MS).then(() => null),
+        ]);
+        const recoveredFallback = recoverProfileWithVault(fallback, vaultProfileById);
+        if (recoveredFallback?.environmentVariables) {
+          recoveredProfile = {
+            profileId: recoveredProfile?.profileId ?? recoveredFallback.profileId,
+            environmentVariables: recoveredFallback.environmentVariables,
+            proxyViaRelay: recoveredProfile?.proxyViaRelay ?? recoveredFallback.proxyViaRelay,
+          };
+        }
+      }
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
       const result = await spawnSession({
         directory,
         agent,
         resumeSessionTag: sessionTag,
+        ...(recoveredProfile?.profileId !== undefined ? { profileId: recoveredProfile.profileId } : {}),
+        ...(callerProfile?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -5985,6 +6020,7 @@ export async function startDaemon(): Promise<void> {
       httpPort: controlPort,
       startedAt: Date.now(),
       startedWithCliVersion: BUILD_VERSION,
+      profileIdResolution: true,
       restartRequired: versionStateOf(BUILD_VERSION, versionArtifacts(), (path) => {
         try {
           return readFileSync(path, 'utf-8');
@@ -6179,6 +6215,7 @@ export async function startDaemon(): Promise<void> {
               agent,
               resumeSessionTag: tag,
               resumeAfterSeq,
+              ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
               environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
               ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
                 ? { proxyViaRelay: recoveredProfile.proxyViaRelay }

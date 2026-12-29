@@ -22,7 +22,7 @@ import { getEnvironmentInfo } from '@/ui/doctor';
 import { configuration } from '@/configuration';
 import { createEnvelope } from '@slopus/happy-wire';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -877,11 +877,26 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         const profileIdProvided =
             message.meta !== undefined && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
         if (profileIdProvided) {
-            const messageProfileId = message.meta!.profileId ?? null;
-            const messageEnv = message.meta?.environmentVariables;
+            const meta = message.meta!;
+            const messageProfileId = meta.profileId ?? null;
+            let messageEnv = meta.environmentVariables;
+            let messageEnvFromVault = false;
+            // profileId is the primary input; the vault is authoritative unless the App explicitly
+            // sent the env fallback because its vault could not answer (or an old caller carries
+            // env only).
+            if (messageProfileId && meta.profileEnvFallback !== true) {
+                const resolved = await resolveDaemonProfile(messageProfileId);
+                if (resolved) {
+                    messageEnv = resolved.environmentVariables;
+                    messageEnvFromVault = true;
+                    if (meta.proxyViaRelay === undefined && resolved.proxyViaRelay !== undefined) {
+                        meta.proxyViaRelay = resolved.proxyViaRelay;
+                    }
+                }
+            }
             // Absent means the App did not state a choice; null must not be read as "direct".
             const messageViaRelay =
-                typeof message.meta?.proxyViaRelay === 'boolean' ? message.meta.proxyViaRelay : null;
+                typeof meta.proxyViaRelay === 'boolean' ? meta.proxyViaRelay : null;
             const viaRelayChanged = messageViaRelay !== null && messageViaRelay !== currentViaRelay;
 
             // Detect env change even when profileId is the same (user edited env vars for the active profile).
@@ -920,7 +935,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                         // been told where its requests go.
                         await policy.settled;
                         const resolvedEnv = policy.env;
-                        applyProfileEnvToProcess(resolvedEnv);
+                        applyProfileEnvToProcess(resolvedEnv, { expanded: messageEnvFromVault });
                         currentClaudeEnvVars = mergeProfileIntoEnv(
                             stripNetworkProxyKeys(currentClaudeEnvVars),
                             resolvedEnv,

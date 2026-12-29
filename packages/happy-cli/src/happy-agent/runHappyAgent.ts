@@ -2017,16 +2017,21 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             : currentProfileId;
         let profileEnv = message.meta?.environmentVariables;
         let profileEnvFromVault = false;
+        const profileEnvFallback = message.meta?.profileEnvFallback === true;
         if (requestedProfileId) {
-            // The daemon vault is the authoritative profile source: prefer it so profile edits
-            // reach this session even when the App's per-message env is stale or absent. Older
-            // sessions still work through the message env fallback below.
-            const resolved = await resolveDaemonProfile(requestedProfileId);
-            if (resolved) {
-                profileEnv = resolved.environmentVariables;
-                profileEnvFromVault = true;
-            } else if (profileEnv) {
-                logger.debug(`[happy-agent] vault profile ${requestedProfileId} unavailable; using message profile env`);
+            if (profileEnvFallback && profileEnv && Object.keys(profileEnv).length > 0) {
+                logger.debug(`[happy-agent] using App profile env fallback for ${requestedProfileId}`);
+            } else {
+                // The daemon vault is the authoritative profile source: prefer it so profile edits
+                // reach this session even when the App does not carry env. Older sessions still
+                // work through the message env fallback below.
+                const resolved = await resolveDaemonProfile(requestedProfileId);
+                if (resolved) {
+                    profileEnv = resolved.environmentVariables;
+                    profileEnvFromVault = true;
+                } else if (profileEnv) {
+                    logger.debug(`[happy-agent] vault profile ${requestedProfileId} unavailable; using message profile env`);
+                }
             }
         }
         if (profileEnv && Object.keys(profileEnv).length > 0) {

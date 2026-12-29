@@ -189,6 +189,80 @@ describe('fetchSessionProfileMeta', () => {
         });
     });
 
+    it('resolves a profileId-only ask from the vault without caller env', () => {
+        const lookedUp: string[] = [];
+        const recovered = recoverProfileWithVault(
+            { profileId: 'profile-1', proxyViaRelay: true },
+            (profileId) => {
+                lookedUp.push(profileId);
+                return {
+                    id: profileId,
+                    name: 'Profile One',
+                    environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'fresh-secret' },
+                    proxyViaRelay: false,
+                };
+            },
+        );
+        expect(lookedUp).toEqual(['profile-1']);
+        expect(recovered).toEqual({
+            profileId: 'profile-1',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'fresh-secret',
+                HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+            },
+            proxyViaRelay: false,
+        });
+    });
+
+    it('prefers caller fallback env when profileEnvFallback is set', () => {
+        let lookedUp = false;
+        const recovered = recoverProfileWithVault(
+            {
+                profileId: 'profile-1',
+                profileEnvFallback: true,
+                environmentVariables: {
+                    ANTHROPIC_AUTH_TOKEN: 'caller-secret',
+                    HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+                },
+                proxyViaRelay: true,
+            },
+            () => {
+                lookedUp = true;
+                return {
+                    id: 'profile-1',
+                    name: 'Profile One',
+                    environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'vault-secret' },
+                };
+            },
+        );
+        expect(lookedUp).toBe(false);
+        expect(recovered).toEqual({
+            profileId: 'profile-1',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'caller-secret',
+                HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+            },
+            proxyViaRelay: true,
+        });
+    });
+
+    it('keeps an explicit null profile as no profile instead of recovering one', () => {
+        let lookedUp = false;
+        const recovered = recoverProfileWithVault(
+            { profileId: null },
+            () => {
+                lookedUp = true;
+                return null;
+            },
+        );
+        expect(lookedUp).toBe(false);
+        expect(recovered).toEqual({
+            profileId: null,
+            environmentVariables: null,
+            proxyViaRelay: null,
+        });
+    });
+
     it('keeps the newest profile id but finds its env in an older message', async () => {
         state.entries = [
             entry('env', { profileId: 'profile-last', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' } }),

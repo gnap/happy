@@ -20,7 +20,7 @@ import { initialMachineMetadata } from '@/daemon/run';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -304,6 +304,7 @@ type AcpSwitchMode = {
   profileId?: string | null;
   profileIdProvided?: boolean;
   profileEnvironmentVariables?: Record<string, string>;
+  profileEnvFallback?: boolean;
   profileProxyViaRelay?: boolean;
 };
 
@@ -1461,6 +1462,17 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     const messageProfileId = profileIdProvided ? (mode.profileId ?? null) : undefined;
     let targetProfileId = profileIdProvided ? messageProfileId! : currentProfileId;
     let targetEnv: Record<string, string> | undefined = mode.profileEnvironmentVariables;
+    if (profileIdProvided && targetProfileId !== null && mode.profileEnvFallback !== true) {
+      // profileId is the primary input: let the daemon vault resolve it first. The env carried by
+      // the message is used when it was an explicit fallback, or when the vault cannot answer.
+      const resolved = await resolveDaemonProfile(targetProfileId);
+      if (resolved) {
+        targetEnv = resolved.environmentVariables;
+        if (mode.profileProxyViaRelay === undefined && resolved.proxyViaRelay !== undefined) {
+          mode.profileProxyViaRelay = resolved.proxyViaRelay;
+        }
+      }
+    }
     if (profileIdProvided && targetProfileId !== null && (!targetEnv || Object.keys(targetEnv).length === 0)) {
       try {
         const currentSettings = await readSettings();
@@ -1587,6 +1599,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       effort: currentEffort,
       ...(metaProfileIdProvided ? { profileId: metaProfileId ?? null, profileIdProvided: true } : {}),
       ...(metaProfileEnv ? { profileEnvironmentVariables: metaProfileEnv } : {}),
+      ...(message.meta?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(metaProxyViaRelay !== undefined ? { profileProxyViaRelay: metaProxyViaRelay } : {}),
     };
     const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';

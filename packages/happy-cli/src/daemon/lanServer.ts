@@ -2274,6 +2274,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       requiresDesktop?: unknown;
       expect?: unknown;
       generation?: unknown;
+      profileId?: unknown;
+      profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
     } | null;
@@ -2285,22 +2287,31 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const generation = typeof body?.generation === 'number' && Number.isInteger(body.generation) && body.generation >= 0
       ? body.generation
       : undefined;
+    const profileId = typeof body?.profileId === 'string' || body?.profileId === null
+      ? body.profileId as string | null
+      : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
           Object.entries(body.environmentVariables as Record<string, unknown>)
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
         )
       : undefined;
+    const profileEnvFallback = body?.profileEnvFallback === true;
     const proxyViaRelay = typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : undefined;
-    logger.debug(`[lan] restart ${sessionId} from=${clientAddress(request)} desktop=${requested ?? 'keep'} expect=${expectAccepted ? 'accepted' : 'wait'} generation=${generation ?? '-'} profile=${environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
+    logger.debug(`[lan] restart ${sessionId} from=${clientAddress(request)} desktop=${requested ?? 'keep'} expect=${expectAccepted ? 'accepted' : 'wait'} generation=${generation ?? '-'} profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
     const result = await opts.restartSession(
       sessionId,
       undefined,
       requested,
       generation,
       expectAccepted ? 'accept' : 'wait',
-      environmentVariables !== undefined || proxyViaRelay !== undefined
-        ? { ...(environmentVariables !== undefined ? { environmentVariables } : {}), ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}) }
+      profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+        ? {
+            ...(profileId !== undefined ? { profileId } : {}),
+            ...(environmentVariables !== undefined ? { environmentVariables } : {}),
+            ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
+            ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+          }
         : undefined,
     );
     logger.debug(`[lan] restart ${sessionId} success=${result.success} accepted=${result.accepted} stage=${result.stage}${result.error ? ` error=${result.error}` : ''}`);
@@ -2326,6 +2337,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       approvedNewDirectoryCreation?: unknown;
       token?: unknown;
       agent?: unknown;
+      profileId?: unknown;
+      profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
       sandboxConfig?: unknown;
@@ -2350,6 +2363,9 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       || body?.agent === 'happy-agent'
       ? body.agent
       : undefined;
+    const profileId = typeof body?.profileId === 'string' || body?.profileId === null
+      ? body.profileId as string | null
+      : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
           Object.entries(body.environmentVariables as Record<string, unknown>)
@@ -2360,12 +2376,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ? body.sandboxConfig
       : undefined;
     // Keys only: the values carry provider credentials.
-    logger.debug(`[lan] spawn ${directory} from=${clientAddress(request)} agent=${agent ?? 'default'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} proxyViaRelay=${typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : '(unset)'}`);
+    logger.debug(`[lan] spawn ${directory} from=${clientAddress(request)} agent=${agent ?? 'default'} profile=${profileId ?? '(none)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} envFallback=${body?.profileEnvFallback === true} proxyViaRelay=${typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : '(unset)'}`);
     const result = await opts.spawnSession({
       directory,
       ...(typeof body?.approvedNewDirectoryCreation === 'boolean' ? { approvedNewDirectoryCreation: body.approvedNewDirectoryCreation } : {}),
       ...(typeof body?.token === 'string' ? { token: body.token } : {}),
       ...(agent ? { agent } : {}),
+      ...(profileId !== undefined ? { profileId } : {}),
+      ...(body?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(environmentVariables ? { environmentVariables: environmentVariables as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['environmentVariables']> } : {}),
       ...(typeof body?.proxyViaRelay === 'boolean' ? { proxyViaRelay: body.proxyViaRelay } : {}),
       ...(sandboxConfig ? { sandboxConfig: sandboxConfig as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['sandboxConfig']> } : {}),

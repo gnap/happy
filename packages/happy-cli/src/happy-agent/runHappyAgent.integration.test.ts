@@ -924,6 +924,24 @@ describe('runHappyAgent integration', () => {
         await waitForText(session, 'fallback env:model-fallback');
         expect(session.metadata.profileId).toBe('legacy-profile');
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-fallback');
+
+        // The App explicitly marks an env fallback (vault could not answer / unpublished edit):
+        // the daemon must use the carried env rather than an older vault snapshot.
+        vi.mocked(resolveDaemonProfile).mockClear();
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(vaultProfile('model-vault-stale'));
+        session.sendUserMessage({ type: 'text', text: 'explicit fallback' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'vault-main',
+            profileEnvFallback: true,
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-explicit-fallback',
+                ANTHROPIC_AUTH_TOKEN: 'token-explicit-fallback',
+                ANTHROPIC_BASE_URL: 'https://fallback.example.test',
+            },
+        });
+        await waitForText(session, 'explicit fallback:model-explicit-fallback');
+        expect(vi.mocked(resolveDaemonProfile)).not.toHaveBeenCalled();
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-explicit-fallback');
     });
 
     it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {
