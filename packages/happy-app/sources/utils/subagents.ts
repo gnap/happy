@@ -48,6 +48,59 @@ function text(...values: Array<string | undefined>): string | undefined {
  * the stream listing fills metadata the record lacks and contributes streams with no record.
  * Ordered by start time, then id, so rows do not jump when one side of the join arrives late.
  */
+/**
+ * Fill sub-agent rows missing from the legacy `agentState.subagents` with the Agent API bootstrap's
+ * live list. The bootstrap list is derived from the same canonical records, so it is a safe
+ * fallback when a client has not received the legacy state update yet; legacy fields stay
+ * authoritative whenever a record is already present.
+ */
+export function mergeAgentApiSubagents(
+    records: readonly SubagentRecord[] | null | undefined,
+    wireAgents: readonly {
+        id: string;
+        title?: string | null;
+        status?: string;
+        startModel?: unknown;
+        model?: unknown;
+        updatedAt?: number | null;
+        [key: string]: unknown;
+    }[] | null | undefined,
+): SubagentRecord[] | undefined {
+    if (!wireAgents || wireAgents.length === 0) return records ? [...records] : undefined;
+    const rows = new Map((records ?? []).map((record) => [record.id, record]));
+    for (const agent of wireAgents) {
+        if (rows.has(agent.id)) continue;
+        const status = agent.status?.toLowerCase();
+        const mappedStatus: SubagentRecord['status'] = status === 'working' || status === 'running'
+            || status === 'in_progress' || status === 'starting'
+            ? 'running'
+            : status === 'failed' || status === 'error'
+                ? 'failed'
+                : status === 'interrupted' || status === 'stopped' || status === 'killed'
+                    || status === 'cancelled'
+                    ? 'interrupted'
+                    : status === 'pending' || status === 'queued'
+                        ? 'pending'
+                        : status === 'paused' || status === 'suspended'
+                            ? 'paused'
+                            : 'completed';
+        const updatedAt = typeof agent.updatedAt === 'number' ? agent.updatedAt : Date.now();
+        const startedAt = typeof agent.startedAt === 'number' ? agent.startedAt : updatedAt;
+        rows.set(agent.id, {
+            id: agent.id,
+            description: typeof agent.title === 'string' && agent.title.trim().length > 0
+                ? agent.title
+                : agent.id,
+            status: mappedStatus,
+            startedAt,
+            updatedAt,
+            ...(typeof agent.startModel === 'string' ? { startModel: agent.startModel } : {}),
+            ...(typeof agent.model === 'string' ? { model: agent.model } : {}),
+        });
+    }
+    return [...rows.values()];
+}
+
 export function mergeSubagents(
     records: readonly SubagentRecord[] | null | undefined,
     streams: readonly LanSubagentSummary[] | null | undefined,

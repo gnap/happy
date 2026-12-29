@@ -5,6 +5,7 @@ import {
     formatSubagentDuration,
     groupSubagentsByActivity,
     isActiveSubagentStatus,
+    mergeAgentApiSubagents,
     mergeSubagents,
     resolveSubagentModel,
     sameSubagentModel,
@@ -87,6 +88,21 @@ describe('mergeSubagents', () => {
         const earlier = { ...record, id: 'sub-a', startedAt: 500 };
         expect(mergeSubagents([later, earlier], null).map((row) => row.id)).toEqual(['sub-a', 'sub-b']);
         expect(mergeSubagents(null, null)).toEqual([]);
+    });
+});
+
+describe('mergeAgentApiSubagents', () => {
+    it('keeps legacy records and adds Agent API-only sub-agents with mapped status', () => {
+        const rows = mergeAgentApiSubagents([record], [
+            { id: 'sub-1', title: 'Stale title', status: 'idle', updatedAt: 9000 },
+            { id: 'sub-2', title: 'Background benchmark', status: 'working', startModel: 'opus', updatedAt: 5000 },
+            { id: 'sub-3', title: 'Finished job', status: 'idle', startModel: 'sonnet', updatedAt: 6000 },
+        ]);
+        expect(rows).toMatchObject([
+            { id: 'sub-1', description: 'Audit the parser', status: 'running' },
+            { id: 'sub-2', description: 'Background benchmark', status: 'running', startModel: 'opus' },
+            { id: 'sub-3', description: 'Finished job', status: 'completed', startModel: 'sonnet' },
+        ]);
     });
 });
 

@@ -129,6 +129,7 @@ const agentWireAgentSpawnPresentationSchema = z.object({
         name: z.string(),
     }).passthrough().nullish(),
     agentId: z.string().nullish(),
+    background: z.boolean().nullish(),
 }).passthrough();
 
 const agentWireMediaItemSchema = z.object({
