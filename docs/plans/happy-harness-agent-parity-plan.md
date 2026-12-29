@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新本机 CLI `0.14.0-1c646e89`（commit `1c646e897`，本地 launchd daemon pid `41940`）已部署；真实 Happy Harness 会话与本地 dev app 已复验 Agent API、后台进程、退出通知及 cmy85 消息加载。此前完成 Claude / Claude Agent SDK 扩展 C1–C4（provider 0.65、用量/限流、真实 claude-code SDK 对齐、Claude settings env 与子 Agent contextWindow；官方模型档位/目录暂缓）、profileId-first 跨 spawn/restart/message 解析，并修复 Happy Harness 本地发送失败无 UI 反馈（App `cb0935579`）、steering 位置/模型窗口/重启 profile/socket 重连/macOS 渲染等真实会话问题。此前已完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知；并修复 Agent API loading 超时回退与 main-thread / sidechain-only history 翻页回退。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
+**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新本机 CLI `0.14.0-304d72c5`（commit `304d72c55`，本地 launchd daemon pid `49165`）及 clawbox-05 daemon（`0.14.0-304d72c5`，pid `3280249`）已部署；同期修复 ClaudeSession 在完整 assistant 工具调用缺少 stream_event 时与 MCP tool bridge 的死锁（见 §8 末条）。真实 Happy Harness 会话与本地 dev app 已复验 Agent API、后台进程、退出通知及 cmy85 消息加载。此前完成 Claude / Claude Agent SDK 扩展 C1–C4（provider 0.65、用量/限流、真实 claude-code SDK 对齐、Claude settings env 与子 Agent contextWindow；官方模型档位/目录暂缓）、profileId-first 跨 spawn/restart/message 解析，并修复 Happy Harness 本地发送失败无 UI 反馈（App `cb0935579`）、steering 位置/模型窗口/重启 profile/socket 重连/macOS 渲染等真实会话问题。此前已完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知；并修复 Agent API loading 超时回退与 main-thread / sidechain-only history 翻页回退。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
@@ -10,7 +10,7 @@
 
 ## 剩余计划与收口盘点（2026-12-29）
 
-**当前部署基线**：本地 launchd daemon `0.14.0-1c646e89`（CLI commit `1c646e897`，pid `41940`）；此前计划中记录的 `0.14.0-9e91797a` / pid `7147` 属于其他环境记录，本机基线以此处为准。真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 及本地 dev app `cmy85` 消息加载已复验。
+**当前部署基线**：本地 launchd daemon `0.14.0-304d72c5`（CLI commit `304d72c55`，pid `49165`，包含 ClaudeSession/MCP deadlock 修复）；clawbox-05 daemon 同步升级至 `0.14.0-304d72c5`（pid `3280249`）。此前计划中记录的 `0.14.0-9e91797a` / pid `7147`、`0.14.0-1c646e89` / pid `41940` 属于旧基线。
 
 以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录。当前真正剩余项、阻塞项与暂缓项见下表。
 
@@ -18,7 +18,7 @@
 
 | 项 | 状态 | 下一步 |
 |---|---|---|
-| 远端 daemon 升级 / `main_thread` 服务端过滤验证 | 暂缓（App fallback 已上线） | 远端机器 `4cca6851` 仍为 `0.14.0-20ca2292`；升级到含 `1c646e897` 的 CLI 后再验证服务端 main-thread 过滤。当前 App 超时回退 + server fallback 已兜底。 |
+| 远端 daemon 升级 / `main_thread` 服务端过滤验证 | 升级已完成（待旧会话进程重启后复验） | clawbox-05（`4cca6851`）已从 `0.14.0-20ca2292` 升级到 `0.14.0-304d72c5` 并重启 daemon，SSE/Agent API 与现有会话重新注册正常；现有会话进程 `2702525` 未重启，仍运行旧 bundle，`main_thread` 过滤需在会话重启或新会话中复验。App 侧超时回退 + server fallback 继续生效。 |
 | image before/after diff | 阻塞于契约 | 官方 `@slopus/happy-agent-client@0.0.188` 的 `ToolPresentation` / fixtures 仍无 image comparison 类型；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥/服务端契约 | 官方 `/v0/artifacts` 版本目录已定义，但本地 daemon/happy-server 只有 legacy `/v1/artifacts`，`dataEncryptionKey` 在 create 时固定，CLI 无 account 私钥无法重加密；Happy Cloud 强绑定特性按用户指示暂缓。 |
 | Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | direct-chat 消息内嵌继续仅允许 `message`/`copy`/plain `https` `open`；artifact secret、cluster secret、plugin capabilities 依赖当前 daemon/server 尚未提供的能力面。 |
@@ -49,8 +49,8 @@
 
 ### 下一步建议顺序
 
-1. 当前本机基线是 `0.14.0-1c646e89`（CLI commit `1c646e897`，daemon pid `41940`）；后续 CLI 变更按需重新部署并回归。
-2. 远端机器 `4cca6851` 升级到含 main-thread 过滤的 CLI 后，再验证服务端 `main_thread=1` 过滤与翻页；未升级前 App 侧超时回退/server fallback 继续生效。
+1. 当前本机基线是 `0.14.0-304d72c5`（CLI commit `304d72c55`，daemon pid `49165`）；clawbox-05 也已同步 `0.14.0-304d72c5`（pid `3280249`）。后续 CLI 变更按需重新部署并回归。
+2. 远端机器 `4cca6851` 已升级到 `0.14.0-304d72c5`；现有旧会话进程重启或新会话后验证服务端 `main_thread=1` 过滤与翻页。App 侧超时回退/server fallback 继续作为兜底。
 3. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
 4. 阻塞项继续等契约/密钥：image before/after diff 缺官方 presentation 字段，artifact update 需 daemon `/v0/artifacts` 版本 API + 密钥/存储方案（Happy Cloud 强绑定特性按 2026-12-29 指示暂缓）；暂缓项为 Claude 模型档位/官方目录补充、Gen UI artifact secret / cluster_secret / plugin 表单（需 daemon/server capability 面）；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
@@ -617,3 +617,8 @@
   - App：`AgentApiSessionStore` 冷启动初始页从 `limit: 50` 改为 `limit: 5`（新增导出常量 `AGENT_API_INITIAL_MESSAGES_LIMIT`），旧 run 继续通过 `loadOlder()` 加载；无缓存快照时 `bootstrap` 与最新 runs 页并行发出，避免串行多等一个 relay RTT。缓存快照刷新、cursor 一致跳过 messages、overlap 合并逻辑保持不变。
   - 测试：更新 store mock URL 并新增冷启动回归（bootstrap 未返回前已发出 `messages?limit=5`，且不请求 `limit=50`，保留 `hasMore`）；`sources/sync/agentApi` 9 files / 65 passed；`yarn typecheck` 通过。
   - Dev app 复验：重载 Debug HappyMac（确认 bundle 含 `AGENT_API_INITIAL_MESSAGES_LIMIT=5`），清空该 session Agent API 缓存后通过真实 relay 冷启动两次，均得到 `availability=available`、`runs=5`、`hasMore=true`。采样 1：relay token 握手 8.9s（冷连接慢）+ bootstrap 0.75s / `messages?limit=5` 3.37s 并行，约 12.45s 后 snapshot 就绪；采样 2：token 0.04s + bootstrap 6.25s / `messages?limit=5` 6.10s 并行，`lastSyncedAt` 相对触发为 6.64s（并行等待主要来自 relay 首字节波动；期间 legacy 150 条消息 decrypt 阻塞 JS 会使轮询观察到更晚）。对比旧 `limit=50` 单页 1.1–1.95MB / 13–16s，冷启动不再等待完整投影。复验后已再次重载清理运行时探针，缓存保留 5 runs 快照。
+
+- 2026-12-29：诊断并修复 ClaudeSession / MCP tool bridge 死锁并部署 daemon（CLI `304d72c55`）：
+  - 诊断：clawbox-05 上 `cmy85d1wmqq1n012asmv850jn`（sessionUid `4ae7f640-...`，进程 `2702525`）的 main agent SQLite 停在 record 511（用户“看下进展”），之后无 assistant/tool block；`owed` 为 inference，20:44/21:38/21:53 的 send/steering 消息全部滞留在 durable queue。Claude Code 子进程 `2726735` 持续每 30s 输出 `tool_progress` heartbeat，显示它从约 20:31 起一直等待 `mcp__rig__Bash` 工具 `call_c588af70da4a4c19a08f06ae` 的结果；父进程从未记录该 tool call，也没有 Bash 子进程，确认是子进程等 MCP 结果、父进程等 provider stream 结束的互锁。
+  - 修复：更新 `patches/@slopus+happy-providers+0.0.65.patch` 的 ClaudeSession——当完整 `assistant` 消息包含未通过 `stream_event` 下发的 tool_use（或 content_block_stop 丢失）时，补发 text/toolcall 事件、注册 tool bridge、写入 `lastQueryToolCalls` 并以 `done(state: "tool_call")` 结束当前推理，让 AgentBase 执行工具并 resolve MCP bridge；新增 `handledToolCallIds` / `seenAssistantMessageIds` 防重复处理并在 closeActiveQuery 清理。`providerPatches.test.ts` 增加无 stream_event 的完整 assistant Bash 调用回归用例。
+  - 验证：CLI typecheck 通过；provider patch 测试 4 passed；本地与 clawbox 的 bundle 均重建为 `0.14.0-304d72c5`。本地 launchd daemon 重启为 pid `49165`；clawbox-05 daemon 重启为 pid `3280249`（旧会话 `2702525` 未重启并已重新注册，仍为旧代码/旧卡死 turn）。远端部署前把旧补丁的 ClaudeSession 还原为 pristine 0.0.65 后由 `ensure-provider-patches` 重新应用刷新后的 patch。
