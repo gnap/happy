@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 import { createId } from '@paralleldrive/cuid2';
@@ -9,6 +8,7 @@ import { Type } from '@sinclair/typebox';
 import type { Context } from '@steve.kite/stdlib';
 import type { HappyToolSandbox } from './toolSandbox';
 import type { HappyHarnessBackgroundProcesses } from './backgroundProcesses';
+import { expandUserPath, normalizeWorkspaceDirectory } from '@/utils/userPath';
 
 const MAX_READ_CHARS = 200_000;
 const MAX_TOOL_OUTPUT_CHARS = 30_000;
@@ -23,15 +23,11 @@ const BINARY_EXTENSIONS = new Set([
 ]);
 
 function workspaceRoot(ctx: Context): string {
-    return agentEnvironment(ctx)?.workingDirectory ?? process.cwd();
-}
-
-function expandHome(input: string): string {
-    return input === '~' ? homedir() : input.startsWith('~/') ? join(homedir(), input.slice(2)) : input;
+    return normalizeWorkspaceDirectory(agentEnvironment(ctx)?.workingDirectory ?? process.cwd());
 }
 
 function resolveInputPath(ctx: Context, input: string): string {
-    return resolve(workspaceRoot(ctx), expandHome(input));
+    return resolve(workspaceRoot(ctx), expandUserPath(input));
 }
 
 function isInside(root: string, target: string): boolean {

@@ -225,6 +225,34 @@ describe('ApiSessionClient local message log', () => {
         expect(loggedEntries('in')).toHaveLength(1);
     });
 
+    it('routes and logs an echoed Agent API message once when the echo omits localId', () => {
+        mockAxiosPost.mockResolvedValue({ data: { messages: [] } });
+        const client = new ApiSessionClient('fake-token', makeSession());
+        const received: unknown[] = [];
+        client.onUserMessage((message) => { received.push(message); });
+        const body = { role: 'user', localKey: 'api-echo-1', content: { type: 'text', text: 'hello' } };
+        const ct = encodeBase64(encrypt(SESSION_KEY, 'legacy', body));
+
+        (client as unknown as { routeIncomingMessage: (m: unknown) => void }).routeIncomingMessage({
+            body,
+            seq: undefined,
+            ct,
+            id: 'api-echo-1',
+            localId: 'api-echo-1',
+        });
+        (client as unknown as { routeIncomingMessage: (m: unknown) => void }).routeIncomingMessage({
+            body,
+            seq: 9,
+            ct,
+            id: 'server-echo-9',
+            localId: null,
+        });
+
+        expect(received).toHaveLength(1);
+        expect(loggedEntries('in')).toHaveLength(1);
+        expect(loggedEntries('in')[0]?.localId).toBe('api-echo-1');
+    });
+
     it('mirrors an incoming message to the daemon as a log-entry frame', () => {
         // The `in` entry is the only record a LAN reader has of a user message sent by another
         // App. The hint alone is not enough: the reader's cursor can already be at the head

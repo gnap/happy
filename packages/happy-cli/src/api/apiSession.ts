@@ -1276,6 +1276,15 @@ export class ApiSessionClient extends EventEmitter {
         // wire metadata the local log needs, carried alongside because the ciphertext is gone
         // once this method is entered.
         const { body: message, seq } = incoming;
+        // The server's echo can omit the wire `localId` while keeping the sender's localKey inside
+        // the decrypted body. Recover it here so the same message cannot be logged and routed a
+        // second time (and so two log copies collapse under one localId for history projection).
+        const bodyLocalId = message && typeof message === 'object'
+            && typeof (message as { localKey?: unknown }).localKey === 'string'
+            && (message as { localKey: string }).localKey.length > 0
+            ? (message as { localKey: string }).localKey
+            : null;
+        const localId = incoming.localId ?? bodyLocalId;
 
         // Deduplicate across the two ways one message can arrive twice. `seq` catches a WebSocket
         // push racing an HTTP fetch. `localId` catches the same user message arriving first over
@@ -1284,7 +1293,7 @@ export class ApiSessionClient extends EventEmitter {
         // hand the same message to the agent twice, which reads as the agent answering twice.
         const dedupKeys = [
             typeof seq === 'number' ? String(seq) : null,
-            incoming.localId ? `local:${incoming.localId}` : null,
+            localId ? `local:${localId}` : null,
         ].filter((key): key is string => key !== null);
         if (dedupKeys.some((key) => this.routedMessageIds.has(key))) {
             return;
@@ -1300,10 +1309,10 @@ export class ApiSessionClient extends EventEmitter {
         // them, so a message that arrives on the socket fast path and is later re-fetched over
         // HTTP would otherwise be logged twice.
         if (incoming.ct) {
-            const identity = incoming.localId ? this.logIdentityByLocalId.get(incoming.localId) : undefined;
+            const identity = localId ? this.logIdentityByLocalId.get(localId) : undefined;
             const entry: SessionLogEntry = {
-                id: incoming.id ?? incoming.localId ?? String(seq ?? ''),
-                localId: incoming.localId ?? null,
+                id: incoming.id ?? localId ?? String(seq ?? ''),
+                localId: localId ?? null,
                 dir: 'in',
                 at: Date.now(),
                 c: incoming.ct,

@@ -40,6 +40,7 @@ import { basename, dirname, extname, join, resolve } from 'path';
 import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
+import { normalizeWorkspaceDirectory } from '@/utils/userPath';
 import { stripProfileManagedEnv } from '@/utils/profileEnv';
 import { fetchSessionProfileMeta, recoverProfileWithVault, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
@@ -1686,7 +1687,14 @@ export async function startDaemon(): Promise<void> {
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
+      const { sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
+      // The directory may arrive as `~/project` or `$HOME/project` from an App or an older
+      // persisted row. Resolve home prefixes once here so fs, spawn cwd, metadata and later
+      // path joins all use one absolute directory instead of treating `~` as a relative segment.
+      const directory = normalizeWorkspaceDirectory(options.directory ?? '');
+      if (!directory) {
+        return { type: 'error', errorMessage: 'Directory is required' };
+      }
       let directoryCreated = false;
       /** The tag of a spec this call recorded, so a failure after that point can take it back. */
       let pendingTag: string | undefined;

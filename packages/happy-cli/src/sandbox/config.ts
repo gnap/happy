@@ -2,6 +2,7 @@ import { homedir, tmpdir, platform } from 'node:os';
 import { isAbsolute, resolve, join } from 'node:path';
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
+import { expandUserPath, normalizeWorkspaceDirectory } from '@/utils/userPath';
 
 /** Platform-specific temp/cache directories that CLI tools (Claude, bash, node, bun) need write access to. */
 function getPlatformTempPaths(): string[] {
@@ -50,12 +51,12 @@ function getPlatformTempPaths(): string[] {
 }
 
 function expandPath(pathValue: string, sessionPath: string): string {
-    const expandedHome = pathValue.replace(/^~(?=\/|$)/, homedir());
+    const expandedHome = expandUserPath(pathValue);
     if (isAbsolute(expandedHome)) {
         return expandedHome;
     }
 
-    return resolve(sessionPath, expandedHome);
+    return resolve(normalizeWorkspaceDirectory(sessionPath), expandedHome);
 }
 
 function resolvePaths(paths: string[], sessionPath: string): string[] {
@@ -106,12 +107,12 @@ export function buildSandboxRuntimeConfig(
     const allowWrite = (() => {
         switch (sandboxConfig.sessionIsolation) {
             case 'strict':
-                return uniquePaths([resolve(sessionPath), ...extraWritePaths, ...sharedAgentStatePaths, ...platformTempPaths]);
+                return uniquePaths([normalizeWorkspaceDirectory(sessionPath), ...extraWritePaths, ...sharedAgentStatePaths, ...platformTempPaths]);
             case 'workspace': {
                 const workspaceRoot = sandboxConfig.workspaceRoot
                     ? expandPath(sandboxConfig.workspaceRoot, sessionPath)
-                    : resolve(sessionPath);
-                return uniquePaths([workspaceRoot, resolve(sessionPath), ...extraWritePaths, ...sharedAgentStatePaths, ...platformTempPaths]);
+                    : normalizeWorkspaceDirectory(sessionPath);
+                return uniquePaths([workspaceRoot, normalizeWorkspaceDirectory(sessionPath), ...extraWritePaths, ...sharedAgentStatePaths, ...platformTempPaths]);
             }
             case 'custom':
                 return uniquePaths([

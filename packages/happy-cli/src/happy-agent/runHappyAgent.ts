@@ -678,6 +678,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             const requestedModel = resolveHappyHarnessModel(runtime, selected);
             currentModel = requestedModel;
             currentModelCode = selected;
+            mainReportedModel = undefined;
             currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
             currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
             void session.updateMetadata((currentMetadata) => ({
@@ -1063,6 +1064,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 const reportedModel = reportedModelFromEvent(event);
                 if (reportedModel) {
                     route.target.noteModel(reportedModel);
+                    if (route.main) {
+                        mainReportedModel = reportedModel;
+                    }
                     if (route.child) {
                         route.child.actualModel = reportedModel;
                         session.updateSubagentById(scope.agent.id, { model: reportedModel });
@@ -1208,7 +1212,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         const agentKey = route.main ? session.sessionId : scope.agent.id;
                         contextByAgent.set(agentKey, {
                             tokens: total,
-                            modelId: scope.agent.model ?? currentModel,
+                            modelId: route.main
+                                ? (mainReportedModel ?? scope.agent.model ?? currentModel)
+                                : (route.child?.actualModel ?? route.child?.modelLabel ?? scope.agent.model ?? currentModel),
                             providerId: scope.agent.provider ?? HAPPY_AGENT_PROVIDER_ID,
                         });
                         if (route.main) {
@@ -1790,6 +1796,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     let currentModelCode = runtime.defaultModelCode;
     let currentModel = resolveHappyHarnessModel(runtime, currentModelCode);
+    /** The model the provider last reported for the main agent; null until a new run reports. */
+    let mainReportedModel: string | undefined;
     let currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentProfileSignature = happyProfileSignature(process.env);
@@ -1816,7 +1824,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 approximate: true,
                 contextTokens: entry.contextTokens,
                 contextWindow: entry.contextWindow,
-                modelId: entry.modelLabel,
+                modelId: entry.actualModel ?? entry.modelLabel,
                 providerId: entry.model,
             };
         }
@@ -1825,7 +1833,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             approximate: true,
             contextTokens: currentContextTokens,
             contextWindow: currentContextWindow,
-            modelId: currentModel,
+            modelId: mainReportedModel ?? currentModel,
             providerId: HAPPY_AGENT_PROVIDER_ID,
         };
     };
@@ -2090,6 +2098,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         const modelCodeChanged = selectedModelCode !== currentModelCode;
         currentModel = requestedModel;
         currentModelCode = selectedModelCode;
+        if (modelChanged || modelCodeChanged || profileChanged) {
+            mainReportedModel = undefined;
+        }
         currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
         currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
         currentEffort = requestedEffort;

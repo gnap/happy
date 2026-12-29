@@ -388,6 +388,9 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     if (toolMessage) {
         return textEvents(`PARENT:${messageText(toolMessage)}:${request.model}`, request.model);
     }
+    if (text.includes('reported model differs')) {
+        return textEvents('PARENT:reported-diff', 'GLM-5.3-FP8');
+    }
     if (text.includes('spawn profile claude child')) {
         return toolCallEvents('call-profile-claude-child-1', 'create_agent', {
             prompt: 'profile claude child thing',
@@ -1229,6 +1232,28 @@ describe('runHappyAgent integration', () => {
             contextTokens: 15,
             contextWindow: 1_000_000,
             modelId: 'deepseek-flash[1m]',
+        });
+    });
+
+    it('publishes the serving model in Agent API context while the configured mode stays selected', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'reported model differs' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'PARENT:reported-diff');
+
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+        const bootstrap = await agentApi!({ op: 'bootstrap' });
+        expect(bootstrap.ok).toBe(true);
+        // The configured selection is the profile's launch model; the context reports what the
+        // provider actually served, so the App's header/composer cannot show an alias as fact.
+        expect(bootstrap.result.mode.modelId).toBe('model-a');
+        expect(bootstrap.result.context).toMatchObject({
+            approximate: true,
+            contextTokens: 15,
+            modelId: 'GLM-5.3-FP8',
         });
     });
 
