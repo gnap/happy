@@ -637,3 +637,9 @@
   - 根因：在 Debug `DevSettings.reload()` 下，Hermes `globalThis` 不保留（实测 marker 丢失），上一轮 JS context 打开的原生 expo-sqlite 连接未被关闭；新 context 再 `openDatabaseAsync` 出第二条连接，文件锁/WAL 争用使 `execAsync(schema)` 从冷启动的 ~370ms 升到 2.3s、`PRAGMA wal_checkpoint(PASSIVE)` 诊断阻塞 8.5s、后台迁移语句达到 3–10s。日志中 `beats 0/40` 是事件循环被启动期工作挤占/heartbeat timer 饥饿，不代表 SQLite 线程自身执行了全部时间。真实进程冷启动没有该问题：重新启动 Debug HappyMac 实测 open 87ms、schema 368ms、full init 455ms，诊断/迁移后台分别 326ms/374ms。
   - 修复：`_doInitialize` 在 schema 完成后立即置 `initialized` 并记录 `full init took`，把 sqlite 页数/版本/PASSIVE checkpoint 诊断移到后台并通过 `StatementQueue` 串行执行；`runBackgroundMigration` 的 `PRAGMA user_version` 也改走队列，避免与后台诊断/其他语句并发。Debug 重载 full init 从 11.6s 降到约 2.7–3.0s（剩余 schema exec 2.3s 仍是旧原生连接争用，属 Debug reload 残留问题）。
   - 验证：`yarn typecheck` 通过；`sources/sync` 106 files / 1061 tests passed；临时 tracing 已移除并准备重载 dev app 清理运行态。
+
+- 2026-12-29：评估 Debug reload 旧 SQLite 连接清理方案（不改代码）：
+  - 实测：`DevSettings.reload()` 后 4s/9s/19s 检查进程 fd，始终只有一组 `happy_message_cache_v2.db`（db/wal/shm），没有连接数累积；旧 runtime 的 MMKV 心跳在 reload 后停止，旧 sync timer 未继续运行。
+  - native 侧确认：macOS 侧 expo-sqlite `SQLiteModule` 用 `cachedDatabases` 按 path/options 复用 `NativeDatabase`（`useNewConnection=false` 默认），`OnDestroy` 仅在模块销毁时关闭；`closeAsync` 受 refCount 影响。reload 时旧 JS wrapper 可能抬高 refCount，但进程内仍只有一条 SQLite 连接。
+  - 清理实验：reload 前主动 `db.closeAsync()` 返回成功，但下一次 reload 仍为 init 约 2.7s、后台诊断/checkpoint 语句约 8.6s，未改善；同一 runtime 空闲时手动 close+reopen 的 open/schema/checkpoint 均 1ms，单独 PASSIVE checkpoint 16ms，说明不存在残余锁；reload 启动慢是启动期 JS/native 事件循环饱和与旧 runtime 销毁争用，不是旧 SQLite 连接泄漏。
+  - 结论：无需为 Debug reload 增加 native/JS 清理钩子；native expo-sqlite 已复用同一连接，且清理无法改善启动耗时。冷启动 profiling/验收继续以完整 relaunch 进程（dev-loop 的 stopApp/launch 语义）为准；当前把诊断/迁移移出 init readiness 的修复仍保留（完整重启 full init 455ms，reload 约 2.7s）。
