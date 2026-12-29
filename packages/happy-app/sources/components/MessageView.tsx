@@ -68,6 +68,8 @@ export const MessageView = React.memo(function MessageView(props: {
   queued?: boolean;
   /** Optimistic Agent API pending send status (the legacy outbox is not populated for it). */
   outboxStatus?: 'sending' | 'delivered' | 'failed';
+  /** Retry handler for an optimistic Agent API send; defaults to the legacy outbox retry. */
+  onRetry?: () => void;
   /** Retry / Switch / New chat actions for a legacy session service failure card. */
   failureAction?: FailureActionHandlers;
   /** Stable failure message identifier for local and shared resolution records. */
@@ -144,6 +146,7 @@ export const MessageView = React.memo(function MessageView(props: {
           onLongPressCopy={onLongPressCopy}
           queued={props.queued}
           outboxStatus={props.outboxStatus}
+          onRetry={props.onRetry}
           failureAction={props.failureAction}
           failureResolutionId={props.failureResolutionId}
           failureSwitchTarget={props.failureSwitchTarget}
@@ -173,13 +176,14 @@ function RenderBlock(props: {
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
   outboxStatus?: 'sending' | 'delivered' | 'failed';
+  onRetry?: () => void;
   failureAction?: FailureActionHandlers;
   failureResolutionId?: string;
   failureSwitchTarget?: FailureSwitchTarget | null;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
-      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} queued={props.queued} outboxStatus={props.outboxStatus} />;
+      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} queued={props.queued} outboxStatus={props.outboxStatus} onRetry={props.onRetry} />;
 
     case 'agent-text':
       // Desktop's settled turn owns the copy action on its Completed line; drawing the inline
@@ -231,6 +235,7 @@ function UserTextBlock(props: {
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
   outboxStatus?: 'sending' | 'delivered' | 'failed';
+  onRetry?: () => void;
 }) {
   const { theme } = useUnistyles();
   const outbox = useOutboxEntry(props.message.localId);
@@ -270,10 +275,14 @@ function UserTextBlock(props: {
   }, [props.sessionId]);
 
   const handleRetry = React.useCallback(() => {
+    if (props.onRetry) {
+      props.onRetry();
+      return;
+    }
     if (props.message.localId) {
       sync.retryMessage(props.message.localId);
     }
-  }, [props.message.localId]);
+  }, [props.message.localId, props.onRetry]);
 
   const copyMessage = React.useCallback(async () => {
     if (!copyText) return;
@@ -336,8 +345,16 @@ function UserTextBlock(props: {
       <View style={styles.userFoot}>
         <Text style={styles.userFootTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
         {isFailed ? (
-          <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
+          <Pressable
+            onPress={handleRetry}
+            hitSlop={8}
+            testID={`user-message-retry-${props.message.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={t('message.sendFailed')}
+            style={styles.userRetry}
+          >
             <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
+            <Text style={styles.userRetryText} numberOfLines={1}>{t('message.sendFailed')}</Text>
           </Pressable>
         ) : isQueued ? (
           <View style={styles.userDeliveryMark}>
@@ -904,6 +921,17 @@ const styles = StyleSheet.create((theme) => ({
     height: 14,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  userRetry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  userRetryText: {
+    fontSize: 11,
+    lineHeight: 14,
+    color: theme.colors.textDestructive,
+    ...Typography.ui('regular'),
   },
   agentMessageContainer: {
     marginLeft: 16,

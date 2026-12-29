@@ -5,6 +5,7 @@ import {
     AgentApiSessionStore,
     createAgentApiInitialState,
     reduceAgentApiEvent,
+    type AgentApiPendingMessage,
     type AgentApiSessionState,
 } from './store';
 
@@ -1090,17 +1091,68 @@ describe('AgentApiSessionStore', () => {
         });
     });
 
-    it('rolls back the optimistic pending bubble when a send is refused', async () => {
-        const fetchImpl = vi.fn(async (url: string) => {
+    it('keeps a failed pending bubble and retries with the original send body', async () => {
+        const sends: Array<Record<string, unknown>> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
             if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
-            return new Response(JSON.stringify({ error: 'refused' }), { status: 400 });
+            if (url.endsWith('/send')) {
+                sends.push(body!);
+                if (sends.length === 1) return new Response(JSON.stringify({ error: 'refused' }), { status: 400 });
+                return new Response(JSON.stringify({
+                    message: {
+                        id: body!.id,
+                        role: 'user',
+                        createdAt: 10,
+                        metadata: {},
+                        content: [{ type: 'text', text: 'no' }],
+                        status: 'pending',
+                        delivery: 'steer',
+                        mode,
+                        runId: null,
+                    },
+                    cursor: '2',
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
         });
         const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
         await store.initialize();
-        await expect(store.send({ id: 'local-2', text: 'no', delivery: 'steer', mode })).rejects.toBeTruthy();
-        expect(store.getState().pending).toEqual([]);
+        const originalBody = {
+            id: 'local-2',
+            text: 'no',
+            delivery: 'steer' as const,
+            mode,
+            profile: 'profile-1',
+            clientMetadata: { sentFrom: 'web', displayText: 'No' },
+            content: [
+                { type: 'file', name: 'notes.txt', size: 3, mimeType: 'text/plain', data: 'abc' },
+                { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'review' } },
+            ],
+        };
+        await expect(store.send(originalBody)).rejects.toBeTruthy();
+        const failed = store.getState().pending.find((message) => message.id === 'local-2') as AgentApiPendingMessage | undefined;
+        expect(failed?.localSend).toMatchObject({ status: 'failed', error: 'refused' });
         expect(store.getState().availability).toBe('available');
+
+        // Failed sends survive the next snapshot that has not seen them yet.
+        await store.initialize();
+        expect((store.getState().pending[0] as AgentApiPendingMessage | undefined)?.localSend?.status).toBe('failed');
+
+        const retried = await store.retrySend('local-2');
+        expect(retried?.id).toBe('local-2');
+        expect(sends).toHaveLength(2);
+        expect(sends[1]).toMatchObject({
+            id: 'local-2',
+            text: 'no',
+            delivery: 'steer',
+            mode,
+            profile: 'profile-1',
+            clientMetadata: { sentFrom: 'web', displayText: 'No' },
+        });
+        expect(sends[1]?.content).toEqual(originalBody.content);
+        expect((store.getState().pending[0] as AgentApiPendingMessage | undefined)?.localSend).toBeUndefined();
     });
 });

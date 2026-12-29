@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentApiSessionController, AgentApiSessions } from './controller';
 import type { AgentApiFetch } from './client';
-import { createAgentApiInitialState, type AgentApiSessionState } from './store';
+import { createAgentApiInitialState, type AgentApiPendingMessage, type AgentApiSessionState } from './store';
 import type { AgentApiEventStreamOptions } from './stream';
 import { clearAllAgentApiCache, loadAgentApiCachedState, saveAgentApiCachedState } from './cache';
 import { overrideHotWindowStore, type HotWindowStore } from '../cache/hotWindow';
@@ -423,6 +423,90 @@ describe('AgentApiSessions', () => {
             sessions.closeAll('done');
         } finally {
             vi.useRealTimers();
+            clearAllAgentApiCache();
+            overrideHotWindowStore(null);
+        }
+    });
+
+    it('records a failed send in the retained snapshot when offline and retries with the same id', async () => {
+        class MemoryStore implements HotWindowStore {
+            readonly data = new Map<string, string>();
+            getString(key: string): string | undefined { return this.data.get(key); }
+            set(key: string, value: string): void { this.data.set(key, value); }
+            delete(key: string): void { this.data.delete(key); }
+            getAllKeys(): string[] { return [...this.data.keys()]; }
+        }
+        overrideHotWindowStore(new MemoryStore());
+        const cached: AgentApiSessionState = {
+            ...createAgentApiInitialState('agent-1'),
+            availability: 'unavailable',
+            bootstrap: bootstrap as AgentApiSessionState['bootstrap'],
+            runs: [],
+        };
+        saveAgentApiCachedState('agent-1', cached);
+        const sends: Array<Record<string, unknown>> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+            if (url.endsWith('/send')) {
+                sends.push(body!);
+                if (sends.length === 1) return new Response(JSON.stringify({ error: 'offline' }), { status: 503 });
+                return new Response(JSON.stringify({
+                    message: {
+                        id: body!.id,
+                        role: 'user',
+                        createdAt: 10,
+                        metadata: {},
+                        content: [{ type: 'text', text: 'hello' }],
+                        status: 'pending',
+                        delivery: 'steer',
+                        mode,
+                        runId: null,
+                    },
+                    cursor: '2',
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }) as unknown as AgentApiFetch;
+        const sessions = new AgentApiSessions({
+            fetchImpl,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+        });
+        const sessionTarget = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: 'http://10.0.0.2:55673',
+            machineKey: new Uint8Array(32),
+        };
+        const body = {
+            id: 'local-offline',
+            text: 'hello',
+            delivery: 'steer' as const,
+            mode,
+            profile: 'profile-1',
+            clientMetadata: { sentFrom: 'web' },
+        };
+        try {
+            await expect(sessions.send('agent-1', body, null)).rejects.toBeTruthy();
+            expect(sends).toHaveLength(0);
+            expect((sessions.getState('agent-1')?.pending[0] as AgentApiPendingMessage | undefined)?.localSend).toMatchObject({
+                status: 'failed',
+                error: 'No connection to the session',
+            });
+
+            await expect(sessions.retrySend('agent-1', 'local-offline', sessionTarget)).rejects.toBeTruthy();
+            expect(sends).toHaveLength(1);
+            expect(sends[0]).toMatchObject(body);
+            expect((sessions.getState('agent-1')?.pending[0] as AgentApiPendingMessage | undefined)?.localSend?.status).toBe('failed');
+
+            await sessions.retrySend('agent-1', 'local-offline', sessionTarget);
+            expect(sends).toHaveLength(2);
+            expect(sends[1]).toMatchObject(body);
+            expect(sessions.getState('agent-1')?.pending[0]?.localSend).toBeUndefined();
+            expect(loadAgentApiCachedState('agent-1')?.pending[0]?.localSend).toBeUndefined();
+        } finally {
+            sessions.closeAll('done');
             clearAllAgentApiCache();
             overrideHotWindowStore(null);
         }

@@ -1776,6 +1776,18 @@ test('Happy Harness pending attachment shows its sending state', async ({ contex
     await screenshot(page, 'happy-harness-pending-attachment');
 });
 
+test('Happy Harness failed local send stays visible with a retry affordance', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?failed=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const pending = page.getByTestId('happy-harness-pending-message');
+    await expect(pending).toContainText('This message could not leave the machine.');
+    const retry = page.getByTestId('user-message-retry-fixture-failed-user');
+    await expect(retry).toBeVisible();
+    await expect(retry).toContainText('Failed to send');
+    await screenshot(page, 'happy-harness-failed-send');
+});
+
 test('Happy Harness transcript renders a failure card with its action', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/happy-harness-transcript?failure=1');

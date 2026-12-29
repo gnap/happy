@@ -358,6 +358,28 @@ const pendingState: AgentApiSessionState = {
     }],
 };
 
+const failedPendingState: AgentApiSessionState = {
+    ...pendingState,
+    sessionId: 'happy-harness-failed-pending',
+    bootstrap: {
+        ...pendingState.bootstrap!,
+        agent: { ...pendingState.bootstrap!.agent, id: 'happy-harness-failed-pending', status: 'idle' },
+    },
+    pending: [{
+        id: 'fixture-failed-user',
+        role: 'user',
+        createdAt: now - 500,
+        metadata: {},
+        content: [{ type: 'text', text: 'This message could not leave the machine.' }],
+        status: 'pending',
+        delivery: 'steer',
+        mode: null,
+        runId: null,
+        profile: null,
+        localSend: { status: 'failed', error: 'No connection to the session' },
+    } as AgentApiSessionState['pending'][number]],
+};
+
 const failureState: AgentApiSessionState = {
     ...state,
     sessionId: 'happy-harness-failure',
@@ -517,12 +539,13 @@ const session: Session = {
 export default React.memo(function HappyHarnessTranscriptFixture() {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { presentations, failure, question, permission, pending, detail } = useLocalSearchParams<{
+    const { presentations, failure, question, permission, pending, failed, detail } = useLocalSearchParams<{
         presentations?: string;
         failure?: string;
         question?: string;
         permission?: string;
         pending?: string;
+        failed?: string;
         detail?: string;
     }>();
     const fixtureState = presentations === '1'
@@ -533,9 +556,11 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                 ? questionState
                 : permission === '1'
                     ? permissionState
-                    : pending === '1'
-                        ? pendingState
-                        : state;
+                    : failed === '1'
+                        ? failedPendingState
+                        : pending === '1'
+                            ? pendingState
+                            : state;
     const fixtureSession = presentations === '1'
         ? {
             ...session,
@@ -573,16 +598,25 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                         thinkingAt: now - 3_000,
                         metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
                     }
-                    : pending === '1'
+                    : failed === '1'
                         ? {
                             ...session,
-                            id: 'happy-harness-pending',
+                            id: 'happy-harness-failed-pending',
                             seq: 2,
                             thinking: false,
                             thinkingAt: 0,
                             metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
                         }
-                        : session;
+                        : pending === '1'
+                            ? {
+                                ...session,
+                                id: 'happy-harness-pending',
+                                seq: 2,
+                                thinking: false,
+                                thinkingAt: 0,
+                                metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
+                            }
+                            : session;
     if (detail) {
         const mediaTreeItem = detail === 'media_tree'
             ? {

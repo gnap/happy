@@ -76,6 +76,7 @@ import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
 import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
+import type { AgentApiSendBody } from './agentApi/client';
 import { agentApiAgentIdForSession } from './agentApi/identity';
 import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
@@ -2113,13 +2114,40 @@ class Sync {
         const agentApiController = session.metadata?.flavor === 'happy-agent'
             ? this.getAgentApiSession(sessionId)
             : undefined;
-        if (agentApiController && agentApiController.store.getState().availability === 'available') {
+        const agentApiState = session.metadata?.flavor === 'happy-agent'
+            ? this.getAgentApiSessionState(sessionId)
+            : undefined;
+        // A cached Happy Harness snapshot keeps the transcript on the Agent API even while the
+        // daemon is offline. Routing such a send through the legacy outbox made it invisible in
+        // that transcript; keep the send on the Agent API path so failures render and retry.
+        const useHappyHarnessApi = session.metadata?.flavor === 'happy-agent'
+            && agentApiState?.availability !== 'unsupported'
+            && agentApiState?.bootstrap != null;
+        if (useHappyHarnessApi) {
+            const localId = existingLocalId ?? randomUUID();
             try {
-                await this.sendHappyHarnessMessage(agentApiController, session, sessionId, text, displayText, existingLocalId, files, extraMeta, sendOptions);
+                await this.sendHappyHarnessMessage(
+                    agentApiController ?? null,
+                    session,
+                    sessionId,
+                    text,
+                    displayText,
+                    localId,
+                    files,
+                    extraMeta,
+                    sendOptions,
+                );
                 return true;
             } catch (error) {
                 log.log(`📤 Happy Harness Agent API send failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
-                return false;
+                const state = this.getAgentApiSessionState(sessionId);
+                const carried = state !== undefined && (
+                    state.pending.some((message) => message.id === localId)
+                    || state.runs.some((run) => (run.messages ?? []).some((message) => message.id === localId))
+                );
+                // The store keeps the failed bubble with retry; only restore the composer when
+                // no message row survived to carry the failure.
+                return carried;
             }
         }
 
@@ -2285,17 +2313,20 @@ class Sync {
      * clientMetadata side channel the CLI maps back into its existing message meta.
      */
     private async sendHappyHarnessMessage(
-        controller: AgentApiSessionController,
+        controller: AgentApiSessionController | null,
         session: Session,
         sessionId: string,
         text: string,
         displayText: string | undefined,
-        existingLocalId: string | undefined,
+        localId: string,
         files: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[] | undefined,
         extraMeta: Record<string, unknown> | undefined,
         sendOptions?: SendHappyHarnessOptions,
     ): Promise<void> {
-        const state = controller.store.getState();
+        const state = controller ? controller.store.getState() : this.getAgentApiSessionState(sessionId);
+        if (!state) {
+            throw new Error('Happy Harness snapshot is not loaded');
+        }
         const draft = state.bootstrap?.draft?.value ?? null;
         const appliedMode = state.bootstrap?.mode ?? null;
         const { permissionMode, model, effort, serviceTier, maxMode, sandboxIsolation } = resolveMessageModeMeta(session);
@@ -2338,7 +2369,6 @@ class Sync {
                 ...(sendOptions.toolRequest.arguments ? { arguments: sendOptions.toolRequest.arguments } : {}),
             });
         }
-        const localId = existingLocalId ?? randomUUID();
         const sentFrom = Platform.OS === 'web'
             ? 'web'
             : Platform.OS === 'android'
@@ -2346,7 +2376,7 @@ class Sync {
                 : Platform.OS === 'ios'
                     ? (isRunningOnMac() ? 'mac' : 'ios')
                     : 'web';
-        await controller.send({
+        const body: AgentApiSendBody = {
             id: localId,
             text,
             ...(content.length > 0 ? { content } : {}),
@@ -2365,7 +2395,12 @@ class Sync {
                 ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
                 ...(extraMeta ?? {}),
             },
-        });
+        };
+        if (controller) {
+            await controller.send(body);
+            return;
+        }
+        await this.agentApi.send(sessionId, body, this.agentApiTargetFor(sessionId));
     }
 
     /**
@@ -10950,6 +10985,19 @@ class Sync {
      * delete/recreate while the daemon's roster has moved to the new server id, tag and lineage uid;
      * those are the names its `/v0/agents/:id` routes resolve, not the stale App row key.
      */
+    private agentApiTargetFor(sessionId: string): AgentApiTarget | null {
+        const target = this.agentWireTargetFor(sessionId);
+        if (!target) return null;
+        return {
+            sessionId: target.sessionId,
+            agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
+            machineId: target.machineId,
+            route: target.route,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+        };
+    }
+
     private agentApiTargets(): AgentApiTarget[] {
         return this.agentWireTargets().map((target) => ({
             sessionId: target.sessionId,
@@ -10968,6 +11016,18 @@ class Sync {
     getAgentApiSession(sessionId: string): AgentApiSessionController | undefined {
         return this.agentApi.get(sessionId);
     }
+
+    /** Retry one failed Happy Harness local send from the bubble's retry affordance. */
+    retryHappyHarnessSend = async (sessionId: string, messageId: string): Promise<boolean> => {
+        try {
+            await this.agentApi.retrySend(sessionId, messageId, this.agentApiTargetFor(sessionId));
+            return true;
+        } catch (error) {
+            log.log(`📤 Happy Harness Agent API retry failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
+            const state = this.getAgentApiSessionState(sessionId);
+            return !!state?.pending.some((message) => message.id === messageId);
+        }
+    };
 
     /** Active or last-rendered Agent API state, so a returning session does not flash legacy UI. */
     getAgentApiSessionState(sessionId: string): AgentApiSessionState | undefined {

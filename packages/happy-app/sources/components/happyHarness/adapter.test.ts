@@ -618,6 +618,30 @@ describe('Happy Harness transcript adapter', () => {
         expect(findHappyHarnessMessage(fixture, 'pending-1')?.kind).toBe('user-text');
     });
 
+    it('marks a failed optimistic pending send for retry in the transcript', () => {
+        const fixture = state([]);
+        fixture.pending = [{
+            ...message({
+                id: 'pending-failed',
+                role: 'user',
+                status: 'pending',
+                delivery: 'steer',
+                mode: null,
+                runId: null,
+                content: [{ type: 'text', text: 'could not leave' }],
+            }),
+            localSend: { status: 'failed' as const, error: 'No connection to the session' },
+        }];
+        const rows = buildHappyHarnessRows(fixture);
+        expect(rows[0]).toMatchObject({
+            kind: 'message',
+            runId: 'pending',
+            sendStatus: 'failed',
+            sendError: 'No connection to the session',
+            message: { kind: 'user-text', text: 'could not leave' },
+        });
+    });
+
     it('keeps the encrypted ref on a file block whose bytes were not inlined', () => {
         const fixture = state([]);
         fixture.pending = [message({
