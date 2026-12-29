@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新本机 CLI `0.14.0-304d72c5`（commit `304d72c55`，本地 launchd daemon pid `49165`）及 clawbox-05 daemon（`0.14.0-304d72c5`，pid `3280249`）已部署；同期修复 ClaudeSession 在完整 assistant 工具调用缺少 stream_event 时与 MCP tool bridge 的死锁（见 §8 末条）。真实 Happy Harness 会话与本地 dev app 已复验 Agent API、后台进程、退出通知及 cmy85 消息加载。此前完成 Claude / Claude Agent SDK 扩展 C1–C4（provider 0.65、用量/限流、真实 claude-code SDK 对齐、Claude settings env 与子 Agent contextWindow；官方模型档位/目录暂缓）、profileId-first 跨 spawn/restart/message 解析，并修复 Happy Harness 本地发送失败无 UI 反馈（App `cb0935579`）、steering 位置/模型窗口/重启 profile/socket 重连/macOS 渲染等真实会话问题。此前已完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知；并修复 Agent API loading 超时回退与 main-thread / sidechain-only history 翻页回退。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
+**状态（2026-12-30）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新本机 CLI `0.14.0-304d72c5`（commit `304d72c55`，本地 launchd daemon pid `49165`）及 clawbox-05 daemon（`0.14.0-304d72c5`，pid `3280249`）已部署；同期修复 ClaudeSession 在完整 assistant 工具调用缺少 stream_event 时与 MCP tool bridge 的死锁（见 §8 末条）。真实 Happy Harness 会话与本地 dev app 已复验 Agent API、后台进程、退出通知及 cmy85 消息加载。此前完成 Claude / Claude Agent SDK 扩展 C1–C4（provider 0.65、用量/限流、真实 claude-code SDK 对齐、Claude settings env 与子 Agent contextWindow；官方模型档位/目录暂缓）、profileId-first 跨 spawn/restart/message 解析，并修复 Happy Harness 本地发送失败无 UI 反馈（App `cb0935579`）、steering 位置/模型窗口/重启 profile/socket 重连/macOS 渲染等真实会话问题。此前已完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知；并修复 Agent API loading 超时回退与 main-thread / sidechain-only history 翻页回退。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。App 侧进一步完成 Agent API 首载 `limit=5` + 并行 bootstrap、Happy Harness 首载 legacy history defer、relay roster 在线 route 裁剪与 SQLite 诊断移出 init readiness，并同步远端 `91667e31f`（后台子 Agent 启动状态区分）；`wip/device-debug-cache` 与 `happy-cursor-ios` 已推送同步。当前剩余项、阻塞项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
@@ -8,9 +8,11 @@
 - **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：官方 `@slopus/happy-agent-client@0.0.188` 明确 direct-chat 消息内嵌 Gen UI 只启用 `message` / `copy` / plain `https` `open`；artifact Gen UI 的 `secret` action 走 `saveArtifactSecretAction` 且需 `capabilities.artifactSecretActions`，cluster secrets 为 cluster-only `/v0/cluster/secrets`（daemon 返回 404），plugin setup 需 `capabilities.plugins` 与 plugin catalog/install API。当前本地 daemon/server 无这些路由与能力面，消息内嵌边界保持禁用，artifact 级表单暂缓。
 - **Happy Cloud 强绑定特性暂缓（2026-12-29 用户指示）**：artifact update、Gen UI `secret`/`cluster_secret`/`plugin` 表单及依赖 Happy Cloud/上游契约/账户密钥的扩展先不做；本轮先推进不依赖 Happy Cloud 的本地/自托管能力。
 
-## 剩余计划与收口盘点（2026-12-29）
+## 剩余计划与收口盘点（2026-12-30）
 
-**当前部署基线**：本地 launchd daemon `0.14.0-304d72c5`（CLI commit `304d72c55`，pid `49165`，包含 ClaudeSession/MCP deadlock 修复）；clawbox-05 daemon 同步升级至 `0.14.0-304d72c5`（pid `3280249`）。此前计划中记录的 `0.14.0-9e91797a` / pid `7147`、`0.14.0-1c646e89` / pid `41940` 属于旧基线。
+**当前部署基线**：
+- **App**：`wip/device-debug-cache` `b85898b01` / `happy-cursor-ios` `d94f2e7b5`（已推送同步）；包含 Agent API 冷启动初页 `limit=5` + 并行 bootstrap、Happy Harness 首载 legacy history defer、relay roster 在线 route 裁剪、SQLite 诊断移出 init readiness，以及 `91667e31f` 后台子 Agent 启动状态区分。
+- **CLI / daemon**：计划记录的已部署基线为本地 launchd `0.14.0-304d72c5`（CLI commit `304d72c55`，pid `49165`）及 clawbox-05 `0.14.0-304d72c5`（pid `3280249`）；此前记录的 `0.14.0-9e91797a` / pid `7147`、`0.14.0-1c646e89` / pid `41940` 为旧基线。`origin/feature/cursor-agent` 已前进到 `6b8da6661`，其中 `35a811e85`（Claude tool-call stream final usage）与 `6b8da6661`（后台子 Agent 启动状态标注）尚未纳入该部署基线；本地 `happy-coder` checkout 当前仍在 `1c646e897`（落后远程 6 提交），未部署。
 
 以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录。当前真正剩余项、阻塞项与暂缓项见下表。
 
@@ -18,7 +20,6 @@
 
 | 项 | 状态 | 下一步 |
 |---|---|---|
-| 远端 daemon 升级 / `main_thread` 服务端过滤验证 | 已完成 | clawbox-05（`4cca6851`）已从 `0.14.0-20ca2292` 升级到 `0.14.0-304d72c5` 并重启 daemon；daemon 日志已出现 `/lan/sessions/.../history?main_thread=1` 的 `mainThread=1` 请求并返回主线程历史；原卡死会话 `4ae7f640-...` 已重启为 generation 3（pid `3289274`，`owed` 清空，旧 pid `2702525` 退出，新进程加载 `0.14.0-304d72c5`）。App 侧超时回退 + server fallback 继续生效。 |
 | image before/after diff | 阻塞于契约 | 官方 `@slopus/happy-agent-client@0.0.188` 的 `ToolPresentation` / fixtures 仍无 image comparison 类型；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥/服务端契约 | 官方 `/v0/artifacts` 版本目录已定义，但本地 daemon/happy-server 只有 legacy `/v1/artifacts`，`dataEncryptionKey` 在 create 时固定，CLI 无 account 私钥无法重加密；Happy Cloud 强绑定特性按用户指示暂缓。 |
 | Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | direct-chat 消息内嵌继续仅允许 `message`/`copy`/plain `https` `open`；artifact secret、cluster secret、plugin capabilities 依赖当前 daemon/server 尚未提供的能力面。 |
@@ -30,6 +31,8 @@
 
 | 项 | 状态 | 说明 / 下一步 |
 |---|---|---|
+| 远端 daemon 升级 / `main_thread` 服务端过滤验证 | 已完成（已部署验证） | clawbox-05（`4cca6851`）已从 `0.14.0-20ca2292` 升级到 `0.14.0-304d72c5` 并重启 daemon；daemon 日志已出现 `/lan/sessions/.../history?main_thread=1` 的 `mainThread=1` 请求并返回主线程历史；原卡死会话 `4ae7f640-...` 已重启为 generation 3（pid `3289274`，`owed` 清空，旧 pid `2702525` 退出，新进程加载 `0.14.0-304d72c5`）。App 侧超时回退 + server fallback 继续生效。 |
+| Happy Harness 首载 / relay token / SQLite 启动性能收口 | 已完成 | Agent API 冷启动初页 `50→5` runs 且 bootstrap 与 messages 并行；Happy Harness 首载 legacy history 在 Agent API 未 settle 前 defer（60s cache 上限，unsupported/unavailable 立即 release）；启动 roster 只向在线/上次在线 relay route 发 challenge 并按 baseUrl 去重；SQLite 诊断/PASSIVE checkpoint 与迁移移出 init readiness。验证：App typecheck、`sources/sync` 106 files / 1061 tests passed；App commits `02dc7bd4f`、`702bcab6b`、`23c7d7fae`、`55bc2069f`，已合并至 `happy-cursor-ios` `d94f2e7b5`。 |
 | Dev-loop 缓存 fixture 行缺失，全量 Web 套件未收口 | 已完成（验证环境） | 重新执行 dev-loop 播种后 cache fixture 行正常出现；修复 checkout tab 长按后首次点击被吞（`onPressIn` 清除旧 long-press guard）、profile agent 菜单测试锚点对齐 `ContextActionMenu`（`profile-choice-menu-agy`）并让 web Metro 固定 IPv4 localhost；全量 Web 套件 108 passed / 16 skipped，App typecheck 通过。 |
 | 真实 App 内 skills slash UI 验收 | 已完成（隔离真实会话） | dev-loop 现为隔离账户派生 dataKey CLI 凭证（`.dev-loop/cli-data/access.key`），LAN Agent API 可用；Playwright 真实 `happy-agent` 会话验收通过：`/` 面板显示 `dev-loop`（skill）、选择插入 `/dev-loop `、发送后 Agent API 收到 `tool_call_request(read_skill)` 并执行 `read_skill` 返回 `Skill: dev-loop`、mock 回复 `MOCK_REPLY_OK` 与折叠工具区 `View traces` 正常展示（截图 `.dev-loop/artifacts/happy-harness-slash-real-{palette,inserted,read}.png`）。 |
 | 全量 iOS Maestro Happy Harness 回归 | 已完成（验证环境） | 在干净 dev-loop 数据库 + 新 account 上跑完 `happy-harness-{transcript,presentations,question,permission,subagent,paging,tool-detail}.yml`、`slash-commands-fixture.yml`、`profile-antigravity.yml`，全部通过；截图已复制到 `.dev-loop/artifacts/ios-*`。 |
@@ -49,9 +52,9 @@
 
 ### 下一步建议顺序
 
-1. 当前本机基线是 `0.14.0-304d72c5`（CLI commit `304d72c55`，daemon pid `49165`）；clawbox-05 也已同步 `0.14.0-304d72c5`（pid `3280249`）。后续 CLI 变更按需重新部署并回归。
-2. 远端机器 `4cca6851` 已升级到 `0.14.0-304d72c5` 并重启，服务端 `main_thread=1` 过滤已在 daemon 日志验证；原卡死会话也已重启为 generation 3。App 侧超时回退/server fallback 继续作为兜底。
-3. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
+1. App 侧基线已同步：`wip/device-debug-cache` `b85898b01` = `happy-cursor-ios` `d94f2e7b5`；后续 UI/启动性能改动继续按 dev-loop 纪律验证并同步两分支。
+2. CLI 侧需要时先把本地 `happy-coder` checkout pull 到 `origin/feature/cursor-agent` `6b8da6661`，重点验证 `35a811e85`（Claude tool-call stream final usage）与 `6b8da6661`（后台子 Agent 启动状态标注）；typecheck/build 后部署本地/目标 daemon 并做真实会话回归。未部署前，基线仍记录为 `0.14.0-304d72c5`。
+3. 已验证的远端 `main_thread=1` 过滤与 App 侧超时回退/server fallback 继续保留；iOS `turn-fold-baseline.yml` 测试债已清理，后续 UI 变更继续跑定向 Web/Maestro 回归。
 4. 阻塞项继续等契约/密钥：image before/after diff 缺官方 presentation 字段，artifact update 需 daemon `/v0/artifacts` 版本 API + 密钥/存储方案（Happy Cloud 强绑定特性按 2026-12-29 指示暂缓）；暂缓项为 Claude 模型档位/官方目录补充、Gen UI artifact secret / cluster_secret / plugin 表单（需 daemon/server capability 面）；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
 ## 1. 范围与边界
