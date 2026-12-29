@@ -617,18 +617,37 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         }
         await this.migrateMessageIdentity();
         log.log(`📦 sessionCacheDB: execAsync (schema) took ${Date.now() - t2}ms`);
-        // What the file itself is carrying. An uncontended schema exec of a second or more is
-        // native-or-disk time, not JS contention — and its usual companion is a database that
-        // grew (WAL recovery on first write) or an engine that changed (an SDK upgrade swapped
-        // the vendored SQLite). One line at every cold start is how those two stay told apart.
+        this.initialized = true;
+        log.log(`📦 sessionCacheDB: full init took ${Date.now() - t0}ms total`);
+        // Diagnostics and the v3 bounding pass are both background work now: a checkpoint can
+        // block on another connection (notably a reload's previous native handle) for seconds,
+        // and holding `initialized` behind it made every cache read wait for a log line.
+        void this.logStartupDiagnostics();
+        // The v3 bounding pass can delete thousands of legacy rows; running it inline held the
+        // connection for 34s on a device and every read behind it waited. Kick it off after init
+        // returns, so opens and saves keep flowing while it works.
+        void this.runBackgroundMigration();
+    }
+
+    /**
+     * What the file itself is carrying. An uncontended schema exec of a second or more is
+     * native-or-disk time, not JS contention — and its usual companion is a database that grew
+     * (WAL recovery on first write) or an engine that changed (an SDK upgrade swapped the vendored
+     * SQLite). One line at every cold start is how those two stay told apart.
+     *
+     * Runs through the statement queue after init so a slow checkpoint cannot hold readiness —
+     * and cannot overlap anything else on the single connection.
+     */
+    private async logStartupDiagnostics(): Promise<void> {
         try {
-            const diag = await this.db.getFirstAsync(
-                `SELECT (SELECT page_count FROM pragma_page_count) AS pages,
-                        (SELECT page_size FROM pragma_page_size) AS pageSize,
-                        (SELECT freelist_count FROM pragma_freelist_count) AS freePages,
-                        sqlite_version() AS sqlite`
-            ) as { pages: number; pageSize: number; freePages: number; sqlite: string } | null;
-            if (diag) {
+            await this.enqueue(async () => {
+                const diag = await this.db.getFirstAsync(
+                    `SELECT (SELECT page_count FROM pragma_page_count) AS pages,
+                            (SELECT page_size FROM pragma_page_size) AS pageSize,
+                            (SELECT freelist_count FROM pragma_freelist_count) AS freePages,
+                            sqlite_version() AS sqlite`
+                ) as { pages: number; pageSize: number; freePages: number; sqlite: string } | null;
+                if (!diag) return;
                 const mb = Math.round((diag.pages * diag.pageSize) / 1048576);
                 // A WAL that never gets checkpointed grows without bound, and every commit pays
                 // for it. PASSIVE does not block writers; its `log` field is the WAL's frame
@@ -642,17 +661,10 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                     `📦 sessionCacheDB: sqlite ${diag.sqlite}, ${diag.pages} pages × ${diag.pageSize}b` +
                     ` (${mb}MB, ${diag.freePages} free, wal ${walFrames} frames)`
                 );
-            }
+            });
         } catch {
             // Diagnostics only.
         }
-
-        this.initialized = true;
-        log.log(`📦 sessionCacheDB: full init took ${Date.now() - t0}ms total`);
-        // The v3 bounding pass can delete thousands of legacy rows; running it inline held the
-        // connection for 34s on a device and every read behind it waited. Kick it off after init
-        // returns, so opens and saves keep flowing while it works.
-        void this.runBackgroundMigration();
     }
 
     /**
@@ -870,7 +882,7 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
      * sequence. This version yields between batches and runs entirely outside the init path.
      */
     private async runBackgroundMigration(): Promise<void> {
-        const version = await this.db.getFirstAsync('PRAGMA user_version') as { user_version: number } | null;
+        const version = await this.enqueue(() => this.db.getFirstAsync('PRAGMA user_version')) as { user_version: number } | null;
         if ((version?.user_version ?? 0) < 3) {
             return;
         }
