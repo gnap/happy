@@ -209,6 +209,11 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
     改用独立 `x-happy-account-proof-*`，暂不列为待办。
   - `Failed to get git status` toast：已核对，当前无用户侧 toast 路径；`54264ea9e` 后 `git status` 读取失败只记录 `console.error` 并清空旧状态，不再作为待办。
 
+## 2026-12-29 收尾补记
+
+- **git 工作树计数**：CLI `ApiSessionClient` 在连接时启动 `WorktreeStatusWatcher`，60s 定期刷新并响应 edit/Bash 等工具结果；单飞 + 2s debounce + 15s 最小间隔，慢读期间多次触发合并为一个 pending follow-up；读取结果通过 `metadata.gitStatus` 发布，`updateMetadata` 立即 LAN mirror `update-session`，server ack 后更新版本，App `applyPublishedGitStatus` 实时消费；不再由 App 常规轮询。对应 CLI commit `471ae8d29`。
+- **归档行重启清理**：daemon 启动恢复 `stoppedSessions` 时跳过 `archivedSessionIds` 中的行，避免清理过的测试会话在重启后复活；本地测试残留清理后可持久保持干净。对应 CLI commit `dfa7386e2`；daemon 已部署 `0.14.0-dfa7386e`，`/list` 测试路径行 0。
+
 ## 发布/回滚
 
 1. server 零改动；先发 CLI/daemon，再发 App。

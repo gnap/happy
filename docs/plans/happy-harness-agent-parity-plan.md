@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新 CLI `0.14.0-6e358fb9` 已部署到本地 launchd daemon，并通过真实 Happy Harness 会话（generation 30）复验 Agent API、后台进程与退出通知；随后完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择（见 §8 末条）。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
+**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新 CLI `0.14.0-dfa7386e` 已部署到本地 launchd daemon，并通过真实 Happy Harness 会话（generation 30）复验 Agent API、后台进程与退出通知；随后完成真实会话 4ae7f640 的模型显示/重复消息/过期行修复及 macOS 整条消息鼠标选择（见 §8 末条）。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
@@ -10,7 +10,7 @@
 
 ## 剩余计划与收口盘点（2026-12-29）
 
-**当前部署基线**：本地 launchd daemon `0.14.0-6e358fb9`（CLI commit `6e358fb9c`，pid `82633`），真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 已复验。
+**当前部署基线**：本地 launchd daemon `0.14.0-dfa7386e`（CLI commit `dfa7386e2`，pid `4223`），真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 已复验。
 
 以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录，当前真正未完成的是：image before/after diff（阻塞于契约）、artifact update（阻塞于密钥），以及已标记暂缓/范围外的项目。已完成 Phase 0–5 / P1/P2 项详见 §4 Gap Board 和 §8 进度记录。
 
@@ -37,7 +37,7 @@
 
 ### 下一步建议顺序
 
-1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-6e358fb9`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
+1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-dfa7386e`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
 2. iOS `turn-fold-baseline.yml` 测试债已清理（fixture session/时间戳隔离），全量 flow 已通过；后续 UI 变更继续按 dev-loop 纪律跑定向 Web/Maestro 回归。
 3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
