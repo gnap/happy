@@ -9,6 +9,9 @@ export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
  */
 export const DEFAULT_AUTO_COMPACT_FRACTION = 0.75;
 
+/** GLM 5.3's real context window, including provider aliases such as `glm-5.3-mb`. */
+const GLM_53_CONTEXT_WINDOW_TOKENS = 1_000_000;
+
 export type ModelContextEnvironment = {
     readonly CLAUDE_CODE_MAX_CONTEXT_TOKENS?: string;
     readonly CLAUDE_CODE_AUTO_COMPACT_WINDOW?: string;
@@ -71,6 +74,14 @@ export function knownModelFor(
     });
 }
 
+function isGlm53Model(model: string | undefined): boolean {
+    const normalized = model?.trim().toLowerCase();
+    if (!normalized) return false;
+    const base = modelBaseName(normalized);
+    const tail = base.includes('/') ? base.slice(base.lastIndexOf('/') + 1) : base;
+    return tail === 'glm-5.3' || tail.startsWith('glm-5.3-');
+}
+
 /**
  * The model's maximum input context window.
  *
@@ -87,6 +98,9 @@ export function contextWindowForModel(
     if (suffixWindow !== undefined) return suffixWindow;
     const knownWindow = knownModelFor(model, options.models)?.contextWindow;
     if (knownWindow !== undefined && knownWindow > 0) return knownWindow;
+    // GLM 5.3 is published with a 1M window even when the profile names it without the
+    // `[1m]` opt-in suffix (the provider reports 1M in modelUsage for both spellings).
+    if (isGlm53Model(model)) return GLM_53_CONTEXT_WINDOW_TOKENS;
     return DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 

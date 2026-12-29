@@ -26,6 +26,24 @@ describe('Happy Harness model tiers', () => {
         expect(claudeModelForEnv({ ANTHROPIC_MODEL: 'only-primary' }, 'opus')).toBe('only-primary');
     });
 
+    it('resolves an ANTHROPIC_MODEL tier alias through the profile default model', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_MODEL: 'opus',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'glm-5.3-mb[1m]',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.3-mb[1m]',
+        };
+        expect(claudeModelForEnv(env, 'default')).toBe('glm-5.3-mb[1m]');
+        expect(claudeModelForEnv(env, 'opus')).toBe('glm-5.3-mb[1m]');
+        expect(claudeModelForEnv(env, 'sonnet')).toBe('glm-5.3-mb[1m]');
+        expect(resolveHappyHarnessModel({
+            kind: 'claude',
+            env,
+            model: 'glm-5.3-mb[1m]',
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+        }, 'default')).toBe('glm-5.3-mb[1m]');
+    });
+
     it('maps Codex tiers through CODEX_MODEL_<TIER>, preserving a single concrete default', () => {
         expect(codexDefaultModelCode({ CODEX_MODEL: 'astra' })).toBe('astra');
         expect(codexDefaultModelCode({ OPENAI_MODEL: 'gpt-6.2-sol' })).toBe('sol');

@@ -127,6 +127,63 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     expect(events[1]!.payload).toMatchObject({ acceptedMessageIds: ['local-1'] });
   });
 
+  it('moves a mid-turn steering prompt into the active run and splits the next assistant segment', () => {
+    const { instance, events } = producer();
+    instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e2', 101, { t: 'text', text: 'Before' }, { turn: 't1' }));
+    instance.onUserMessage({
+      role: 'user',
+      localKey: 'steer-1',
+      content: { type: 'text', text: 'Turn left' },
+      meta: { steering: true } as never,
+    });
+    instance.onUserMessageAccepted('steer-1');
+    instance.onEnvelope(envelope('e3', 102, { t: 'text', text: 'After' }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e4', 103, { t: 'turn-end', status: 'completed' }, { turn: 't1' }));
+
+    validate(events);
+    const accepted = events.find((event) =>
+      event.type === 'message.updated'
+      && (event.payload as { message?: AgentWireMessage }).message?.id === 'steer-1');
+    expect(accepted?.payload).toMatchObject({
+      agentId: 'agent-1',
+      runId: 'turn:t1',
+      message: {
+        id: 'steer-1',
+        role: 'user',
+        status: 'accepted',
+        delivery: 'steer',
+        runId: 'turn:t1',
+      },
+    });
+    const created = events
+      .filter((event) => event.type === 'message.created')
+      .map((event) => (event.payload as { message: AgentWireMessage }).message);
+    expect(created.map((message) => message.id)).toEqual([
+      'turn:turn:t1:assistant',
+      'steer-1',
+      'turn:turn:t1:assistant:2',
+    ]);
+    const afterText = events.find((event) =>
+      event.type === 'message.delta'
+      && (event.payload as { append: string }).append === 'After');
+    expect(afterText?.payload).toMatchObject({ messageId: 'turn:turn:t1:assistant:2' });
+  });
+
+  it('does not re-emit a message already accepted into the run at turn start', () => {
+    const { instance, events } = producer();
+    instance.onUserMessage({
+      role: 'user',
+      localKey: 'local-1',
+      content: { type: 'text', text: 'look' },
+      meta: {} as never,
+    });
+    instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1' }));
+    const before = events.length;
+    instance.onUserMessageAccepted('local-1');
+    expect(events).toHaveLength(before);
+  });
+
   it('updates compaction rows in place and emits service failures', () => {
     const { instance, events } = producer();
     instance.onEnvelope(envelope('c1', 200, {

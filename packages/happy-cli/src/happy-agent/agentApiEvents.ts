@@ -32,6 +32,8 @@ type TurnState = {
   agentId: string;
   run: AgentWireRun;
   assistant: AgentWireMessage | null;
+  /** Number of assistant message segments created for this turn (split by mid-turn prompts). */
+  assistantCount: number;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -143,6 +145,8 @@ export class HappyHarnessAgentApiEventProducer {
   private readonly compactions = new Map<string, AgentWireMessage>();
   /** Pending user message ids keyed by the agent that will accept them. */
   private readonly pendingUserMessageIds = new Map<string, string[]>();
+  /** Full pending messages by id, used when a running turn accepts them mid-turn. */
+  private readonly pendingUserMessagesById = new Map<string, { agentId: string; message: AgentWireMessage }>();
   private readonly questionOwners = new Map<string, string>();
   private readonly subagentStates = new Map<string, AgentWireAgent>();
   private readonly messageSeqs = new Map<string, number>();
@@ -185,7 +189,13 @@ export class HappyHarnessAgentApiEventProducer {
       startedAt: envelope.time,
       messages: [],
     };
-    const state: TurnState = { key, agentId: this.turnAgentId(envelope), run, assistant: null };
+    const state: TurnState = {
+      key,
+      agentId: this.turnAgentId(envelope),
+      run,
+      assistant: null,
+      assistantCount: 0,
+    };
     this.turns.set(key, state);
     if (emitStarted) {
       this.emit({
@@ -193,13 +203,7 @@ export class HappyHarnessAgentApiEventProducer {
         payload: {
           agentId: this.turnAgentId(envelope),
           run: snapshotRun(run),
-          acceptedMessageIds: (() => {
-            const owner = this.turnAgentId(envelope);
-            const pending = this.pendingUserMessageIds.get(owner);
-            if (!pending || pending.length === 0) return null;
-            this.pendingUserMessageIds.delete(owner);
-            return pending;
-          })(),
+          acceptedMessageIds: this.drainPendingUserMessageIds(this.turnAgentId(envelope)),
         },
       });
       if (!envelope.subagent) {
@@ -209,10 +213,30 @@ export class HappyHarnessAgentApiEventProducer {
     return state;
   }
 
+  private drainPendingUserMessageIds(agentId: string): string[] | null {
+    const pending = this.pendingUserMessageIds.get(agentId);
+    if (!pending || pending.length === 0) return null;
+    this.pendingUserMessageIds.delete(agentId);
+    for (const id of pending) this.pendingUserMessagesById.delete(id);
+    return pending;
+  }
+
+  private activeTurnForAgent(agentId: string): TurnState | undefined {
+    let active: TurnState | undefined;
+    for (const turn of this.turns.values()) {
+      if (turn.agentId === agentId && turn.run.status === 'running') active = turn;
+    }
+    return active;
+  }
+
   private ensureAssistant(turn: TurnState, envelope: SessionEnvelope): AgentWireMessage {
     if (turn.assistant) return turn.assistant;
+    const segment = turn.assistantCount + 1;
+    turn.assistantCount = segment;
     const message: AgentWireMessage = {
-      id: `turn:${turn.run.id}:assistant`,
+      id: segment === 1
+        ? `turn:${turn.run.id}:assistant`
+        : `turn:${turn.run.id}:assistant:${segment}`,
       role: 'agent',
       createdAt: envelope.time,
       metadata: {},
@@ -277,31 +301,36 @@ export class HappyHarnessAgentApiEventProducer {
   onToolResult(callId: string, result: unknown): void {
     if (result === undefined) return;
     for (const turn of this.turns.values()) {
-      if (!turn.assistant) continue;
-      const index = turn.assistant.content.findIndex(
-        (block) => block.type === 'tool_call' && block.id === callId,
-      );
-      if (index === -1) continue;
-      const existing = turn.assistant.content[index] as AgentWireToolCallBlock;
-      const structured = asRecord(result);
-      const presentation = presentationForToolCall({
-        name: existing.name,
-        args: existing.arguments,
-        result: structured && Object.prototype.hasOwnProperty.call(structured, 'data') ? structured.data : result,
-        status: existing.status,
-      });
-      if (!presentation) continue;
-      turn.assistant.content[index] = { ...existing, presentation } as AgentWireBlock;
-      this.emit({
-        type: 'message.updated',
-        payload: {
-          agentId: turn.agentId,
-          runId: turn.run.id,
-          seq: this.nextMessageSeq(turn.assistant.id),
-          message: snapshotMessage(turn.assistant),
-        },
-      });
-      return;
+      const messages = turn.assistant ? [turn.assistant] : [];
+      for (const message of turn.run.messages ?? []) {
+        if (message.role === 'agent' && !messages.includes(message)) messages.push(message);
+      }
+      for (const message of messages) {
+        const index = message.content.findIndex(
+          (block) => block.type === 'tool_call' && block.id === callId,
+        );
+        if (index === -1) continue;
+        const existing = message.content[index] as AgentWireToolCallBlock;
+        const structured = asRecord(result);
+        const presentation = presentationForToolCall({
+          name: existing.name,
+          args: existing.arguments,
+          result: structured && Object.prototype.hasOwnProperty.call(structured, 'data') ? structured.data : result,
+          status: existing.status,
+        });
+        if (!presentation) continue;
+        message.content[index] = { ...existing, presentation } as AgentWireBlock;
+        this.emit({
+          type: 'message.updated',
+          payload: {
+            agentId: turn.agentId,
+            runId: turn.run.id,
+            seq: this.nextMessageSeq(message.id),
+            message: snapshotMessage(message),
+          },
+        });
+        return;
+      }
     }
   }
 
@@ -463,6 +492,7 @@ export class HappyHarnessAgentApiEventProducer {
     const pending = this.pendingUserMessageIds.get(agentId);
     if (pending) pending.push(agentMessage.id);
     else this.pendingUserMessageIds.set(agentId, [agentMessage.id]);
+    this.pendingUserMessagesById.set(agentMessage.id, { agentId, message: agentMessage });
     this.emit({
       type: 'message.created',
       payload: {
@@ -472,6 +502,42 @@ export class HappyHarnessAgentApiEventProducer {
       },
     });
     return agentMessage;
+  }
+
+  /**
+   * Move a pending user message into the turn that accepted it. A message sent while a turn is
+   * already running is consumed inside that same turn (Agent Base has no new turn-start for it),
+   * so its bubble has to be inserted there and the remaining assistant output starts a fresh
+   * message; otherwise the bubble stays in the trailing pending run forever.
+   */
+  onUserMessageAccepted(messageId: string): void {
+    const pending = this.pendingUserMessagesById.get(messageId);
+    if (!pending) return;
+    const turn = this.activeTurnForAgent(pending.agentId);
+    if (!turn) return;
+    this.pendingUserMessagesById.delete(messageId);
+    const ids = this.pendingUserMessageIds.get(pending.agentId);
+    if (ids) {
+      const index = ids.indexOf(messageId);
+      if (index !== -1) ids.splice(index, 1);
+      if (ids.length === 0) this.pendingUserMessageIds.delete(pending.agentId);
+    }
+    const accepted: AgentWireMessage = {
+      ...pending.message,
+      status: 'accepted',
+      runId: turn.run.id,
+    };
+    turn.run.messages = [...(turn.run.messages ?? []), accepted];
+    turn.assistant = null;
+    this.emit({
+      type: 'message.updated',
+      payload: {
+        agentId: pending.agentId,
+        runId: turn.run.id,
+        seq: this.nextMessageSeq(accepted.id),
+        message: snapshotMessage(accepted),
+      },
+    });
   }
 
   onEnvelope(envelope: SessionEnvelope): void {
@@ -564,14 +630,27 @@ export class HappyHarnessAgentApiEventProducer {
 
     if (ev.t === 'tool-call-end' && turnKey) {
       const turn = this.ensureTurn(envelope, turnKey, false);
-      const assistant = this.ensureAssistant(turn, envelope);
       const call = typeof ev.call === 'string' ? ev.call : '';
-      const index = assistant.content.findIndex((block) => block.type === 'tool_call' && block.id === call);
       const status = resultIsError(ev.result) ? 'failed' : 'completed';
       const result = resultValue(ev.result);
+      let target: AgentWireMessage | null = null;
+      let index = -1;
+      for (const message of turn.run.messages ?? []) {
+        if (message.role !== 'agent') continue;
+        const found = message.content.findIndex((block) => block.type === 'tool_call' && block.id === call);
+        if (found !== -1) {
+          target = message;
+          index = found;
+          break;
+        }
+      }
+      if (!target) {
+        target = this.ensureAssistant(turn, envelope);
+        index = target.content.findIndex((block) => block.type === 'tool_call' && block.id === call);
+      }
       if (index === -1) {
         const presentation = presentationForToolCall({ name: 'tool', args: {}, result, status });
-        assistant.content.push({
+        target.content.push({
           type: 'tool_call',
           id: call,
           name: 'tool',
@@ -581,21 +660,33 @@ export class HappyHarnessAgentApiEventProducer {
           ...(presentation ? { presentation } : {}),
         } as AgentWireBlock);
       } else {
-        const existing = assistant.content[index] as AgentWireToolCallBlock;
+        const existing = target.content[index] as AgentWireToolCallBlock;
         const presentation = presentationForToolCall({
           name: existing.name,
           args: existing.arguments,
           result,
           status,
         });
-        assistant.content[index] = {
+        target.content[index] = {
           ...existing,
           status,
           ...(result === undefined ? {} : { result }),
           ...(presentation ? { presentation } : {}),
         } as AgentWireBlock;
       }
-      this.updateAssistant(turn, envelope);
+      if (target === turn.assistant) {
+        this.updateAssistant(turn, envelope);
+      } else {
+        this.emit({
+          type: 'message.updated',
+          payload: {
+            agentId: this.turnAgentId(envelope),
+            runId: turn.run.id,
+            seq: this.nextMessageSeq(target.id),
+            message: snapshotMessage(target),
+          },
+        });
+      }
       return;
     }
 

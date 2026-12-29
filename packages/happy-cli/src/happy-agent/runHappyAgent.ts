@@ -1079,6 +1079,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }));
             },
             messageAccepted: (_hookCtx, _scope, accepted) => {
+                const apiMessageId = accepted.metadata?.happyAgentMessageId;
+                if (typeof apiMessageId === 'string' && apiMessageId.length > 0) {
+                    agentApiEvents?.onUserMessageAccepted(apiMessageId);
+                }
                 const msgId = accepted.metadata?.bridgeTurnMsgId;
                 if (typeof msgId === 'string' && msgId.length > 0) {
                     bridgeTurns.accepted(msgId);
@@ -2150,10 +2154,14 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             serviceTier: null,
             permissionMode: currentPermissionMode ?? 'auto',
         };
-        agentApiEvents?.onUserMessage(message, session.sessionId, {
+        const apiMessage = agentApiEvents?.onUserMessage(message, session.sessionId, {
             delivery: steering ? 'steer' : 'queue',
             mode: messageMode,
         });
+        const deliveryOptions = {
+            ...options,
+            ...(apiMessage ? { metadata: { happyAgentMessageId: apiMessage.id } } : {}),
+        };
         sendEnvelopes(mapper.configuration(configurationChanges));
         if (compactCommand) {
             if (mainAgentId !== undefined) {
@@ -2165,9 +2173,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return;
         }
         if (steering && harnessAgent.active) {
-            await harnessAgent.steer(agentSystemCtx, queued, options);
+            await harnessAgent.steer(agentSystemCtx, queued, deliveryOptions);
         } else {
-            await harnessAgent.send(agentSystemCtx, queued, options);
+            await harnessAgent.send(agentSystemCtx, queued, deliveryOptions);
         }
     };
     const subagentDeliveryChains = new Map<string, Promise<void>>();
@@ -2225,6 +2233,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 model: entry.modelLabel,
                 effort,
                 permissionMode,
+                ...(emitted ? { metadata: { happyAgentMessageId: emitted.id } } : {}),
             };
             if (delivery === 'steer') {
                 await childAgent.steer(agentSystemCtx, queued, sendOptions);

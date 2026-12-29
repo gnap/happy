@@ -180,6 +180,18 @@ class FakeBaseSession extends BaseSession {
 
     async *run(_ctx: any, request: SessionRunRequest): AsyncIterable<SessionEvent> {
         const user = lastUserMessage(request);
+        if (user && messageText(user).includes('stream very slowly')) {
+            yield { type: 'block_start' };
+            yield { type: 'text_start' };
+            yield { type: 'text_delta', delta: 'Hel' };
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            yield { type: 'text_delta', delta: 'lo' };
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            yield { type: 'text_end' };
+            yield { type: 'block_stop' };
+            yield { type: 'done', state: 'normal', tokens: { input: 10, output: 5 }, endTurn: true };
+            return;
+        }
         if (user && messageText(user).includes('stream slowly')) {
             yield { type: 'block_start' };
             yield { type: 'text_start' };
@@ -669,6 +681,40 @@ describe('runHappyAgent integration', () => {
         expect(textEnvelopes.every((event) => event.stream === stream)).toBe(true);
         expect(textEnvelopes.map((event) => event.text).join('')).toBe('Hello');
         expect(textEnvelopes.some((event) => event.reset === true)).toBe(false);
+    });
+
+    it('accepts a mid-turn steering prompt into the running Agent API run instead of leaving it pending', async () => {
+        vi.mocked(forwardAgentApiEventToDaemon).mockClear();
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'stream very slowly' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'Hel');
+        session.sendUserMessage(
+            { type: 'text', text: 'steer now' },
+            { permissionMode: 'bypassPermissions', steering: true },
+        );
+        await waitForText(session, 'steer now:model-a');
+
+        const events = vi.mocked(forwardAgentApiEventToDaemon).mock.calls
+            .map(([event]) => event as any);
+        const pending = events.find((event) =>
+            event?.type === 'message.created'
+            && event.payload?.message?.role === 'user'
+            && event.payload.message.content?.[0]?.text === 'steer now');
+        expect(pending).toBeDefined();
+        const accepted = events.find((event) =>
+            event?.type === 'message.updated'
+            && event.payload?.message?.id === pending.payload.message.id
+            && event.payload?.message?.status === 'accepted');
+        const started = events.find((event) => event?.type === 'run.started');
+        expect(accepted?.payload).toMatchObject({
+            runId: started.payload.run.id,
+            message: { delivery: 'steer', status: 'accepted', runId: started.payload.run.id },
+        });
+        expect(events.filter((event) => event?.type === 'run.started')).toHaveLength(1);
+        const assistantCreates = events.filter((event) =>
+            event?.type === 'message.created' && event.payload?.message?.role === 'agent');
+        expect(assistantCreates.length).toBeGreaterThanOrEqual(2);
     });
 
     it('emits configuration changes before the reply when a message changes mode', async () => {
@@ -1233,6 +1279,24 @@ describe('runHappyAgent integration', () => {
             contextWindow: 1_000_000,
             modelId: 'deepseek-flash[1m]',
         });
+    });
+
+    it('resolves an opus profile alias to its real GLM 5.3 model before publishing model and context', async () => {
+        process.env.ANTHROPIC_MODEL = 'opus';
+        process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'glm-5.3-mb[1m]';
+        process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'glm-5.3-mb[1m]';
+        vi.mocked(startUnixSocketClient).mockClear();
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'hello' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'hello:glm-5.3-mb[1m]');
+        expect(state.mainRequests.at(-1)?.model).toBe('glm-5.3-mb[1m]');
+        const defaultModel = session.metadata.models.find((model: any) => model.code === 'default');
+        expect(defaultModel?.contextTokens).toBe(1_000_000);
+        const getUsage = await (startUnixSocketClient as any).mock.calls.at(-1)?.[6]?.({
+            op: 'getUsage',
+        });
+        expect(getUsage?.result?.context?.contextWindow).toBe(1_000_000);
     });
 
     it('publishes the serving model in Agent API context while the configured mode stays selected', async () => {

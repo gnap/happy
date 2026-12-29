@@ -45,6 +45,16 @@ describe('Happy Harness model context resolution', () => {
         expect(autoCompactWindowForModel(undefined)).toBe(150_000);
     });
 
+    it('resolves GLM 5.3 aliases to their real 1M window and 750k auto-compact threshold', () => {
+        expect(contextWindowForModel('glm-5.3-mb')).toBe(1_000_000);
+        expect(contextWindowForModel('GLM-5.3')).toBe(1_000_000);
+        expect(contextWindowForModel('zai/glm-5.3-mb[1m]')).toBe(1_000_000);
+        expect(autoCompactWindowForModel('glm-5.3-mb')).toBe(750_000);
+        expect(autoCompactWindowForModel('glm-5.3-mb', {
+            env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '900000' },
+        })).toBe(900_000);
+    });
+
     it('ignores malformed env values instead of disabling compaction', () => {
         expect(autoCompactWindowForModel('deepseek-flash[1m]', {
             env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: 'auto' },

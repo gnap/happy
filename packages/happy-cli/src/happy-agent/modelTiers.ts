@@ -71,16 +71,37 @@ function claudeTierCode(value: string | null | undefined): string | undefined {
     return CLAUDE_MODEL_OPTIONS.find((option) => option.code.toLowerCase() === normalized.toLowerCase())?.code;
 }
 
+function claudeTierModel(env: NodeJS.ProcessEnv, code: string): string | undefined {
+    if (code === 'sonnet') return nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL);
+    if (code === 'opus') return nonEmpty(env.ANTHROPIC_DEFAULT_OPUS_MODEL);
+    if (code === 'fable') return nonEmpty(env.ANTHROPIC_DEFAULT_FABLE_MODEL);
+    return undefined;
+}
+
+function claudePrimaryModel(env: NodeJS.ProcessEnv): string {
+    const raw = nonEmpty(env.ANTHROPIC_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL);
+    if (raw) {
+        const tier = claudeTierCode(raw);
+        if (tier === 'sonnet' || tier === 'opus' || tier === 'fable') {
+            // Profiles may set ANTHROPIC_MODEL to a tier alias (`opus`) while naming the real
+            // model in ANTHROPIC_DEFAULT_<TIER>_MODEL, as Claude Code does. Resolve the alias so
+            // both the provider request and context-window lookup see the concrete model.
+            return claudeTierModel(env, tier) ?? raw;
+        }
+        return raw;
+    }
+    return DEFAULT_CLAUDE_MODEL;
+}
+
 /** Resolve a Claude tier key to the concrete model named by this profile environment. */
 export function claudeModelForEnv(env: NodeJS.ProcessEnv, requested?: string | null): string {
     const code = claudeTierCode(requested) ?? 'default';
-    const primary = nonEmpty(env.ANTHROPIC_MODEL)
-        ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
-        ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL)
-        ?? DEFAULT_CLAUDE_MODEL;
-    if (code === 'sonnet') return nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL) ?? primary;
-    if (code === 'opus') return nonEmpty(env.ANTHROPIC_DEFAULT_OPUS_MODEL) ?? primary;
-    if (code === 'fable') return nonEmpty(env.ANTHROPIC_DEFAULT_FABLE_MODEL) ?? primary;
+    const primary = claudePrimaryModel(env);
+    if (code === 'sonnet' || code === 'opus' || code === 'fable') {
+        return claudeTierModel(env, code) ?? primary;
+    }
     return primary;
 }
 
