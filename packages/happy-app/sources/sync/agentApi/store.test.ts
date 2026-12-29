@@ -518,6 +518,94 @@ describe('reduceAgentApiEvent', () => {
         expect(after.runs).toBe(before.runs);
     });
 
+    it('moves a mid-turn steering prompt into the active run and keeps both assistant segments around it', () => {
+        let state: AgentApiSessionState = { ...createAgentApiInitialState('agent-1'), bootstrap: bootstrap() };
+        state = reduceAgentApiEvent(state, {
+            type: 'run.started',
+            cursor: '1',
+            payload: { agentId: 'agent-1', run: run('turn:t1'), acceptedMessageIds: null },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '2',
+            payload: {
+                agentId: 'agent-1',
+                runId: 'turn:t1',
+                message: {
+                    id: 'turn:turn:t1:assistant',
+                    role: 'agent',
+                    createdAt: 101,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Before' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '3',
+            payload: {
+                agentId: 'agent-1',
+                runId: null,
+                message: {
+                    id: 'steer-mid',
+                    role: 'user',
+                    createdAt: 102,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Turn left' }],
+                    status: 'pending',
+                    delivery: 'steer',
+                    mode,
+                    runId: null,
+                },
+            },
+        });
+        expect(state.pending.map((message) => message.id)).toEqual(['steer-mid']);
+
+        state = reduceAgentApiEvent(state, {
+            type: 'message.updated',
+            cursor: '4',
+            payload: {
+                agentId: 'agent-1',
+                runId: 'turn:t1',
+                message: {
+                    id: 'steer-mid',
+                    role: 'user',
+                    createdAt: 102,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Turn left' }],
+                    status: 'accepted',
+                    delivery: 'steer',
+                    mode,
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '5',
+            payload: {
+                agentId: 'agent-1',
+                runId: 'turn:t1',
+                message: {
+                    id: 'turn:turn:t1:assistant:2',
+                    role: 'agent',
+                    createdAt: 103,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'After' }],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+
+        expect(state.pending).toEqual([]);
+        expect(state.runs[0]!.messages!.map((message) => message.id)).toEqual([
+            'turn:turn:t1:assistant',
+            'steer-mid',
+            'turn:turn:t1:assistant:2',
+        ]);
+    });
+
     it('keeps pending steering messages until a run accepts them and ignores stale drafts', () => {
         let state: AgentApiSessionState = { ...createAgentApiInitialState('agent-1'), bootstrap: bootstrap() };
         state = reduceAgentApiEvent(state, {

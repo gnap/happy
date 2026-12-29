@@ -93,7 +93,7 @@ import { getFriendsList, getUserProfile } from './apiFriends';
 import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
-import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay, resolveRestartProfileEnv } from './messageMeta';
 import type { AgentWireMode } from '@slopus/happy-wire';
 import {
     buildVaultSnapshot,
@@ -984,14 +984,9 @@ class Sync {
                     // thing to wake, not the screen lifecycle (which would re-announce the focus).
                     this.readScheduler.markStale();
                 });
-            } else {
+            } else if (nextAppState === 'background') {
                 log.log(`📱 App state changed to: ${nextAppState}`);
-                // `inactive` is an overlay (Control Center, an app-switch animation) and can come
-                // back in a second; only `background` is a suspension, and only its sockets are
-                // suspect on the way back.
-                if (nextAppState === 'background') {
-                    this.wentToBackground = true;
-                }
+                this.wentToBackground = true;
                 // A coalesced cache write may be waiting on a timer that suspension will not run.
                 // This is the last reliable moment before the App can be killed, so write now.
                 this.backgroundedAt = Date.now();
@@ -1003,6 +998,13 @@ class Sync {
                 // while `connected` still reads true.
                 apiSocket.pauseReconnection({ osSuspend: true });
                 this.maybeStartBackgroundSendWatchdog();
+            } else {
+                log.log(`📱 App state changed to: ${nextAppState}`);
+                // `inactive` is an overlay (Control Center, an app-switch animation, and on macOS
+                // simply another window taking focus). It can come back in a second and is not a
+                // suspension: leave sockets and their reset timers alone. Treating it as one armed
+                // a 45s reset and forced a reconnect on the next activation, which on desktop and
+                // mobile alike looked like a dead connection that recovered.
             }
         });
 
@@ -6856,7 +6858,11 @@ class Sync {
             }
         }
         const daemonSessionId = this.daemonSessionIdForRow(sessionId);
-        const readPage = async (page: Parameters<typeof readSessionOverLan>[0]['page'], connection: LanConnection | null | undefined) => {
+        const readPage = async (
+            page: Parameters<typeof readSessionOverLan>[0]['page'],
+            connection: LanConnection | null | undefined,
+            includeKnown = true,
+        ) => {
             const attempt = await readSessionOverLan({
                 sessionId: daemonSessionId,
                 machineId,
@@ -6866,7 +6872,14 @@ class Sync {
                 page,
                 connection,
                 candidates,
-                isKnown: (id, localId) => knownIdentities.has(id) || (localId !== null && knownIdentities.has(localId)),
+                // Known entries are skipped only for a read that extends the held window. A tail
+                // read replaces the window: filtering what the App already holds out of it would
+                // drop those messages when the replacement lands (user bubbles sent from another
+                // client are the common casualty). `carryOlderThanPage` only preserves messages
+                // older than the page, not held messages inside its range.
+                isKnown: includeKnown
+                    ? (id: string, localId: string | null) => knownIdentities.has(id) || (localId !== null && knownIdentities.has(localId))
+                    : undefined,
             });
             if (machineId && attempt.kind === 'unreachable' && attempt.baseUrl) {
                 storage.getState().candidateFailed(machineId, routes.includes('relay') && attempt.baseUrl.includes('/r/') ? 'relay' : 'lan', attempt.baseUrl);
@@ -6887,7 +6900,7 @@ class Sync {
         // what leaves a reader minutes behind on a long session; carrying the backlog is not the
         // point of the channel — seeing the newest is.
         const plan = planDaemonRead(anchor);
-        let read = await readPage(plan.page, knownConnection);
+        let read = await readPage(plan.page, knownConnection, !plan.replace);
         // A cursor restored from the last process can name a log that has since been pruned,
         // rotated, or written under another site. The daemon answers a cursor past its end with
         // an empty page and `reset: false` — indistinguishable from "caught up" — so the saved
@@ -6895,7 +6908,7 @@ class Sync {
         // only truthful answer; re-read it once, when the anchor is the persisted one.
         let stalePersistedAnchor = false;
         if (!inMemory && anchor && plan.page.kind === 'follow' && read && read.messages.length === 0) {
-            const tail = await readPage({ kind: 'tail' }, read.connection);
+            const tail = await readPage({ kind: 'tail' }, read.connection, false);
             if (tail && tail.messages.length > 0) {
                 log.log(`📡 fetchSessionFromDaemon: stale saved cursor for ${sessionId}; re-read the newest page`);
                 read = tail;
@@ -6917,7 +6930,7 @@ class Sync {
             // it is re-read from the newest end and *that* page is the window. A tail read that does
             // not come back leaves the window alone — there is nothing to replace it with, and what
             // is held is still what the user was looking at.
-            const tail = await readPage({ kind: 'tail' }, read!.connection);
+            const tail = await readPage({ kind: 'tail' }, read!.connection, false);
             if (!tail) {
                 log.log(`📡 fetchSessionFromDaemon: no newest page for ${sessionId}; keeping the window`);
                 return null;
@@ -8260,7 +8273,7 @@ class Sync {
         // an injection point rather than a replay of the previous message.
         const session = getSession(sessionId);
         const profiles = storage.getState().settings.profiles ?? [];
-        const environmentVariables = session ? resolveMessageProfileEnv(session, profiles) : undefined;
+        const environmentVariables = session ? resolveRestartProfileEnv(session, profiles) : undefined;
         const proxyViaRelay = session ? resolveMessageProxyViaRelay(session, profiles) : undefined;
         const ask: RestartAsk = {
             ...options,
