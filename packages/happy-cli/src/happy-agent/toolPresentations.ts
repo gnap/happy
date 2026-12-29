@@ -484,6 +484,7 @@ function agentSpawnPresentation(input: ToolPresentationInput, args: UnknownRecor
             ? { providerId, modelId, name: modelName }
             : null,
         ...(agentId ? { agentId } : {}),
+        ...(args?.background === true ? { background: true } : {}),
     } as AgentWirePresentation;
 }
 

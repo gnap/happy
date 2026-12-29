@@ -134,6 +134,15 @@ describe('presentationForToolCall', () => {
       model: { providerId: 'claude-code', modelId: 'sonnet', name: 'sonnet' },
       agentId: 'abcdef123456',
     });
+    expect(valid({
+      name: 'create_agent',
+      args: { prompt: 'do it', harness: 'claude-code', model: 'sonnet', background: true },
+      result: 'Sub-agent abcdef123456 (Claude Code · sonnet) started in background:\nUse agent_status with agent_id="abcdef123456" to collect its result.',
+    })).toMatchObject({
+      type: 'agent_spawn',
+      agentId: 'abcdef123456',
+      background: true,
+    });
   });
 
   it('maps present_files call arguments to a valid fallback media presentation', () => {

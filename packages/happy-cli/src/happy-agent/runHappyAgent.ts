@@ -1393,6 +1393,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             harness: Type.String(),
             model: Type.String(),
             output: Type.String(),
+            background: Type.Optional(Type.Boolean()),
         }),
         shouldReviewInAutoMode: () => true,
         async execute(toolCtx, args, call) {
@@ -1726,7 +1727,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     agent_id: childId,
                     harness: harnessLabel,
                     model: childEntry.actualModel ?? model,
-                    output: `Sub-agent started in background. Use agent_status with agent_id="${childId}" to collect its result.`,
+                    output: `Use agent_status with agent_id="${childId}" to collect its result.`,
+                    background: true,
                 };
             }
 
@@ -1743,9 +1745,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
         toLLM(result) {
             const output = result.output || '[no output]';
+            const state = result.background === true ? 'started in background' : 'finished';
             return [{
                 type: 'text',
-                text: truncateToolText(`Sub-agent ${result.agent_id} (${result.harness} · ${result.model}) finished:\n${output}`),
+                text: truncateToolText(`Sub-agent ${result.agent_id} (${result.harness} · ${result.model}) ${state}:\n${output}`),
             }];
         },
     });
