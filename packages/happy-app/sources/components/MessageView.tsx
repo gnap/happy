@@ -329,6 +329,7 @@ function UserTextBlock(props: {
         onOptionPress={handleOptionPress}
         onFilePress={onFilePress}
         selectable={mouseSelection}
+        shrinkToContent
       />
       {/* Telegram's own-bubble foot: the clock, time and delivery mark
           stay inside the bubble, after the words. */}
