@@ -8,7 +8,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '../StyledText';
 import { ExternalLink } from '../ExternalLink';
-import { Typography } from '@/constants/Typography';
+import { Typography, getDefaultFont, getMonoFont } from '@/constants/Typography';
 import { SimpleSyntaxHighlighter } from '../SimpleSyntaxHighlighter';
 import { Modal } from '@/modal';
 import { useLocalSetting } from '@/sync/storage';
@@ -24,6 +24,7 @@ import { KATEX_CSS_FULL } from './katex-css-full';
 import { t } from '@/text';
 import { isRunningInTauri, usesMouseTextSelection } from '@/utils/platform';
 import { fileReferenceFromInlineCode } from './filePathSpans';
+import { openExternalUrl } from '@/utils/openExternalUrl';
 
 // Option type for callback
 export type Option = {
@@ -90,6 +91,49 @@ export const MarkdownView = React.memo((props: {
         ? false
         : (mouseSelection || (!markdownCopyV2 && !props.forceTextSelection));
     const router = useRouter();
+    // The native macOS markdown component renders the whole message as one NSTextView,
+    // which is what lets a pointer drag cross paragraph/list/code boundaries. The
+    // per-block Text renderer below creates one selectable view per block, so a drag
+    // stopped at each paragraph. Keep custom blocks (options/mermaid/svg/math) on the
+    // renderer that knows how to draw them.
+    const desktopEnrichedMarkdown = Platform.OS === 'macos'
+        && props.selectable !== false
+        && blocks.every((block) => (
+            block.type !== 'options'
+            && block.type !== 'mermaid'
+            && block.type !== 'svg'
+            && block.type !== 'math'
+        ));
+    const enrichedMarkdownStyle = React.useMemo(() => ({
+        paragraph: { color: textColor, fontFamily: getDefaultFont(), fontSize: 16, lineHeight: 24, marginBottom: 8 },
+        h1: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontSize: 20, lineHeight: 26, marginTop: 12, marginBottom: 8 },
+        h2: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontSize: 18, lineHeight: 24, marginTop: 12, marginBottom: 8 },
+        h3: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontSize: 16, lineHeight: 22, marginTop: 12, marginBottom: 6 },
+        h4: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontSize: 16, lineHeight: 22, marginTop: 8, marginBottom: 6 },
+        h5: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontSize: 16, lineHeight: 22, marginTop: 8, marginBottom: 4 },
+        h6: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontSize: 16, lineHeight: 22, marginTop: 8, marginBottom: 4 },
+        blockquote: { color: textColor, borderColor: theme.colors.divider, borderWidth: 3, gapWidth: 12, backgroundColor: 'transparent' as any },
+        list: { color: textColor, fontFamily: getDefaultFont(), fontSize: 16, lineHeight: 24, markerColor: textColor, markerFontWeight: '400' },
+        codeBlock: { color: textColor, fontFamily: getMonoFont(), fontSize: 14, lineHeight: 20, backgroundColor: codeBg, borderColor: theme.colors.divider, borderRadius: 8, padding: 12, marginTop: 8, marginBottom: 8 },
+        code: { color: textColor, fontFamily: getMonoFont(), backgroundColor: codeBg },
+        link: { color: theme.colors.textLink },
+        strong: { color: textColor, fontFamily: getDefaultFont('semiBold'), fontWeight: 'normal' as const },
+        em: { color: textColor, fontFamily: getDefaultFont('italic') },
+        table: {
+            color: textColor,
+            fontFamily: getDefaultFont(),
+            fontSize: 14,
+            lineHeight: 20,
+            borderColor: theme.colors.divider,
+            headerBackgroundColor: theme.colors.surfaceHighest,
+            headerTextColor: textColor,
+            headerFontFamily: getDefaultFont('semiBold'),
+            rowEvenBackgroundColor: 'transparent' as any,
+            rowOddBackgroundColor: 'transparent' as any,
+            cellPaddingHorizontal: 10,
+            cellPaddingVertical: 6,
+        },
+    }), [textColor, codeBg, theme.colors.divider, theme.colors.surfaceHighest, theme.colors.textLink]);
 
     const handleLongPress = React.useCallback(() => {
         try {
@@ -186,6 +230,20 @@ export const MarkdownView = React.memo((props: {
                 })}
             </View>
             </FilePressContext.Provider>
+        );
+    }
+
+    if (desktopEnrichedMarkdown) {
+        return (
+            <EnrichedMarkdownText
+                flavor="github"
+                markdown={props.markdown ?? ''}
+                selectable
+                containerStyle={{ width: '100%' }}
+                markdownStyle={enrichedMarkdownStyle}
+                md4cFlags={{ latexMath: false }}
+                onLinkPress={({ url }) => { void openExternalUrl(url); }}
+            />
         );
     }
 
