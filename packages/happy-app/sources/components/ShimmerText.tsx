@@ -129,20 +129,30 @@ function WebShimmerText({ children, style, numberOfLines, testID, durationMs, hi
     );
 }
 
+const MAC_SLICES = [
+    { fraction: 1, mix: 0.22 },
+    { fraction: 0.62, mix: 0.5 },
+    { fraction: 0.28, mix: 1 },
+] as const;
+
 /**
- * macOS shimmer: the native Animated driver moves one translucent gradient band over stationary
- * glyphs. Driving a Reanimated transform here ran a Fabric ShadowTree commit every frame (the
- * whole row/tree was diffed just to move one overlay), which showed up as constant CPU even when
- * only a sidebar title was shimmering. Native-driven transforms stay on the native side.
+ * macOS shimmer: native-driven clipped copies of the glyphs paint a travelling sheen.
+ *
+ * Driving a Reanimated transform here ran a Fabric ShadowTree commit every frame (the whole
+ * row/tree was diffed just to move one overlay), which showed up as constant CPU even when only a
+ * sidebar title was shimmering. The sheen still has to be glyph-shaped — a translucent band across
+ * the whole row is not the effect — so each slice is a native-animated clip window over a copy of
+ * the text, and the copy counter-translates so it stays registered with the stationary glyphs.
+ * Both transforms run on the native driver; no frame reaches JS or Fabric.
  */
-function MacShimmerText({ children, style, numberOfLines, testID, durationMs }: ShimmerTextProps) {
+function MacShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
     const { theme } = useUnistyles();
     const { layout, text } = React.useMemo(() => splitStyle(style), [style]);
     const [width, setWidth] = React.useState(0);
     const progress = React.useRef(new RNAnimated.Value(0)).current;
     const duration = durationMs ?? 1600;
-    const bandWidth = Math.max(Math.round(width * 0.6), 36);
-    const sweepColor = theme.dark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.10)';
+    const ink = (text.color as string | undefined) ?? theme.colors.text;
+    const highlight = highlightColor ?? sheenHighlight(ink, theme.colors.surface);
 
     React.useEffect(() => {
         if (width <= 0) {
@@ -161,10 +171,29 @@ function MacShimmerText({ children, style, numberOfLines, testID, durationMs }: 
         return () => animation.stop();
     }, [duration, width, progress]);
 
-    const translateX = progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [-bandWidth, width + bandWidth],
-    });
+    const slices = React.useMemo(() => {
+        if (width <= 0) {
+            return [];
+        }
+        const bandWidth = Math.max(Math.round(width * 0.6), 36);
+        return MAC_SLICES.map((slice) => {
+            const sliceWidth = Math.max(1, Math.round(bandWidth * slice.fraction));
+            const offset = Math.round((bandWidth - sliceWidth) / 2);
+            return {
+                fraction: slice.fraction,
+                sliceWidth,
+                color: mixColor(ink, highlight, slice.mix),
+                windowTranslateX: progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-bandWidth + offset, width + bandWidth + offset],
+                }),
+                textTranslateX: progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [bandWidth - offset, -(width + bandWidth + offset)],
+                }),
+            };
+        });
+    }, [width, progress, ink, highlight]);
 
     return (
         <View
@@ -177,16 +206,26 @@ function MacShimmerText({ children, style, numberOfLines, testID, durationMs }: 
             <Text testID={testID} style={text} numberOfLines={numberOfLines}>
                 {children}
             </Text>
-            {width > 0 ? (
+            {slices.length > 0 ? (
                 <View pointerEvents="none" style={[styles.absoluteFill, styles.macClip]}>
-                    <RNAnimated.View style={[styles.macBand, { width: bandWidth, transform: [{ translateX }] }]}>
-                        <LinearGradient
-                            colors={['transparent', sweepColor, 'transparent']}
-                            start={{ x: 0, y: 0 }}
-                            end={{ x: 1, y: 0 }}
-                            style={styles.absoluteFill}
-                        />
-                    </RNAnimated.View>
+                    {slices.map((slice) => (
+                        <RNAnimated.View
+                            key={slice.fraction}
+                            style={[
+                                styles.macSliceWindow,
+                                { width: slice.sliceWidth, transform: [{ translateX: slice.windowTranslateX }] },
+                            ]}
+                        >
+                            <RNAnimated.View style={{ width, transform: [{ translateX: slice.textTranslateX }] }}>
+                                <Text
+                                    style={[text, { color: slice.color, width }]}
+                                    numberOfLines={numberOfLines}
+                                >
+                                    {children}
+                                </Text>
+                            </RNAnimated.View>
+                        </RNAnimated.View>
+                    ))}
                 </View>
             ) : null}
         </View>
@@ -301,7 +340,7 @@ const styles = StyleSheet.create({
     macClip: {
         overflow: 'hidden',
     },
-    macBand: {
+    macSliceWindow: {
         position: 'absolute',
         top: 0,
         bottom: 0,

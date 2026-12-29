@@ -256,6 +256,24 @@ export default function RootLayout() {
         }
     }, [initState]);
 
+    // React's development user-timing records a measure for every component render. React Native's
+    // native performance buffer keeps them unbounded, so a long-lived Debug app accumulates hundreds
+    // of thousands of entries (and their prop diffs) until the process is gigabytes deep and the JS
+    // thread starts starving. Clear the dev-only timeline periodically; Release has no user timing.
+    React.useEffect(() => {
+        if (!__DEV__) return;
+        const perf = globalThis.performance as Performance & { clearMeasures?: () => void };
+        if (typeof perf?.clearMeasures !== 'function') return;
+        const timer = setInterval(() => {
+            try {
+                perf.clearMeasures!();
+            } catch {
+                // Best-effort dev cleanup.
+            }
+        }, 30_000);
+        return () => clearInterval(timer);
+    }, []);
+
 
     // Track the screens
     useTrackScreens()
