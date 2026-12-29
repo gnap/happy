@@ -853,6 +853,12 @@ export class ApiSessionClient extends EventEmitter {
             this.tryPreferWsOutbound('socket_connect');
             this.stopFallbackPoll();
             this.rpcHandlerManager.onSocketConnect(this.socket);
+            // The badge should be live before the first edit too, and stay fresh if something
+            // outside the agent changes the tree. The watcher is single-flight and rate-limited;
+            // starting it here (and on tool results) only schedules one coalesced read.
+            if (this.metadata?.path) {
+                this.worktreeStatusWatcher().start();
+            }
             // Sync CLI version and git info (projectPath, branchName, isWorktree) on every connect.
             this.updateMetadata((metadata) => {
                 // Detect git info from the process's real cwd — the daemon pins
@@ -2313,7 +2319,7 @@ export class ApiSessionClient extends EventEmitter {
             const name = this.pendingToolNames.get(call);
             this.pendingToolNames.delete(call);
             if (changesWorktree(name)) {
-                this.worktreeStatusWatcher().trigger();
+                this.worktreeStatusWatcher().start();
             }
             return name;
         }
