@@ -207,6 +207,10 @@ export interface SpawnSessionOptions {
     agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
     /** Alternate spelling of `spawnRequestId`, kept for older callers. */
     clientRequestId?: string;
+    /** The selected profile; the daemon resolves it from its vault. */
+    profileId?: string | null;
+    /** True when `environmentVariables` carries a deliberate fallback rather than a legacy copy. */
+    profileEnvFallback?: boolean;
     // Environment variables from AI backend profile
     // Accepts any environment variables - daemon will pass them to the agent process
     // Common variables include:
@@ -262,8 +266,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
 
     const {
         machineId, directory, approvedNewDirectoryCreation = false, token, agent,
-        environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop, spawnRequestId,
-        clientRequestId,
+        profileId, profileEnvFallback, environmentVariables, proxyViaRelay, sandboxConfig,
+        requiresDesktop, spawnRequestId, clientRequestId,
     } = options;
 
     try {
@@ -274,6 +278,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             approvedNewDirectoryCreation?: boolean,
             token?: string,
             agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent',
+            profileId?: string | null;
+            profileEnvFallback?: boolean;
             environmentVariables?: Record<string, string>;
             proxyViaRelay?: boolean;
             sandboxConfig?: typeof sandboxConfig;
@@ -290,6 +296,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
                 approvedNewDirectoryCreation,
                 token,
                 agent,
+                ...(profileId !== undefined ? { profileId } : {}),
+                ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
                 environmentVariables,
                 ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
                 sandboxConfig,

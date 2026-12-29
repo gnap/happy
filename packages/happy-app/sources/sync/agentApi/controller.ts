@@ -1,6 +1,13 @@
 import type { AgentWireDraft, AgentWireDraftValue, AgentWireMessage } from '@slopus/happy-wire';
 import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody } from './client';
-import { AgentApiSessionStore, type AgentApiAvailability, type AgentApiSessionState } from './store';
+import {
+    AgentApiSessionStore,
+    createFailedPendingSendState,
+    sendBodyFromPendingMessage,
+    type AgentApiAvailability,
+    type AgentApiPendingMessage,
+    type AgentApiSessionState,
+} from './store';
 import { AgentApiEventStream, type AgentApiEventStreamOptions, type AgentApiStreamState } from './stream';
 import { clearAgentApiCachedState, loadAgentApiCachedState, saveAgentApiCachedState } from './cache';
 
@@ -146,6 +153,10 @@ export class AgentApiSessionController {
 
     async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
         return await this.store.send(body);
+    }
+
+    async retrySend(messageId: string): Promise<AgentWireMessage | null> {
+        return await this.store.retrySend(messageId);
     }
 
     async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
@@ -472,6 +483,91 @@ export class AgentApiSessions {
         if (!persisted) return undefined;
         this.retainedStates.set(sessionId, { key: 'disk', state: persisted });
         return persisted;
+    }
+
+    /** Replace a retained snapshot when no active controller is streaming it. */
+    private replaceRetainedState(
+        sessionId: string,
+        state: AgentApiSessionState,
+        key: string,
+    ): void {
+        const next = { ...state, sessionId };
+        this.retainedStates.delete(sessionId);
+        this.retainedStates.set(sessionId, { key, state: next });
+        while (this.retainedStates.size > 24) {
+            const oldest = this.retainedStates.keys().next();
+            if (oldest.done) break;
+            this.retainedStates.delete(oldest.value);
+        }
+        saveAgentApiCachedState(sessionId, next);
+        this.notify();
+    }
+
+    /**
+     * Send for a Happy Harness session even while its controller is stopped/offline. The
+     * transcript renders Agent API pending rows, so falling back to the legacy outbox here made
+     * a local send that could not leave the machine invisible. A detached store keeps the
+     * optimistic bubble in the retained snapshot and marks it failed with the send body needed
+     * for retry; with no reachable target the failure is recorded immediately.
+     */
+    async send(
+        sessionId: string,
+        body: AgentApiSendBody,
+        target?: AgentApiTarget | null,
+    ): Promise<AgentWireMessage | null> {
+        const active = this.active.get(sessionId)?.controller;
+        if (active) return await active.send(body);
+        const state = this.getState(sessionId);
+        if (!state || !state.bootstrap) {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
+        }
+        if (!target) {
+            const next = createFailedPendingSendState(state, body, 'No connection to the session');
+            this.replaceRetainedState(sessionId, next, `detached:${sessionId}`);
+            throw new AgentApiError('No connection to the session', 'network');
+        }
+        const agentId = target.agentId ?? target.sessionId;
+        const client = new HappyAgentApiClient(clientOptionsFor({
+            sessionId: target.sessionId,
+            agentId,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+            fetchImpl: this.deps.fetchImpl,
+            getToken: this.deps.getToken,
+            invalidateToken: this.deps.invalidateToken,
+            ...(this.deps.clientVersion ? { clientVersion: this.deps.clientVersion } : {}),
+        }));
+        const store = new AgentApiSessionStore({
+            sessionId,
+            agentId,
+            client,
+            initialState: state,
+        });
+        const key = targetKey(target);
+        const unsubscribe = store.subscribe(() => {
+            this.replaceRetainedState(sessionId, store.getState(), key);
+        });
+        try {
+            return await store.send(body);
+        } finally {
+            unsubscribe();
+            this.replaceRetainedState(sessionId, store.getState(), key);
+        }
+    }
+
+    /** Retry a failed Agent API send, using an active controller or a detached retained snapshot. */
+    async retrySend(
+        sessionId: string,
+        messageId: string,
+        target?: AgentApiTarget | null,
+    ): Promise<AgentWireMessage | null> {
+        const active = this.active.get(sessionId)?.controller;
+        if (active) return await active.retrySend(messageId);
+        const state = this.getState(sessionId);
+        const pending = state?.pending.find((message) => message.id === messageId) as AgentApiPendingMessage | undefined;
+        if (!state || !pending || pending.localSend?.status !== 'failed') return null;
+        const body = sendBodyFromPendingMessage(pending);
+        return await this.send(sessionId, body, target);
     }
 
     activeSessionIds(): string[] {

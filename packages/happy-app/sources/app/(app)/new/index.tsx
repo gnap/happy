@@ -1385,6 +1385,7 @@ function NewSessionWizard() {
                 directory: actualPath,
                 approvedNewDirectoryCreation: true,
                 agent: agentType,
+                profileId: selectedProfileId,
                 environmentVariables,
                 proxyViaRelay,
                 sandboxConfig,

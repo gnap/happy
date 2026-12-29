@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentWireMessage, AgentWireRun } from '@slopus/happy-wire';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
-import { buildHappyHarnessRows, findHappyHarnessMessage, liveHappyHarnessRun } from './adapter';
+import { buildHappyHarnessRows, findHappyHarnessMessage, liveHappyHarnessRun, type HappyHarnessToolCallMessage } from './adapter';
 
 function message(overrides: Partial<AgentWireMessage> & Pick<AgentWireMessage, 'id' | 'role' | 'content'>): AgentWireMessage {
     return {
@@ -618,6 +618,30 @@ describe('Happy Harness transcript adapter', () => {
         expect(findHappyHarnessMessage(fixture, 'pending-1')?.kind).toBe('user-text');
     });
 
+    it('marks a failed optimistic pending send for retry in the transcript', () => {
+        const fixture = state([]);
+        fixture.pending = [{
+            ...message({
+                id: 'pending-failed',
+                role: 'user',
+                status: 'pending',
+                delivery: 'steer',
+                mode: null,
+                runId: null,
+                content: [{ type: 'text', text: 'could not leave' }],
+            }),
+            localSend: { status: 'failed' as const, error: 'No connection to the session' },
+        }];
+        const rows = buildHappyHarnessRows(fixture);
+        expect(rows[0]).toMatchObject({
+            kind: 'message',
+            runId: 'pending',
+            sendStatus: 'failed',
+            sendError: 'No connection to the session',
+            message: { kind: 'user-text', text: 'could not leave' },
+        });
+    });
+
     it('keeps the encrypted ref on a file block whose bytes were not inlined', () => {
         const fixture = state([]);
         fixture.pending = [message({
@@ -691,7 +715,7 @@ describe('Happy Harness transcript adapter', () => {
         const rows = buildHappyHarnessRows(state([run]));
         const opaque = rows.flatMap((row) =>
             row.kind === 'tool-section' ? row.messages : row.kind === 'message' && row.message.kind === 'tool-call' ? [row.message] : [],
-        ).filter((leaf) => leaf.opaqueBlock);
+        ).filter((leaf): leaf is HappyHarnessToolCallMessage => leaf.opaqueBlock !== undefined);
         expect(opaque.map((leaf) => leaf.opaqueBlock!.type)).toEqual(['ui', 'action', 'quick_replies']);
         expect(findHappyHarnessMessage(state([run]), 'legacy-message:opaque:0')).toMatchObject({ kind: 'tool-call' });
     });

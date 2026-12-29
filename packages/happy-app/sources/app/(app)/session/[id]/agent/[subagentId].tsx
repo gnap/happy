@@ -75,16 +75,20 @@ export default React.memo(() => {
         setSubagentSending(true);
         setSubagentSendError(null);
         const mode = subagentAgentApi?.bootstrap?.mode ?? null;
+        const messageId = randomUUID();
         setSubagentDraft('');
         try {
             await subagentController.send({
-                id: randomUUID(),
+                id: messageId,
                 text,
                 delivery: 'steer',
                 ...(mode ? { mode } : {}),
             });
         } catch (error) {
-            setSubagentDraft(text);
+            const failedBubble = subagentController.store.getState().pending.some((message) =>
+                message.id === messageId
+                && (message as { localSend?: { status?: string } }).localSend?.status === 'failed');
+            if (!failedBubble) setSubagentDraft(text);
             setSubagentSendError(error instanceof Error ? error.message : String(error));
         } finally {
             setSubagentSending(false);

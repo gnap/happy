@@ -28,7 +28,7 @@ import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
-import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
+import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { Profile, profileParse } from './profile';
 import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
@@ -64,7 +64,7 @@ import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
 import { daemonRosterNamesByMachine, staleDaemonSessionIds } from './daemonRosterReconcile';
-import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, fetchMachine, machineRpcAt, updateMachineMetadataAt, previewUrlFor, spawnSessionAt, type LanMachineMetadataUpdateResult, type LanSpawnVerdict, type SessionListing } from './lan/client';
+import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, fetchMachine, machineRpcAt, updateMachineMetadataAt, previewUrlFor, spawnSessionAt, type LanMachineMetadataUpdateResult, type LanSpawnRequest, type LanSpawnVerdict, type SessionListing } from './lan/client';
 import { downloadSessionFileFromDaemon, downloadSessionFolderFromDaemon } from './lan/fileDownload';
 import { getGitStatusFiles as getGitStatusFilesViaRpc, parseGitStatusFiles, type GitStatusFiles } from './gitStatusFiles';
 import { getToolCallFullContent as getToolCallFullContentFromServer, machineSpawnNewSession, sessionBash, type GetToolCallFullContentResponse, type SpawnSessionOptions, type SpawnSessionResult } from './ops';
@@ -76,6 +76,7 @@ import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
 import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
+import type { AgentApiSendBody } from './agentApi/client';
 import { agentApiAgentIdForSession } from './agentApi/identity';
 import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
@@ -93,7 +94,7 @@ import { getFriendsList, getUserProfile } from './apiFriends';
 import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
-import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay, resolveRestartProfileEnv } from './messageMeta';
+import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay, resolveProfileById, resolveRestartProfileEnv } from './messageMeta';
 import type { AgentWireMode } from '@slopus/happy-wire';
 import {
     buildVaultSnapshot,
@@ -2113,20 +2114,45 @@ class Sync {
         const agentApiController = session.metadata?.flavor === 'happy-agent'
             ? this.getAgentApiSession(sessionId)
             : undefined;
-        if (agentApiController && agentApiController.store.getState().availability === 'available') {
+        const agentApiState = session.metadata?.flavor === 'happy-agent'
+            ? this.getAgentApiSessionState(sessionId)
+            : undefined;
+        // A cached Happy Harness snapshot keeps the transcript on the Agent API even while the
+        // daemon is offline. Routing such a send through the legacy outbox made it invisible in
+        // that transcript; keep the send on the Agent API path so failures render and retry.
+        const useHappyHarnessApi = session.metadata?.flavor === 'happy-agent'
+            && agentApiState?.availability !== 'unsupported'
+            && agentApiState?.bootstrap != null;
+        if (useHappyHarnessApi) {
+            const localId = existingLocalId ?? randomUUID();
             try {
-                await this.sendHappyHarnessMessage(agentApiController, session, sessionId, text, displayText, existingLocalId, files, extraMeta, sendOptions);
+                await this.sendHappyHarnessMessage(
+                    agentApiController ?? null,
+                    session,
+                    sessionId,
+                    text,
+                    displayText,
+                    localId,
+                    files,
+                    extraMeta,
+                    sendOptions,
+                );
                 return true;
             } catch (error) {
                 log.log(`📤 Happy Harness Agent API send failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
-                return false;
+                const state = this.getAgentApiSessionState(sessionId);
+                const carried = state !== undefined && (
+                    state.pending.some((message) => message.id === localId)
+                    || state.runs.some((run) => (run.messages ?? []).some((message) => message.id === localId))
+                );
+                // The store keeps the failed bubble with retry; only restore the composer when
+                // no message row survived to carry the failure.
+                return carried;
             }
         }
 
         const { permissionMode, model, modelProviderId, maxMode, effort, serviceTier, sandboxIsolation } = resolveMessageModeMeta(session);
-        const settings = storage.getState().settings;
-        const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
-        const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
+        const profileFields = this.messageProfileFields(session);
 
         // Reuse existing localId on retry so the same bubble is reused; generate fresh one otherwise.
         const localId = existingLocalId ?? randomUUID();
@@ -2205,9 +2231,10 @@ class Sync {
                 ...(effort !== undefined ? { effort } : {}),
                 ...(serviceTier !== undefined ? { serviceTier } : {}),
                 ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
-                profileId: session.profileId ?? null,
-                ...(environmentVariables ? { environmentVariables } : {}),
-                ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+                profileId: profileFields.profileId,
+                ...(profileFields.environmentVariables ? { environmentVariables: profileFields.environmentVariables } : {}),
+                ...(profileFields.profileEnvFallback ? { profileEnvFallback: true } : {}),
+                ...(profileFields.proxyViaRelay !== undefined ? { proxyViaRelay: profileFields.proxyViaRelay } : {}),
                 ...(displayText && { displayText }), // Add displayText if provided
                 appMessageId: localId, // Carried through CLI round-trip for O(1) dedup
                 ...(extraMeta ?? {}),
@@ -2286,23 +2313,24 @@ class Sync {
      * clientMetadata side channel the CLI maps back into its existing message meta.
      */
     private async sendHappyHarnessMessage(
-        controller: AgentApiSessionController,
+        controller: AgentApiSessionController | null,
         session: Session,
         sessionId: string,
         text: string,
         displayText: string | undefined,
-        existingLocalId: string | undefined,
+        localId: string,
         files: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[] | undefined,
         extraMeta: Record<string, unknown> | undefined,
         sendOptions?: SendHappyHarnessOptions,
     ): Promise<void> {
-        const state = controller.store.getState();
+        const state = controller ? controller.store.getState() : this.getAgentApiSessionState(sessionId);
+        if (!state) {
+            throw new Error('Happy Harness snapshot is not loaded');
+        }
         const draft = state.bootstrap?.draft?.value ?? null;
         const appliedMode = state.bootstrap?.mode ?? null;
         const { permissionMode, model, effort, serviceTier, maxMode, sandboxIsolation } = resolveMessageModeMeta(session);
-        const settings = storage.getState().settings;
-        const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
-        const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
+        const profileFields = this.messageProfileFields(session);
         const mode: AgentWireMode = {
             providerId: draft?.providerId ?? appliedMode?.providerId ?? 'happy',
             modelId: model ?? draft?.modelId ?? appliedMode?.modelId ?? session.metadata?.sessionModel ?? '',
@@ -2341,7 +2369,6 @@ class Sync {
                 ...(sendOptions.toolRequest.arguments ? { arguments: sendOptions.toolRequest.arguments } : {}),
             });
         }
-        const localId = existingLocalId ?? randomUUID();
         const sentFrom = Platform.OS === 'web'
             ? 'web'
             : Platform.OS === 'android'
@@ -2349,7 +2376,7 @@ class Sync {
                 : Platform.OS === 'ios'
                     ? (isRunningOnMac() ? 'mac' : 'ios')
                     : 'web';
-        await controller.send({
+        const body: AgentApiSendBody = {
             id: localId,
             text,
             ...(content.length > 0 ? { content } : {}),
@@ -2360,14 +2387,20 @@ class Sync {
             clientMetadata: {
                 sentFrom,
                 ...(displayText ? { displayText } : {}),
-                profileId: session.profileId ?? null,
-                ...(environmentVariables ? { environmentVariables } : {}),
-                ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+                profileId: profileFields.profileId,
+                ...(profileFields.environmentVariables ? { environmentVariables: profileFields.environmentVariables } : {}),
+                ...(profileFields.profileEnvFallback ? { profileEnvFallback: true } : {}),
+                ...(profileFields.proxyViaRelay !== undefined ? { proxyViaRelay: profileFields.proxyViaRelay } : {}),
                 ...(maxMode !== undefined ? { maxMode } : {}),
                 ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
                 ...(extraMeta ?? {}),
             },
-        });
+        };
+        if (controller) {
+            await controller.send(body);
+            return;
+        }
+        await this.agentApi.send(sessionId, body, this.agentApiTargetFor(sessionId));
     }
 
     /**
@@ -8045,7 +8078,19 @@ class Sync {
         // started cannot become a second session on the fallback.
         const spawnRequestId = options.spawnRequestId ?? randomUUID();
         const clientRequestId = options.clientRequestId ?? spawnRequestId;
-        const body = {
+        const requestedProfileId = options.profileId === null
+            ? undefined
+            : (options.profileId ?? options.environmentVariables?.HAPPY_INITIAL_PROFILE_ID?.trim()) || undefined;
+        const profileId = requestedProfileId ?? (options.profileId === null ? null : undefined);
+        const useVault = requestedProfileId !== undefined
+            && this.canUseProfileVaultForMachine(options.machineId);
+        const environmentVariables = useVault && requestedProfileId !== undefined
+            ? this.withoutProfileEnvironment(options.environmentVariables, requestedProfileId)
+            : options.environmentVariables;
+        const profileEnvFallback = !useVault
+            && requestedProfileId !== undefined
+            && this.hasProfileEnvironmentFallback(environmentVariables, requestedProfileId);
+        const body: LanSpawnRequest = {
             directory: options.directory,
             spawnRequestId,
             clientRequestId,
@@ -8054,7 +8099,9 @@ class Sync {
                 : {}),
             ...(options.token ? { token: options.token } : {}),
             ...(options.agent ? { agent: options.agent } : {}),
-            ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
+            ...(profileId !== undefined ? { profileId } : {}),
+            ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
+            ...(environmentVariables ? { environmentVariables } : {}),
             ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
             ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),
             ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
@@ -8069,7 +8116,13 @@ class Sync {
             proof: { operation: 'spawn', target: options.directory },
             run: (baseUrl, token, proof) => spawnSessionAt(baseUrl, token, body, proof ?? undefined),
             onServer: async () => {
-                const result = await machineSpawnNewSession({ ...options, spawnRequestId });
+                const result = await machineSpawnNewSession({
+                    ...options,
+                    spawnRequestId,
+                    ...(profileId !== undefined ? { profileId } : {}),
+                    ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
+                    environmentVariables,
+                });
                 switch (result.type) {
                     case 'success':
                         return { type: 'success', sessionId: result.sessionId };
@@ -8273,11 +8326,17 @@ class Sync {
         // an injection point rather than a replay of the previous message.
         const session = getSession(sessionId);
         const profiles = storage.getState().settings.profiles ?? [];
-        const environmentVariables = session ? resolveRestartProfileEnv(session, profiles) : undefined;
+        const profileId = session?.profileId ?? undefined;
+        const useVault = profileId !== undefined
+            && this.canUseProfileVaultForMachine(machineId);
+        const environmentVariables = session && !useVault
+            ? resolveRestartProfileEnv(session, profiles)
+            : undefined;
         const proxyViaRelay = session ? resolveMessageProxyViaRelay(session, profiles) : undefined;
         const ask: RestartAsk = {
             ...options,
-            ...(environmentVariables !== undefined ? { environmentVariables } : {}),
+            ...(profileId !== undefined ? { profileId } : {}),
+            ...(environmentVariables !== undefined ? { environmentVariables, profileEnvFallback: true } : {}),
             ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
         };
         // The same ordering that governs where this session's messages are read from: a session
@@ -8302,7 +8361,9 @@ class Sync {
                     requiresDesktop?: boolean;
                     generation?: number;
                     expect?: 'accepted';
+                    profileId?: string | null;
                     environmentVariables?: Record<string, string>;
+                    profileEnvFallback?: boolean;
                     proxyViaRelay?: boolean;
                 }
             >(
@@ -9490,6 +9551,10 @@ class Sync {
     private profileVaultPublishInFlight = false;
     private profileVaultPublishAgain = false;
     private profileVaultSignature: string | null = null;
+    /** The vault content that the last successful publish (or relay-covering check) matches. */
+    private profileVaultPublishedContent: string | null = null;
+    /** Machine tags whose vault key was covered by that snapshot. */
+    private profileVaultPublishedTags = new Set<string>();
     /**
      * Last verified vault public key per machine. A relay directory only lists daemons connected
      * right now; keeping the last value lets a reconnect/partial directory pass without removing
@@ -9669,6 +9734,123 @@ class Sync {
             }))
             .filter((entry): entry is CodexAuthMachineRecipient => entry.machineKey !== null)
             .sort((a, b) => a.tag.localeCompare(b.tag));
+    }
+
+    private profileVaultContentSignature(profiles: readonly AIBackendProfile[], machines: readonly CodexAuthMachineRecipient[]): string {
+        return JSON.stringify({
+            profiles: profileSnapshot(profiles),
+            machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
+        });
+    }
+
+    private currentProfileVaultContentSignature(): string {
+        const state = storage.getState();
+        return this.profileVaultContentSignature(
+            state.settings.profiles ?? [],
+            this.collectVaultMachineRecipients(),
+        );
+    }
+
+    /** Remember the content a successful/covering relay snapshot corresponds to. */
+    private rememberProfileVaultPublishedContent(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly CodexAuthMachineRecipient[],
+    ): void {
+        this.profileVaultPublishedContent = this.profileVaultContentSignature(profiles, machines);
+        this.profileVaultPublishedTags = new Set(machines.map((machine) => machine.tag));
+    }
+
+    /**
+     * Whether this machine's daemon can resolve the current profile from `profileId` alone.
+     *
+     * Requires both a daemon that announced profileId resolution and a vault snapshot covering the
+     * local profiles and this machine's key. Until both hold, callers send the old full-env
+     * fallback so old daemons and unpublished edits keep working.
+     */
+    private canUseProfileVaultForMachine(machineId: string): boolean {
+        if (!machineId || this.profileVaultRemovalPending) {
+            return false;
+        }
+        const machine = storage.getState().machines[machineId] as {
+            daemonState?: { profileIdResolution?: boolean } | null;
+        } | undefined;
+        if (machine?.daemonState?.profileIdResolution !== true) {
+            return false;
+        }
+        const recipient = this.profileVaultRecipients.get(machineId);
+        if (!recipient || !this.profileVaultPublishedTags.has(recipient.tag)) {
+            return false;
+        }
+        return this.profileVaultPublishedContent !== null
+            && this.profileVaultPublishedContent === this.currentProfileVaultContentSignature();
+    }
+
+    /**
+     * Message profile metadata: profileId is always sent; the env is only the fallback when the
+     * daemon cannot resolve it from its vault (old daemon or unpublished profile edit).
+     */
+    private messageProfileFields(session: Session): {
+        profileId: string | null;
+        environmentVariables?: Record<string, string>;
+        profileEnvFallback?: boolean;
+        proxyViaRelay?: boolean;
+    } {
+        const profiles = storage.getState().settings.profiles ?? [];
+        const profileId = session.profileId ?? null;
+        const machineId = session.metadata?.machineId;
+        const useVault = profileId !== null
+            && machineId !== undefined
+            && this.canUseProfileVaultForMachine(machineId);
+        const environmentVariables = useVault ? undefined : resolveMessageProfileEnv(session, profiles);
+        const proxyViaRelay = resolveMessageProxyViaRelay(session, profiles);
+        return {
+            profileId,
+            ...(environmentVariables !== undefined ? { environmentVariables, profileEnvFallback: true } : {}),
+            ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+        };
+    }
+
+    /** Remove the selected profile's own environment keys, leaving non-profile spawn keys intact. */
+    private withoutProfileEnvironment(
+        environmentVariables: Record<string, string> | undefined,
+        profileId: string,
+    ): Record<string, string> | undefined {
+        if (!environmentVariables) {
+            return undefined;
+        }
+        const profiles = storage.getState().settings.profiles ?? [];
+        const profile = resolveProfileById(profileId, profiles);
+        const profileKeys = new Set<string>(profile ? Object.keys(getProfileEnvironmentVariables(profile)) : []);
+        profileKeys.add('HAPPY_INITIAL_PROFILE_ID');
+        profileKeys.add('HAPPY_PROXY_ROUTE');
+        profileKeys.add('HAPPY_PROXY_VIA_RELAY');
+        const remaining: Record<string, string> = {};
+        for (const [key, value] of Object.entries(environmentVariables)) {
+            if (!profileKeys.has(key)) {
+                remaining[key] = value;
+            }
+        }
+        return Object.keys(remaining).length > 0 ? remaining : undefined;
+    }
+
+    /** Whether an env map actually carries the selected profile, rather than unrelated spawn flags. */
+    private hasProfileEnvironmentFallback(
+        environmentVariables: Record<string, string> | undefined,
+        profileId: string,
+    ): boolean {
+        if (!environmentVariables) {
+            return false;
+        }
+        if (environmentVariables.HAPPY_INITIAL_PROFILE_ID === profileId) {
+            return true;
+        }
+        const profiles = storage.getState().settings.profiles ?? [];
+        const profile = resolveProfileById(profileId, profiles);
+        if (!profile) {
+            return false;
+        }
+        return Object.keys(getProfileEnvironmentVariables(profile)).some((key) =>
+            Object.prototype.hasOwnProperty.call(environmentVariables, key));
     }
 
     /**
@@ -10149,6 +10331,7 @@ class Sync {
                 machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
             });
             if (this.profileVaultSignature === signature && !this.profileVaultRemovalPending) {
+                this.rememberProfileVaultPublishedContent(profiles, machines);
                 setProfileVaultConflict(null);
                 return;
             }
@@ -10194,6 +10377,7 @@ class Sync {
                             }
                             log.log(`🔐 profile vault: relay already covers local snapshot v${current.version}; skipping publish`);
                             this.profileVaultSignature = signature;
+                            this.rememberProfileVaultPublishedContent(profiles, machines);
                             setProfileVaultConflict(null);
                             return;
                         }
@@ -10247,6 +10431,7 @@ class Sync {
                 });
                 if (result.kind === 'published') {
                     this.profileVaultSignature = signature;
+                    this.rememberProfileVaultPublishedContent(profiles, machines);
                     if (this.profileVaultRemovalPending) {
                         this.profileVaultRemovalPending = false;
                         this.persistProfileVaultRecipients();
@@ -10800,6 +10985,19 @@ class Sync {
      * delete/recreate while the daemon's roster has moved to the new server id, tag and lineage uid;
      * those are the names its `/v0/agents/:id` routes resolve, not the stale App row key.
      */
+    private agentApiTargetFor(sessionId: string): AgentApiTarget | null {
+        const target = this.agentWireTargetFor(sessionId);
+        if (!target) return null;
+        return {
+            sessionId: target.sessionId,
+            agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
+            machineId: target.machineId,
+            route: target.route,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+        };
+    }
+
     private agentApiTargets(): AgentApiTarget[] {
         return this.agentWireTargets().map((target) => ({
             sessionId: target.sessionId,
@@ -10818,6 +11016,18 @@ class Sync {
     getAgentApiSession(sessionId: string): AgentApiSessionController | undefined {
         return this.agentApi.get(sessionId);
     }
+
+    /** Retry one failed Happy Harness local send from the bubble's retry affordance. */
+    retryHappyHarnessSend = async (sessionId: string, messageId: string): Promise<boolean> => {
+        try {
+            await this.agentApi.retrySend(sessionId, messageId, this.agentApiTargetFor(sessionId));
+            return true;
+        } catch (error) {
+            log.log(`📤 Happy Harness Agent API retry failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
+            const state = this.getAgentApiSessionState(sessionId);
+            return !!state?.pending.some((message) => message.id === messageId);
+        }
+    };
 
     /** Active or last-rendered Agent API state, so a returning session does not flash legacy UI. */
     getAgentApiSessionState(sessionId: string): AgentApiSessionState | undefined {

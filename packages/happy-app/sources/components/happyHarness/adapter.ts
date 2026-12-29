@@ -6,7 +6,7 @@ import type {
     AgentWireReview,
     AgentWireRun,
 } from '@slopus/happy-wire';
-import type { AgentApiSessionState } from '@/sync/agentApi/store';
+import type { AgentApiPendingMessage, AgentApiSessionState } from '@/sync/agentApi/store';
 import type {
     AgentTextMessage,
     Message,
@@ -63,6 +63,9 @@ export type HappyHarnessMessageRow = {
     runId: string;
     runLive: boolean;
     message: Message;
+    /** Local delivery status for an optimistic pending send (Happy Harness only). */
+    sendStatus?: 'sending' | 'failed';
+    sendError?: string;
 };
 
 export type HappyHarnessTraceRow = {
@@ -710,6 +713,7 @@ export function buildHappyHarnessRows(
         }
     }
     for (const pending of state.pending ?? []) {
+        const localSend = (pending as AgentApiPendingMessage).localSend;
         for (const leaf of messageLeaves(pending)) {
             rows.push({
                 kind: 'message',
@@ -717,6 +721,8 @@ export function buildHappyHarnessRows(
                 runId: 'pending',
                 runLive: false,
                 message: leaf,
+                sendStatus: localSend?.status === 'failed' ? 'failed' : 'sending',
+                ...(localSend?.error ? { sendError: localSend.error } : {}),
             });
         }
     }

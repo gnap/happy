@@ -18,6 +18,7 @@ import { useHeaderHeight } from '@/utils/responsive';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { sync } from '@/sync/sync';
+import { log } from '@/log';
 import {
     failureActionForMessage,
     failureSwitchTargetForSession,
@@ -293,6 +294,17 @@ export const HappyHarnessChatList = React.memo((props: {
         });
     }, [props.session.id, props.session.metadata, router]);
 
+    const retryPendingSend = React.useCallback((messageId: string) => {
+        const controller = props.agentApiController ?? sync.getAgentApiSession(props.session.id);
+        if (controller) {
+            void controller.retrySend(messageId).catch((error) => {
+                log.log(`Happy Harness retry failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+            return;
+        }
+        void sync.retryHappyHarnessSend(props.session.id, messageId);
+    }, [props.agentApiController, props.session.id]);
+
     const keyExtractor = React.useCallback((row: HappyHarnessRow) => row.id, []);
     const renderItem = React.useCallback(({ item }: { item: HappyHarnessRow }) => {
         if (item.kind === 'turn-summary') {
@@ -375,6 +387,7 @@ export const HappyHarnessChatList = React.memo((props: {
             );
         }
         if (item.runId === 'pending') {
+            const failed = item.sendStatus === 'failed';
             return (
                 <View testID="happy-harness-pending-message">
                     <MessageView
@@ -382,7 +395,8 @@ export const HappyHarnessChatList = React.memo((props: {
                         metadata={props.session.metadata}
                         sessionId={props.session.id}
                         getMessageById={getMessageById}
-                        outboxStatus="sending"
+                        outboxStatus={failed ? 'failed' : 'sending'}
+                        onRetry={failed ? () => retryPendingSend(item.message.id) : undefined}
                     />
                 </View>
             );
@@ -406,6 +420,7 @@ export const HappyHarnessChatList = React.memo((props: {
         retryFailure,
         switchFailure,
         newChatFailure,
+        retryPendingSend,
     ]);
 
     const listHeader = React.useMemo(() => (

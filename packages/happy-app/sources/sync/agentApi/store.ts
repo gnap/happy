@@ -23,6 +23,20 @@ import { AgentApiError, HappyAgentApiClient, type AgentApiSendBody } from './cli
  */
 export type AgentApiAvailability = 'unknown' | 'available' | 'unsupported' | 'unavailable';
 
+/**
+ * Local delivery state for an optimistic user message. The wire contract only knows
+ * pending/accepted; the App adds this so a send that cannot reach the daemon stays visible in
+ * the Happy Harness transcript as a retryable failed bubble instead of disappearing silently.
+ */
+export type AgentApiLocalSend = {
+    status: 'sending' | 'failed';
+    error?: string;
+};
+
+export type AgentApiPendingMessage = AgentWireMessage & {
+    localSend?: AgentApiLocalSend;
+};
+
 export type AgentApiSessionState = {
     sessionId: string;
     availability: AgentApiAvailability;
@@ -325,6 +339,8 @@ function removePending(pending: AgentWireMessage[], ids: ReadonlySet<string>): A
 
 /** A freshly sent optimistic bubble can outlive the controller that was streaming for it. */
 const PENDING_SNAPSHOT_GRACE_MS = 15 * 60_000;
+/** A failed local send stays retryable across reconnects/controller recreation for a day. */
+const FAILED_PENDING_SNAPSHOT_GRACE_MS = 24 * 60 * 60_000;
 
 function messageIdsInRuns(runs: readonly AgentWireRun[]): Set<string> {
     const ids = new Set<string>();
@@ -332,6 +348,173 @@ function messageIdsInRuns(runs: readonly AgentWireRun[]): Set<string> {
         for (const message of run.messages ?? []) ids.add(message.id);
     }
     return ids;
+}
+
+function contentBlocksForSend(body: AgentApiSendBody): AgentWireBlock[] {
+    const blocks: AgentWireBlock[] = [];
+    const text = typeof body.text === 'string' ? body.text : '';
+    if (text.trim().length > 0) blocks.push({ type: 'text', text } as AgentWireBlock);
+    if (Array.isArray(body.content)) {
+        for (const raw of body.content) {
+            if (!raw || typeof raw !== 'object') continue;
+            const record = raw as Record<string, unknown>;
+            if (record.type === 'text' && typeof record.text === 'string' && record.text.trim().length > 0) {
+                blocks.push({ type: 'text', text: record.text } as AgentWireBlock);
+            } else if (record.type === 'image' && typeof record.mimeType === 'string' && typeof record.data === 'string') {
+                blocks.push({
+                    type: 'image',
+                    mimeType: record.mimeType,
+                    data: record.data,
+                    ...(typeof record.width === 'number' ? { width: record.width } : {}),
+                    ...(typeof record.height === 'number' ? { height: record.height } : {}),
+                } as AgentWireBlock);
+            } else if (record.type === 'tool_call_request' && typeof record.name === 'string') {
+                const args = record.arguments && typeof record.arguments === 'object' && !Array.isArray(record.arguments)
+                    ? record.arguments as Record<string, unknown>
+                    : undefined;
+                blocks.push({
+                    type: 'tool_call_request',
+                    name: record.name,
+                    ...(args ? { arguments: args } : {}),
+                } as AgentWireBlock);
+            } else if (record.type === 'file' && typeof record.name === 'string' && typeof record.mimeType === 'string') {
+                blocks.push({
+                    type: 'file',
+                    attachment: typeof record.attachment === 'string' ? record.attachment : record.name,
+                    name: record.name,
+                    mimeType: record.mimeType,
+                    ...(typeof record.size === 'number' ? { size: record.size } : {}),
+                    ...(typeof record.data === 'string' ? { data: record.data } : {}),
+                    ...(typeof record.width === 'number' ? { width: record.width } : {}),
+                    ...(typeof record.height === 'number' ? { height: record.height } : {}),
+                } as AgentWireBlock);
+            }
+        }
+    }
+    return blocks;
+}
+
+function createOptimisticSendMessage(
+    body: AgentApiSendBody,
+    id: string,
+    now: number,
+    createdAt?: number,
+): AgentApiPendingMessage {
+    const profile = typeof body.profile === 'string' ? body.profile : null;
+    const clientMetadata = body.clientMetadata && typeof body.clientMetadata === 'object' && !Array.isArray(body.clientMetadata)
+        ? body.clientMetadata as Record<string, unknown>
+        : null;
+    return {
+        id,
+        role: 'user',
+        createdAt: createdAt ?? now,
+        metadata: {},
+        content: contentBlocksForSend(body),
+        status: 'pending',
+        delivery: body.delivery === 'steer' ? 'steer' : 'queue',
+        mode: body.mode !== undefined && body.mode !== null && typeof body.mode === 'object'
+            ? body.mode as AgentWireMessage['mode']
+            : null,
+        runId: null,
+        profile,
+        ...(clientMetadata ? { clientMetadata } : {}),
+        localSend: { status: 'sending' },
+    } as AgentApiPendingMessage;
+}
+
+/**
+ * Rebuild the HTTP send body from a failed optimistic bubble so retry reuses the same local id
+ * (server/CLI idempotency) without keeping a second copy of attachments in the snapshot cache.
+ */
+export function sendBodyFromPendingMessage(message: AgentWireMessage): AgentApiSendBody {
+    const textParts: string[] = [];
+    const content: unknown[] = [];
+    const blocks = Array.isArray(message.content) ? message.content : [];
+    for (const block of blocks) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'text') {
+            textParts.push(block.text);
+        } else if (block.type === 'image' && typeof block.data === 'string') {
+            content.push({
+                type: 'image',
+                mimeType: block.mimeType,
+                data: block.data,
+                ...(typeof block.width === 'number' ? { width: block.width } : {}),
+                ...(typeof block.height === 'number' ? { height: block.height } : {}),
+            });
+        } else if (block.type === 'file' && typeof block.name === 'string' && typeof block.mimeType === 'string') {
+            const data = (block as unknown as { data?: unknown }).data;
+            content.push({
+                type: 'file',
+                name: block.name,
+                size: block.size ?? 0,
+                mimeType: block.mimeType,
+                ...(typeof data === 'string' ? { data } : {}),
+                ...(typeof (block as { width?: unknown }).width === 'number' ? { width: (block as { width: number }).width } : {}),
+                ...(typeof (block as { height?: unknown }).height === 'number' ? { height: (block as { height: number }).height } : {}),
+            });
+        } else if (block.type === 'tool_call_request' && typeof block.name === 'string') {
+            const args = (block as unknown as { arguments?: unknown }).arguments;
+            content.push({
+                type: 'tool_call_request',
+                name: block.name,
+                ...(args && typeof args === 'object' && !Array.isArray(args)
+                    ? { arguments: args as Record<string, unknown> }
+                    : {}),
+            });
+        }
+    }
+    return {
+        id: message.id,
+        text: textParts.join('\n'),
+        ...(content.length > 0 ? { content } : {}),
+        delivery: message.delivery === 'steer' ? 'steer' : 'queue',
+        ...(message.mode !== null && message.mode !== undefined ? { mode: message.mode } : {}),
+        profile: message.profile ?? null,
+        ...(message.clientMetadata ? { clientMetadata: message.clientMetadata } : {}),
+    };
+}
+
+function withoutLocalSend(message: AgentApiPendingMessage): AgentWireMessage {
+    const { localSend: _localSend, ...rest } = message;
+    return rest;
+}
+
+/** Keep a failed optimistic user bubble visible, unless a live run/snapshot already accepted it. */
+export function markPendingSendFailed(
+    state: AgentApiSessionState,
+    messageId: string,
+    error: string,
+    fallback?: AgentApiPendingMessage,
+): AgentApiSessionState {
+    if (messageIdsInRuns(state.runs).has(messageId)) return state;
+    const existing = state.pending.find((message) => message.id === messageId) as AgentApiPendingMessage | undefined;
+    if (existing?.status === 'accepted') return state;
+    const base = existing ?? fallback;
+    if (!base) return state;
+    const failed: AgentApiPendingMessage = {
+        ...base,
+        localSend: { status: 'failed', error },
+    };
+    return {
+        ...state,
+        pending: upsertPending(state.pending, failed),
+    };
+}
+
+/** Add a failed optimistic send to a retained snapshot when no controller can carry it. */
+export function createFailedPendingSendState(
+    state: AgentApiSessionState,
+    body: AgentApiSendBody,
+    error: string,
+    now = Date.now(),
+): AgentApiSessionState {
+    const id = typeof body.id === 'string' && body.id.length > 0
+        ? body.id
+        : `local-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    const existing = state.pending.find((message) => message.id === id);
+    const optimistic = createOptimisticSendMessage(body, id, now, existing?.createdAt);
+    return markPendingSendFailed(state, id, error, optimistic);
 }
 
 /**
@@ -350,14 +533,24 @@ function reconcilePendingSnapshot(
     now: number,
 ): AgentWireMessage[] {
     const inRuns = messageIdsInRuns(runs);
+    const snapshotIds = new Set<string>();
+    for (const message of snapshot ?? []) {
+        if (message && typeof message.id === 'string') snapshotIds.add(message.id);
+    }
     const seen = new Set<string>();
     const next: AgentWireMessage[] = [];
     for (const message of previous) {
         if (!message || typeof message.id !== 'string' || seen.has(message.id) || inRuns.has(message.id)) continue;
+        // The daemon has a fresher copy (pending/accepted); let the snapshot replace any local
+        // failed marker instead of pinning the bubble to a stale error.
+        if (snapshotIds.has(message.id)) continue;
         const createdAt = typeof message.createdAt === 'number' && Number.isFinite(message.createdAt)
             ? message.createdAt
             : now;
-        if (now - createdAt > PENDING_SNAPSHOT_GRACE_MS) continue;
+        const grace = (message as AgentApiPendingMessage).localSend?.status === 'failed'
+            ? FAILED_PENDING_SNAPSHOT_GRACE_MS
+            : PENDING_SNAPSHOT_GRACE_MS;
+        if (now - createdAt > grace) continue;
         seen.add(message.id);
         next.push(normalizeMessageContent(message));
     }
@@ -420,10 +613,14 @@ function applyKnownEvent(
                 : state.messageEventSeq;
             if (message.role === 'user' && message.status === 'pending' && !runId) {
                 const withoutRunRow = deleteMessage(state.runs, message.id);
+                const incoming = {
+                    ...withoutLocalSend(normalizeMessageContent(message) as AgentApiPendingMessage),
+                    localSend: undefined,
+                } as AgentWireMessage;
                 return {
                     ...state,
                     runs: withoutRunRow,
-                    pending: upsertPending(state.pending, normalizeMessageContent(message)),
+                    pending: upsertPending(state.pending, incoming),
                     lastCursor: cursor,
                     messageEventSeq: nextSeq,
                 };
@@ -818,33 +1015,27 @@ export class AgentApiSessionStore {
     }
 
     async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
-        if (this.state.availability !== 'available') {
-            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
-        }
         const optimisticId = typeof body.id === 'string' && body.id.length > 0
             ? body.id
             : `local-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const optimistic: AgentWireMessage = {
-            id: optimisticId,
-            role: 'user',
-            createdAt: this.now(),
-            metadata: {},
-            content: this.contentBlocksForSend(body),
-            status: 'pending',
-            delivery: body.delivery === 'steer' ? 'steer' : 'queue',
-            mode: body.mode !== undefined && body.mode !== null && typeof body.mode === 'object'
-                ? body.mode as AgentWireMessage['mode']
-                : null,
-            runId: null,
-            profile: null,
-        } as AgentWireMessage;
-        const previousPending = this.state.pending;
-        this.setState({ ...this.state, pending: upsertPending(previousPending, optimistic) });
+        const existingPending = this.state.pending.find((message) => message.id === optimisticId);
+        const optimistic = createOptimisticSendMessage(
+            { ...body, id: optimisticId },
+            optimisticId,
+            this.now(),
+            existingPending?.createdAt,
+        );
+        this.setState({
+            ...this.state,
+            pending: upsertPending(this.state.pending, optimistic),
+            error: null,
+        });
         try {
             const response = await this.options.client.send(this.agentId, { ...body, id: optimisticId });
             const accepted = response.message && response.message.role === 'user'
-                ? response.message
-                : optimistic;
+                ? withoutLocalSend(response.message)
+                : withoutLocalSend(optimistic);
+            const acceptedPending = { ...accepted, localSend: undefined } as AgentWireMessage;
             // The SSE stream can accept this message into a run before the HTTP response lands.
             // Re-adding it to pending then would draw a second copy beside the accepted one.
             const acceptedIds = new Set([optimisticId, accepted.id]);
@@ -854,61 +1045,25 @@ export class AgentApiSessionStore {
                 ...this.state,
                 pending: alreadyInRun
                     ? removePending(this.state.pending, acceptedIds)
-                    : upsertPending(this.state.pending, accepted),
+                    : upsertPending(this.state.pending, acceptedPending),
                 error: null,
             });
             return accepted;
         } catch (error) {
-            // A refused send returns the pending bubble to nothing; the composer draft was
-            // already persisted separately, so the text remains recoverable.
-            this.setState({
-                ...this.state,
-                pending: removePending(this.state.pending, new Set([optimisticId])),
-            });
+            const message = error instanceof Error ? error.message : String(error);
+            // Keep the optimistic bubble as a visible failed send. The composer stays clear and
+            // the user retries from the bubble instead of losing all feedback while offline.
+            this.setState(markPendingSendFailed(this.state, optimisticId, message, optimistic));
             throw error;
         }
     }
 
-    private contentBlocksForSend(body: AgentApiSendBody): AgentWireBlock[] {
-        const blocks: AgentWireBlock[] = [];
-        const text = typeof body.text === 'string' ? body.text : '';
-        if (text.trim().length > 0) blocks.push({ type: 'text', text } as AgentWireBlock);
-        if (Array.isArray(body.content)) {
-            for (const raw of body.content) {
-                if (!raw || typeof raw !== 'object') continue;
-                const record = raw as Record<string, unknown>;
-                if (record.type === 'text' && typeof record.text === 'string' && record.text.trim().length > 0) {
-                    blocks.push({ type: 'text', text: record.text } as AgentWireBlock);
-                } else if (record.type === 'image' && typeof record.mimeType === 'string' && typeof record.data === 'string') {
-                    blocks.push({
-                        type: 'image',
-                        mimeType: record.mimeType,
-                        data: record.data,
-                        ...(typeof record.width === 'number' ? { width: record.width } : {}),
-                        ...(typeof record.height === 'number' ? { height: record.height } : {}),
-                    } as AgentWireBlock);
-                } else if (record.type === 'tool_call_request' && typeof record.name === 'string') {
-                    const args = record.arguments && typeof record.arguments === 'object' && !Array.isArray(record.arguments)
-                        ? record.arguments as Record<string, unknown>
-                        : undefined;
-                    blocks.push({
-                        type: 'tool_call_request',
-                        name: record.name,
-                        ...(args ? { arguments: args } : {}),
-                    } as AgentWireBlock);
-                } else if (record.type === 'file' && typeof record.name === 'string' && typeof record.mimeType === 'string') {
-                    blocks.push({
-                        type: 'file',
-                        attachment: typeof record.attachment === 'string' ? record.attachment : record.name,
-                        name: record.name,
-                        mimeType: record.mimeType,
-                        ...(typeof record.size === 'number' ? { size: record.size } : {}),
-                        ...(typeof record.data === 'string' ? { data: record.data } : {}),
-                    } as AgentWireBlock);
-                }
-            }
-        }
-        return blocks;
+    /** Retry a failed optimistic send with the same local id and original content/mode. */
+    async retrySend(messageId: string): Promise<AgentWireMessage | null> {
+        const pending = this.state.pending.find((message) => message.id === messageId) as AgentApiPendingMessage | undefined;
+        if (!pending || pending.localSend?.status !== 'failed') return null;
+        const body = sendBodyFromPendingMessage(pending);
+        return await this.send(body);
     }
 
     async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
