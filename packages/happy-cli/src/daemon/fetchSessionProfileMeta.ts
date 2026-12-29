@@ -35,7 +35,9 @@ export function recoverProfileWithVault(
     lookupVaultProfile: (profileId: string) => VaultProfile | null,
 ): SessionProfileMeta | null {
     if (!profile) return null;
-    const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
+    const carriedProfileId = profile.environmentVariables?.HAPPY_INITIAL_PROFILE_ID?.trim();
+    const profileId = ('profileId' in profile ? profile.profileId ?? null : null)
+        ?? (carriedProfileId ? carriedProfileId : null);
     const vault = profileId ? lookupVaultProfile(profileId) : null;
     if (!vault) {
         return {

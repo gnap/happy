@@ -142,6 +142,37 @@ describe('fetchSessionProfileMeta', () => {
         });
     });
 
+    it('recovers the profile id carried inside caller environment and prefers its vault', () => {
+        const lookedUp: string[] = [];
+        const recovered = recoverProfileWithVault(
+            {
+                environmentVariables: {
+                    HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+                    ANTHROPIC_AUTH_TOKEN: 'old-secret',
+                },
+                proxyViaRelay: false,
+            },
+            (profileId) => {
+                lookedUp.push(profileId);
+                return {
+                    id: profileId,
+                    name: 'Profile One',
+                    environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'fresh-secret' },
+                    proxyViaRelay: true,
+                };
+            },
+        );
+        expect(lookedUp).toEqual(['profile-1']);
+        expect(recovered).toEqual({
+            profileId: 'profile-1',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'fresh-secret',
+                HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+            },
+            proxyViaRelay: true,
+        });
+    });
+
     it('falls back to the recovered environment when the vault profile is missing', () => {
         const recovered = recoverProfileWithVault(
             {
