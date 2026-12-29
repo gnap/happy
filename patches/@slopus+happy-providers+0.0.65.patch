@@ -106,10 +106,20 @@ index 4635468..46e9a43 100644
                  event.type !== "response.completed" &&
                  event.type !== "response.incomplete" &&
 diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js b/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
-index 0c57bc9..2e74bd2 100644
 --- a/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
 +++ b/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
-@@ -467,6 +467,7 @@ export class ClaudeSession extends BaseSession {
+@@ -49,6 +49,10 @@
+     activeReplay;
+     activeToolBridge;
+     lastQueryToolCalls = [];
++    /** Tool calls already completed from stream events or fallback assistant messages. */
++    handledToolCallIds = new Set();
++    /** Assistant messages whose stream_event sequence already reached this session. */
++    seenAssistantMessageIds = new Set();
+     onAccountUsage;
+     resolveInferenceMaxRetries;
+     retryWait;
+@@ -467,6 +471,7 @@
          let attempts = 1;
          let usage = { ...EMPTY_SESSION_USAGE };
          let sawInferenceUsage = false;
@@ -117,10 +127,11 @@ index 0c57bc9..2e74bd2 100644
          options.abort?.addEventListener("abort", abort, { once: true });
          try {
              if (options.abort?.aborted) {
-@@ -570,6 +571,15 @@ export class ClaudeSession extends BaseSession {
+@@ -569,6 +574,15 @@
+                     invalidateAfterAbort();
                      yield { type: "block_reset" };
                      return;
-                 }
++                }
 +                const reportedModel = message.type === "system" && message.subtype === "init" && typeof message.model === "string"
 +                    ? message.model
 +                    : message.type === "assistant" && typeof message.message?.model === "string"
@@ -129,12 +140,142 @@ index 0c57bc9..2e74bd2 100644
 +                if (reportedModel && reportedModel !== inferredModel) {
 +                    inferredModel = reportedModel;
 +                    yield { type: "session_model", model: inferredModel };
-+                }
+                 }
                  if (message.type === "system" && message.subtype === "api_retry") {
                      attempts = Math.max(attempts, message.attempt + 1);
-                     yield toClaudeRetryEvent(message);
-@@ -616,6 +626,10 @@ export class ClaudeSession extends BaseSession {
+@@ -580,9 +594,122 @@
+                     this.reportAccountUsage(rateLimitInfo);
+                     continue;
+                 }
+-                if (message.type === "assistant" && message.error !== undefined) {
+-                    assistantError = message.error;
+-                    requestId = message.request_id;
++                if (message.type === "assistant") {
++                    if (message.error !== undefined) {
++                        assistantError = message.error;
++                        requestId = message.request_id;
++                        continue;
++                    }
++                    const assistantMessage = message.message;
++                    const assistantContent = Array.isArray(assistantMessage?.content)
++                        ? assistantMessage.content
++                        : [];
++                    const assistantAlreadyStreamed = typeof assistantMessage?.id === "string" &&
++                        this.seenAssistantMessageIds.has(assistantMessage.id);
++                    if (options.structuredOutput === undefined && !sawText && !assistantAlreadyStreamed) {
++                        for (const block of assistantContent) {
++                            if (block?.type !== "text" || typeof block.text !== "string")
++                                continue;
++                            sawText = true;
++                            yield { type: "text_start" };
++                            if (block.text.length > 0) {
++                                yield { type: "text_delta", delta: block.text };
++                            }
++                            yield { type: "text_end" };
++                        }
++                    }
++                    let addedClientToolCall = false;
++                    for (const block of assistantContent) {
++                        if (block?.type !== "tool_use" && block?.type !== "server_tool_use")
++                            continue;
++                        if (typeof block.id !== "string" || typeof block.name !== "string")
++                            continue;
++                        if (options.structuredOutput !== undefined &&
++                            block.name === CLAUDE_STRUCTURED_OUTPUT_TOOL_NAME) {
++                            continue;
++                        }
++                        if (completedTools.some((call) => call.callId === block.id) ||
++                            this.handledToolCallIds.has(block.id))
++                            continue;
++                        const activeEntry = [...activeTools.entries()].find(([, call]) => call.callId === block.id);
++                        const nativeServer = block.type === "server_tool_use";
++                        const server = nativeServer || serverToolNames.has(block.name);
++                        const identity = serverToolIdentities.get(block.name);
++                        const name = identity?.name ?? block.name;
++                        const namespace = identity?.namespace;
++                        const vendor = {
++                            type: "claude_tool_use",
++                            ...(name === block.name ? {} : { wireName: block.name }),
++                        };
++                        if (server)
++                            serverToolCallIds.add(block.id);
++                        if (!server) {
++                            sawToolCall = true;
++                            this.activeToolBridge?.register(block.id);
++                        }
++                        const argumentsJson = JSON.stringify(block.input ?? {});
++                        if (activeEntry !== undefined) {
++                            const [index, active] = activeEntry;
++                            yield {
++                                type: "toolcall_end",
++                                callId: block.id,
++                                arguments: argumentsJson,
++                            };
++                            completedTools.push({ ...active, arguments: argumentsJson });
++                            activeTools.delete(index);
++                            this.handledToolCallIds.add(block.id);
++                        }
++                        else {
++                            yield {
++                                type: "toolcall_start",
++                                callId: block.id,
++                                name,
++                                ...(namespace === undefined ? {} : { namespace }),
++                                ...(server ? { server: true } : {}),
++                                vendor,
++                            };
++                            yield {
++                                type: "toolcall_end",
++                                callId: block.id,
++                                arguments: argumentsJson,
++                            };
++                            completedTools.push({
++                                callId: block.id,
++                                name,
++                                ...(namespace === undefined ? {} : { namespace }),
++                                arguments: argumentsJson,
++                                vendor,
++                                ...(server ? { server: true } : {}),
++                            });
++                            this.handledToolCallIds.add(block.id);
++                        }
++                        if (!server)
++                            addedClientToolCall = true;
++                    }
++                    if (addedClientToolCall) {
++                        // A resumed query can report a complete assistant tool call without
++                        // the matching stream_event sequence (or lose content_block_stop).
++                        // Finish it here so AgentBase executes the tool and resolves the MCP
++                        // bridge; otherwise the child waits for the result while the parent
++                        // waits for message_stop forever.
++                        if (!sawInferenceUsage &&
++                            assistantMessage?.usage !== undefined &&
++                            typeof assistantMessage.usage.output_tokens === "number") {
++                            usage = toUsage(assistantMessage.usage);
++                            sawInferenceUsage = true;
++                        }
++                        yield* closeClaudeOutputBlocks(activeOutputBlocks);
++                        this.lastQueryToolCalls = completedTools.filter((call) => call.server !== true);
++                        if (sawInferenceUsage)
++                            yield { type: "token_usage", usage };
++                        yield { type: "block_stop" };
++                        yield {
++                            type: "done",
++                            state: "tool_call",
++                            tokens: { input: usage.input, output: usage.output },
++                        };
++                        return;
++                    }
+                     continue;
+                 }
+                 if (options.compaction &&
+@@ -614,8 +741,15 @@
+                 if (message.type === "stream_event") {
+                     const event = message.event;
                      if (event.type === "message_start") {
++                        if (typeof event.message?.id === "string") {
++                            this.seenAssistantMessageIds.add(event.message.id);
++                        }
                          usage = toUsage(event.message.usage);
                          sawInferenceUsage = typeof event.message.usage.output_tokens === "number";
 +                        if (typeof event.message.model === "string" && event.message.model.length > 0 && event.message.model !== inferredModel) {
@@ -144,7 +285,7 @@ index 0c57bc9..2e74bd2 100644
                      }
                      if (event.type === "content_block_start" &&
                          event.content_block.type === "text" &&
-@@ -632,13 +646,14 @@ export class ClaudeSession extends BaseSession {
+@@ -632,13 +766,14 @@
                          event.content_block.type === "thinking") {
                          activeOutputBlocks.set(event.index, {
                              type: "reasoning",
@@ -162,7 +303,7 @@ index 0c57bc9..2e74bd2 100644
                              };
                          }
                          continue;
-@@ -647,7 +662,7 @@ export class ClaudeSession extends BaseSession {
+@@ -647,7 +782,7 @@
                          event.content_block.type === "redacted_thinking") {
                          activeOutputBlocks.set(event.index, {
                              type: "reasoning",
@@ -171,7 +312,7 @@ index 0c57bc9..2e74bd2 100644
                          });
                          yield { type: "reasoning_start" };
                          continue;
-@@ -735,7 +750,7 @@ export class ClaudeSession extends BaseSession {
+@@ -735,7 +870,7 @@
                                  });
                                  yield { type: "reasoning_start" };
                              }
@@ -180,7 +321,7 @@ index 0c57bc9..2e74bd2 100644
                          }
                          else if (event.delta.type === "signature_delta") {
                              let block = activeOutputBlocks.get(event.index);
-@@ -744,7 +759,7 @@ export class ClaudeSession extends BaseSession {
+@@ -744,7 +879,7 @@
                                  activeOutputBlocks.set(event.index, block);
                                  yield { type: "reasoning_start" };
                              }
@@ -189,7 +330,7 @@ index 0c57bc9..2e74bd2 100644
                          }
                          else if (event.delta.type === "input_json_delta") {
                              const block = activeTools.get(event.index);
-@@ -776,7 +791,7 @@ export class ClaudeSession extends BaseSession {
+@@ -776,7 +911,7 @@
                          else if (outputBlock?.type === "reasoning") {
                              yield {
                                  type: "reasoning_end",
@@ -198,7 +339,24 @@ index 0c57bc9..2e74bd2 100644
                                      ? {}
                                      : { reasoning: outputBlock.reasoning }),
                              };
-@@ -1114,7 +1129,7 @@ function* closeClaudeOutputBlocks(blocks) {
+@@ -791,6 +926,7 @@
+                             };
+                             completedTools.push(block);
+                             activeTools.delete(event.index);
++                            this.handledToolCallIds.add(block.callId);
+                             // Claude Code answers built-ins out of band and does not stream their
+                             // results as content blocks here. A later text block is the model's
+                             // synthesis, not the tool payload, so server calls end without a
+@@ -972,6 +1108,8 @@
+     }
+     closeActiveQuery() {
+         this.clearIdleQueryTimer();
++        this.handledToolCallIds.clear();
++        this.seenAssistantMessageIds.clear();
+         this.activeToolBridge?.close();
+         this.activeToolBridge = undefined;
+         this.activePromptQueue?.close();
+@@ -1114,7 +1252,7 @@
          else {
              yield {
                  type: "reasoning_end",

@@ -161,4 +161,94 @@ describe('patched @slopus/happy-providers behavior', () => {
         ]));
         expect(stream.at(-1)).toMatchObject({ type: 'done', state: 'normal' });
     });
+
+    it('turns a complete Claude assistant tool call without stream events into a tool_call done', async () => {
+        const credential = await ClaudeApiKeyCredential.tryLoad({ apiKey: 'test-key' });
+        if (!credential) throw new Error('expected API key credential');
+        const query = () => {
+            let sent = false;
+            const iterator = {
+                async next() {
+                    if (!sent) {
+                        sent = true;
+                        return {
+                            done: false,
+                            value: {
+                                type: 'assistant',
+                                message: {
+                                    id: 'msg-assistant-1',
+                                    model: 'claude-test-model',
+                                    role: 'assistant',
+                                    content: [
+                                        { type: 'text', text: 'checking' },
+                                        { type: 'tool_use', id: 'call_c588', name: 'Bash', input: { command: 'echo hi' } },
+                                    ],
+                                    usage: { input_tokens: 12, output_tokens: 4 },
+                                },
+                                parent_tool_use_id: null,
+                                session_id: 'session-1',
+                                uuid: 'assistant-1',
+                            },
+                        };
+                    }
+                    return await new Promise<never>(() => {});
+                },
+                return: async () => ({ done: true as const, value: undefined }),
+                close: () => undefined,
+                interrupt: async () => undefined,
+            };
+            return iterator;
+        };
+        const provider = new AnthropicProvider({
+            credential,
+            env: { ANTHROPIC_API_KEY: 'test-key' },
+            cwd: process.cwd(),
+            model: 'claude-test-model',
+            query,
+        } as never);
+        const session = await provider.session('session-1', { instructions: '', tools: [] });
+        const stream: SessionEvent[] = [];
+        const consume = async () => {
+            for await (const event of session.run({} as never, {
+                context: {
+                    instructions: '',
+                    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+                },
+                model: 'claude-test-model',
+            })) {
+                stream.push(event);
+            }
+        };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                consume(),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('Claude session hung waiting for message_stop')), 1000);
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+        expect(stream.map((event) => event.type)).toEqual(expect.arrayContaining([
+            'text_start',
+            'text_delta',
+            'text_end',
+            'toolcall_start',
+            'toolcall_end',
+        ]));
+        expect(stream.find((event) => event.type === 'toolcall_start')).toMatchObject({
+            callId: 'call_c588',
+            name: 'Bash',
+        });
+        expect(stream.find((event) => event.type === 'toolcall_end')).toMatchObject({
+            callId: 'call_c588',
+            arguments: '{"command":"echo hi"}',
+        });
+        expect(stream.at(-1)).toMatchObject({
+            type: 'done',
+            state: 'tool_call',
+            tokens: { input: 12, output: 4 },
+        });
+    });
 });
