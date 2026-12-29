@@ -417,6 +417,7 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
             exit_code: Type.Union([Type.Number(), Type.Null()]),
             stdout: Type.String(),
             stderr: Type.String(),
+            output: Type.String(),
             started_at: Type.Number(),
             ended_at: Type.Union([Type.Number(), Type.Null()]),
         }),
@@ -431,8 +432,7 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
         },
         toLLM(result) {
             const parts: string[] = [];
-            if (result.stdout) parts.push(result.stdout);
-            if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
+            if (result.output) parts.push(result.output);
             parts.push(`[status ${result.status}${result.exit_code === null ? '' : ` exit ${result.exit_code}`}]`);
             return [{ type: 'text', text: truncate(parts.join('\n')) }];
         },
@@ -1197,6 +1197,7 @@ Usage:
             exit_code: Type.Union([Type.Number(), Type.Null()]),
             stdout: Type.String(),
             stderr: Type.String(),
+            output: Type.String(),
             started_at: Type.Number(),
             ended_at: Type.Union([Type.Number(), Type.Null()]),
         }),
@@ -1211,8 +1212,7 @@ Usage:
         },
         toLLM(result) {
             const parts: string[] = [];
-            if (result.stdout) parts.push(result.stdout);
-            if (result.stderr) parts.push(result.stderr);
+            if (result.output) parts.push(result.output);
             parts.push(`[status ${result.status}${result.exit_code === null ? '' : ` exit ${result.exit_code}`}]`);
             return [{ type: 'text', text: truncate(parts.join('\n')) }];
         },
@@ -1424,15 +1424,21 @@ function createBackgroundBashManager(processes?: HappyHarnessBackgroundProcesses
         }
         return session;
     };
-    const snapshot = (session: BackgroundBashSession) => ({
-        task_id: session.id,
-        status: session.ended ? 'exited' as const : 'running' as const,
-        exit_code: session.exitCode,
-        stdout: truncate(session.output),
-        stderr: truncate(session.stderrOutput),
-        started_at: session.startedAt,
-        ended_at: session.endedAt,
-    });
+    const snapshot = (session: BackgroundBashSession) => {
+        const stdout = truncate(session.output);
+        const stderr = truncate(session.stderrOutput);
+        const combined = [stdout, stderr ? `[stderr]\n${stderr}` : ''].filter(Boolean).join('\n');
+        return {
+            task_id: session.id,
+            status: session.ended ? 'exited' as const : 'running' as const,
+            exit_code: session.exitCode,
+            stdout,
+            stderr,
+            output: truncate(combined),
+            started_at: session.startedAt,
+            ended_at: session.endedAt,
+        };
+    };
     const start = async (
         ctx: Context,
         command: string,
@@ -1477,6 +1483,7 @@ function createBackgroundBashManager(processes?: HappyHarnessBackgroundProcesses
             command,
             startedAt,
             stop: () => stop(session),
+            readOutput: () => ({ stdout: session.output, stderr: session.stderrOutput }),
         });
         return { session, snapshot: snapshot(session) };
     };
@@ -1733,6 +1740,8 @@ function createCodexSurfaceTools(
         readonly id: number;
         readonly child: ChildProcessWithoutNullStreams;
         output: string;
+        /** Recent output retained for the process exit notice even after polling drains `output`. */
+        transcript: string;
         ended: boolean;
         exitCode: number | null;
         endedAt: number | null;
@@ -1749,6 +1758,10 @@ function createCodexSurfaceTools(
         session.output += chunk;
         if (session.output.length > CODEX_MAX_EXEC_OUTPUT_CHARS) {
             session.output = session.output.slice(-CODEX_MAX_EXEC_OUTPUT_CHARS);
+        }
+        session.transcript += chunk;
+        if (session.transcript.length > 256_000) {
+            session.transcript = session.transcript.slice(-256_000);
         }
         notify(session);
     };
@@ -1874,6 +1887,7 @@ function createCodexSurfaceTools(
                 id,
                 child,
                 output: '',
+                transcript: '',
                 ended: false,
                 exitCode: null,
                 endedAt: null,
@@ -1912,6 +1926,7 @@ function createCodexSurfaceTools(
                     command: args.cmd,
                     startedAt,
                     stop: () => stopSession(session),
+                    readOutput: () => ({ stdout: session.transcript }),
                 });
             }
             return {

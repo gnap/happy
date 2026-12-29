@@ -428,6 +428,12 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Child Run',
         });
     }
+    if (text.includes('run background quick')) {
+        return toolCallEvents('call-bg-quick-1', 'Bash', {
+            command: 'printf bg-done; exit 0',
+            run_in_background: true,
+        });
+    }
     if (text.includes('run background claude')) {
         return toolCallEvents('call-bg-claude-1', 'Bash', {
             command: 'printf claude-bg; sleep 30',
@@ -1370,6 +1376,49 @@ describe('runHappyAgent integration', () => {
             },
         });
         expect((await agentApi!({ op: 'getAgent' })).result.agent.processes).toEqual({ running: 0 });
+    });
+
+    it('notifies the owning agent with output when a Claude background process exits', async () => {
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+
+        session.sendUserMessage(
+            { type: 'text', text: 'run background quick' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        let noticeRequest: SessionRunRequest | undefined;
+        for (let attempt = 0; attempt < 600; attempt += 1) {
+            noticeRequest = state.mainRequests.find((request) => {
+                const user = lastUserMessage(request);
+                const text = user ? messageText(user) : '';
+                return text.includes('Background process ')
+                    && text.includes('exited with code 0')
+                    && text.includes('printf bg-done; exit 0')
+                    && text.includes('bg-done');
+            });
+            if (noticeRequest) break;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(noticeRequest).toBeDefined();
+        const noticeUser = lastUserMessage(noticeRequest!);
+        expect(noticeUser ? messageText(noticeUser) : '').toContain('TaskOutput');
+
+        let exited: any = null;
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+            const activity = await agentApi!({ op: 'getActivity' });
+            exited = activity?.result?.processes?.find((entry: any) => entry.command === 'printf bg-done; exit 0') ?? null;
+            if (exited?.status === 'exited') break;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(exited).toMatchObject({
+            command: 'printf bg-done; exit 0',
+            status: 'exited',
+            exitCode: 0,
+        });
     });
 
     it('tracks Claude Bash background tasks in Agent API activity and stops them by process id', async () => {

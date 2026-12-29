@@ -11,10 +11,17 @@ describe('HappyHarnessProcessRegistry', () => {
             now: () => now,
             resolveAgentId: (raw) => raw === 'internal-main' ? 'session-1' : (raw ?? 'session-1'),
             onStarted: (process) => started.push(process),
-            onExited: (process, previousVersion, changes) => exited.push({ process, previousVersion, changes }),
+            onExited: (process, previousVersion, changes, output) => exited.push({ process, previousVersion, changes, output }),
         });
 
-        registry.started({ id: 'p1', agentIdRaw: 'internal-main', command: 'sleep 10', startedAt: 100, stop });
+        registry.started({
+            id: 'p1',
+            agentIdRaw: 'internal-main',
+            command: 'sleep 10',
+            startedAt: 100,
+            stop,
+            readOutput: () => ({ stdout: 'finished-output', stderr: '' }),
+        });
         registry.started({ id: 'p2', agentIdRaw: 'child-1', command: 'tail -f', startedAt: 110 });
 
         expect(started).toHaveLength(2);
@@ -48,6 +55,7 @@ describe('HappyHarnessProcessRegistry', () => {
         expect(exited[0]).toMatchObject({
             previousVersion: started[0].version,
             changes: { status: 'exited', exitCode: 0, endedAt: 250 },
+            output: { stdout: 'finished-output', stderr: '' },
         });
 
         await expect(registry.stop('p1', 'session-1')).resolves.toMatchObject({ status: 'exited' });

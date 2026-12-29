@@ -261,17 +261,18 @@ describe('Happy harness tools', () => {
             status: 'running',
         }]);
 
-        let output: { task_id: string; status: string; stdout: string } | null = null;
+        let output: { task_id: string; status: string; stdout: string; output: string } | null = null;
         for (let attempt = 0; attempt < 40; attempt += 1) {
             output = await run(toolNamed(tools, 'TaskOutput'), ctx, {
                 task_id: started.backgroundTaskId,
                 block: false,
-            }) as { task_id: string; status: string; stdout: string };
+            }) as { task_id: string; status: string; stdout: string; output: string };
             if (output.stdout.includes('claude-bg')) break;
             await new Promise((resolve) => setTimeout(resolve, 50));
         }
         expect(output).toMatchObject({ task_id: started.backgroundTaskId, status: 'running' });
         expect(output?.stdout).toContain('claude-bg');
+        expect(output?.output).toContain('claude-bg');
 
         const stopped = await run(toolNamed(tools, 'TaskStop'), ctx, {
             task_id: started.backgroundTaskId,
@@ -308,17 +309,18 @@ describe('Happy harness tools', () => {
             status: 'running',
         }]);
 
-        let output: { task_id: string; status: string; stdout: string } | null = null;
+        let output: { task_id: string; status: string; stdout: string; output: string } | null = null;
         for (let attempt = 0; attempt < 40; attempt += 1) {
             output = await run(toolNamed(tools, 'bash_output'), ctx, {
                 task_id: started.backgroundTaskId,
                 block: false,
-            }) as { task_id: string; status: string; stdout: string };
+            }) as { task_id: string; status: string; stdout: string; output: string };
             if (output.stdout.includes('legacy-bg')) break;
             await new Promise((resolve) => setTimeout(resolve, 50));
         }
         expect(output).toMatchObject({ task_id: started.backgroundTaskId, status: 'running' });
         expect(output?.stdout).toContain('legacy-bg');
+        expect(output?.output).toContain('legacy-bg');
 
         const stopped = await run(toolNamed(tools, 'kill_bash'), ctx, {
             task_id: started.backgroundTaskId,

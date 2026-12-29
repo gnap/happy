@@ -19,6 +19,11 @@ export type AgentApiBackgroundProcess = {
     endedAt: number | null;
 };
 
+export type HappyHarnessProcessOutputDetail = {
+    stdout?: string;
+    stderr?: string;
+};
+
 export type HappyHarnessProcessStartInput = {
     id: string;
     /** The Agent Base id from the tool context; the registry maps it to an Agent API id. */
@@ -26,6 +31,8 @@ export type HappyHarnessProcessStartInput = {
     command: string;
     startedAt: number;
     stop?: () => Promise<{ exitCode: number | null; endedAt?: number }>;
+    /** Captures the process output at exit for the agent's completion notice. */
+    readOutput?: () => HappyHarnessProcessOutputDetail;
 };
 
 export type HappyHarnessProcessExitInput = {
@@ -50,12 +57,14 @@ export type HappyHarnessProcessRegistryOptions = {
         process: AgentApiBackgroundProcess,
         previousVersion: string,
         changes: Partial<AgentApiBackgroundProcess>,
+        output?: HappyHarnessProcessOutputDetail,
     ) => void;
 };
 
 type ProcessRecord = {
     process: AgentApiBackgroundProcess;
     stop?: () => Promise<{ exitCode: number | null; endedAt?: number }>;
+    readOutput?: () => HappyHarnessProcessOutputDetail;
 };
 
 export class HappyHarnessProcessRegistry implements HappyHarnessBackgroundProcesses {
@@ -97,7 +106,11 @@ export class HappyHarnessProcessRegistry implements HappyHarnessBackgroundProces
             startedAt: input.startedAt,
             endedAt: null,
         };
-        this.records.set(input.id, { process, ...(input.stop ? { stop: input.stop } : {}) });
+        this.records.set(input.id, {
+            process,
+            ...(input.stop ? { stop: input.stop } : {}),
+            ...(input.readOutput ? { readOutput: input.readOutput } : {}),
+        });
         this.enforceCap();
         this.options.onStarted?.(process);
     }
@@ -107,6 +120,7 @@ export class HappyHarnessProcessRegistry implements HappyHarnessBackgroundProces
         if (!record || record.process.status === 'exited') return;
         const previousVersion = record.process.version;
         const endedAt = input.endedAt ?? this.now();
+        const output = record.readOutput?.();
         const next: AgentApiBackgroundProcess = {
             ...record.process,
             status: 'exited',
@@ -119,7 +133,7 @@ export class HappyHarnessProcessRegistry implements HappyHarnessBackgroundProces
             status: 'exited',
             exitCode: next.exitCode,
             endedAt,
-        });
+        }, output);
     }
 
     get(id: string): AgentApiBackgroundProcess | undefined {

@@ -88,7 +88,11 @@ import { goalPromptFor, goalToActiveGoal, parseHappyGoalCommand, type HappyHarne
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import { buildHappyHarnessDaemonConfig, HappyHarnessConfigPatchStore } from './daemonConfig';
-import { HappyHarnessProcessRegistry } from './backgroundProcesses';
+import {
+    HappyHarnessProcessRegistry,
+    type AgentApiBackgroundProcess,
+    type HappyHarnessProcessOutputDetail,
+} from './backgroundProcesses';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
@@ -751,6 +755,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             forwardAgentApiEventToDaemon(event as unknown as Record<string, unknown>);
         },
     });
+    let notifyBackgroundProcessExit: (
+        process: AgentApiBackgroundProcess,
+        output?: HappyHarnessProcessOutputDetail,
+    ) => void = () => {};
     const processRegistry = new HappyHarnessProcessRegistry({
         resolveAgentId: (rawAgentId) => (
             rawAgentId === undefined || rawAgentId === mainAgentId
@@ -764,12 +772,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 process.agentId,
             );
         },
-        onExited: (process, previousVersion, changes) => {
+        onExited: (process, previousVersion, changes, output) => {
             agentApiEvents?.onProcessExited(process, previousVersion, changes);
             agentApiEvents?.onAgentUpdated(
                 { processes: { running: processRegistry.runningCount(process.agentId) } },
                 process.agentId,
             );
+            notifyBackgroundProcessExit(process, output);
         },
     });
     permissionHandler = new HappyAgentPermissionHandler(session, {
@@ -1831,6 +1840,61 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             ...(currentPermissionMode ? { permissionMode: currentPermissionMode } : {}),
         };
     }
+
+    notifyBackgroundProcessExit = (process, output) => {
+        if (shouldExit || !harnessAgent) return;
+        const surface = happyHarnessToolSurface(runtime.kind);
+        const outputHint = surface === 'claude'
+            ? `Use TaskOutput(task_id="${process.id}") for the complete output.`
+            : surface === 'legacy'
+                ? `Use bash_output(task_id="${process.id}") for the complete output.`
+                : 'Use write_stdin to read any remaining output.';
+        const stdout = output?.stdout?.trim() ?? '';
+        const stderr = output?.stderr?.trim() ?? '';
+        const combined = [
+            stdout,
+            stderr ? `[stderr]\n${stderr}` : '',
+        ].filter((part) => part.length > 0).join('\n');
+        const exitText = process.exitCode === null
+            ? 'exited'
+            : `exited with code ${String(process.exitCode)}`;
+        const notice = [
+            `Background process ${process.id} ${exitText}.`,
+            `Command: ${process.command}`,
+            ...(combined.length > 0
+                ? [`Output:\n${truncateToolText(combined, 4000)}`]
+                : ['Output: [no output]']),
+            outputHint,
+        ].join('\n');
+        const metadata = { hideFromUser: true, backgroundProcessId: process.id };
+        const mainOwner = process.agentId === session.sessionId || !childAgents.has(process.agentId);
+        if (mainOwner) {
+            void harnessAgent.send(agentSystemCtx, {
+                role: 'user',
+                content: [{ type: 'text', text: notice }],
+            }, {
+                ...currentMessageOptions(),
+                metadata,
+            }).catch((sendError) => {
+                logger.debug('[happy-agent] background process completion notice failed:', sendError);
+            });
+            return;
+        }
+        const child = childAgents.get(process.agentId);
+        if (!child?.agent) return;
+        void child.agent.send(agentSystemCtx, {
+            role: 'user',
+            content: [{ type: 'text', text: notice }],
+        }, {
+            provider: child.providerId,
+            model: child.modelLabel,
+            effort: child.effort,
+            permissionMode: child.permissionMode,
+            metadata,
+        }).catch((sendError) => {
+            logger.debug('[happy-agent] background process child notice failed:', sendError);
+        });
+    };
 
     inboxScheduler = new InboxTurnScheduler({
         workspace: process.cwd(),
