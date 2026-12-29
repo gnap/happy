@@ -1,15 +1,17 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环完成；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应及剩余 Agent 级 daemon 路由完成；本地 daemon 部署与真实 Happy Harness 会话 Agent API 验证通过；真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并；剩余项与暂缓项见下方盘点。**
+**状态（2026-12-29）：Phase 0–5 在当前 AgentWire / Agent API 契约内完成并已收口，最新 CLI `0.14.0-bd7cdd6c` 已部署到本地 launchd daemon，并通过真实 Happy Harness 会话（generation 30）复验 Agent API、后台进程与退出通知。已完成范围包括 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create、slash commands、Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染与视觉/无障碍收尾；P1/P2 复核补齐 fold/group 结果例外、Agent API 历史分页、文件引用行/列跳转、附件加载/失败/重试状态、文件 diff 高亮/折叠/新文件列表、Gen UI 消息动作边界与纯待答问题会话展示；skills slash 目录、`read_skill` tool_call_request 预加载与 Composer 选择/发送闭环；官方 `/v0/config` 模型目录与 `PATCH /v0/config` 可配置子集、`POST /v0/agents/:id/compact` 完整响应、剩余 Agent 级 daemon 路由、后台 process registry、Claude/legacy Bash `run_in_background`、`TaskOutput`/`TaskStop`、`bash_output`/`kill_bash`、combined output 与隐藏退出自动通知。真实会话验证发现的 stale-row Agent API 别名 / 缓存与刷新性能 / 子 Agent 实际模型与降级色标 / macOS 右栏 Activity 高度问题已修复并合并。当前剩余项、阻塞项与暂缓项见下方盘点。**
 
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
 - **Claude / Claude Agent SDK 相关扩展能力暂缓**：本轮先完成现有 CLI/daemon 的部署与真实 Happy Harness 会话验证，再继续盘点剩余项；不把 Claude 相关扩展列为当前优先级。
 - **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：分别依赖官方 Happy Agent secret vault、Happy Cloud endpoint/SSH/git/env secret 与插件设置能力；当前 AgentWire 契约不提供 artifact/host/server action，消息内嵌继续禁用。
 
-## 剩余计划（2026-12-28 盘点）
+## 剩余计划与收口盘点（2026-12-29）
 
-以下只列本轮 Happy Harness parity 剩余项；已完成的 Phase 0–5 / P1/P2 项见 §4 Gap Board 和 §8 进度记录。
+**当前部署基线**：本地 launchd daemon `0.14.0-bd7cdd6c`（CLI commit `bd7cdd6cc`），真实 Happy Harness 会话 `cmxrkc7a0j4d8012ab3mh5fdw` generation 30 已复验。
+
+以下保留本轮 Happy Harness parity 的收口盘点；已完成项作为验收记录，当前真正未完成的是：iOS `turn-fold-baseline.yml` 旧断言测试债、image before/after diff（阻塞于契约）、artifact update（阻塞于密钥），以及已标记暂缓/范围外的项目。已完成 Phase 0–5 / P1/P2 项详见 §4 Gap Board 和 §8 进度记录。
 
 | 项 | 状态 | 说明 / 下一步 |
 |---|---|---|
@@ -34,7 +36,7 @@
 
 ### 下一步建议顺序
 
-1. 范围已确认：本轮补齐 Agent 级 daemon 路由与 `PATCH /v0/config` 可配置子集；`POST /v0/agents` 创建/workspace/project/task/team/cloud、`GET /v0/bootstrap/desktop`、pull `/v0/events`、provider 登录/onboarding/profile、live sessions/bridges/artifacts/surfaces 等仍排除在 CLI Agent API 范围外。下一步视需要部署新 CLI 复验新增路由。
+1. 当前 Agent API / daemon 路由 / process registry / 后台 Bash / 退出通知已部署到本地 daemon（`0.14.0-bd7cdd6c`）并完成真实会话复验；后续 CLI 变更按需重新部署并回归。
 2. 修复 iOS `turn-fold-baseline.yml` 的 tool-only failure action 旧断言，让全量 Happy Harness Maestro 回归可一次跑完。
 3. 阻塞项继续等契约/密钥：image before/after diff、artifact update；暂缓项 Claude 扩展、Gen UI secret/cluster_secret/plugin；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
 
@@ -129,6 +131,7 @@
 | P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 已完成 v1（当前契约）：compiled Gen UI document 解析/交互（box equal/wrap/divide/grow、grid columns align/header/density/divide、plot line/area/bar/donut、button variants、image source、retired opaque）；消息内嵌 Gen UI 仅允许 `message`/`copy`/plain `https` `open`，secret/cluster_secret/plugin/tool/未知动作禁用并标记 disabled（对应官方 message embed 无 artifact/file 权限）；artifact 元数据与现有本地 artifact 路由打开、page 展示/打开；独立 artifact 列表/内容页及 secret/plugin 专属表单按范围/契约不在本轮 |
 | P2 | 输出 | media/video/audio、媒体网格、动态附件 outbox/下载状态、image before/after diff、文件 diff 高亮/折叠/行链接 | Phase 4 | 已完成 v1（当前契约）：media 图片/视频/音频（时长、内联 data、源文件打开）、columns/tree 布局；pending 消息/附件显示 sending（spinner/时间图标），附件 bytes 在 optimistic/echo/历史投影中保留，加密附件引用保留 `ref`；附件图片与文件卡片显示 loading/failed/downloaded 状态并支持 retry/重新打开，非图片附件按需下载；`path:line[:column]`、行范围与 `#L` 引用保留行列并打开文件行模式、头部显示 `path:line[:column]`、按 20pt 行高提前两行滚动；file diff 支持语法着色、单 hunk 隐藏 `@@`、tool/detail 头去重、新文件列表模式、400/600 行折叠与 `Show N more lines`（不切开 change block），文件行/hunks/omitted；image before/after diff 在当前 AgentWire 契约无字段，暂不实现 |
 | P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 已完成 v1（当前契约）：runtime tools `web_search`/`web_fetch`/`load_skill`/`present_files`/`show_page`/`gen_ui` + structured result presentation；MCP runtime 支持 workspace/user 配置、stdio/Streamable HTTP/SSE、占位符展开、`mcp__server__tool`、超时隔离与 close；`/goal` 生命周期 + goal tools + activeGoal mirror；`TodoWrite` 更新 agentState.todos；`create_artifact` 用 account box public key 加密并写入 `/v1/artifacts`；slash 元数据发布 `compact`/`goal` 与已安装 skills（`kind: skill`）；App 从 Agent API bootstrap 读取目录，无参命令选择即执行，带参命令插入 `/name `，skill 发送附带 `tool_call_request`（`read_skill`），CLI 在推理前执行并兼容纯文本 `/skill args`；artifact update 需要 CLI 不持有的 account 私钥，Gen UI secret/plugin 表单需要官方 artifact/host/server 能力，当前契约下暂不支持 |
+| P1 | 后台进程 / 工具 | Happy Harness 缺少官方后台进程生命周期、process 事件与完成通知 | Phase 5 | 已完成（已部署复验）：`backgroundProcesses.ts` registry（Codex `exec_command`、Claude/legacy Bash `run_in_background`、running/exited 历史、按 agent 过滤、版本链、API stop）；`TaskOutput`/`TaskStop` 与 `bash_output`/`kill_bash` 输出/等待/stop；activity 与 Agent `processes.running`；`process.started`/`process.exited` 与 `agent.updated`；`TaskOutput`/`bash_output` combined `output`、Codex transcript 保留；进程退出向主/子 Agent 发送隐藏 user notice（command/exit code/bounded output/输出工具提示），真实会话验证通知送达模型且不污染可见消息投影 |
 | P2 | 上下文 | Happy Harness 会话历史/滚动/共享框架整合等若影响专用 renderer 再处理；框架本身不默认改 | Phase 4/6 | 已完成 v1：Agent API `messages` 使用现有 `before=<oldestRunId>&limit` 加载早期 run，store 维护 `hasMore/loadingOlder/olderError`，refresh/reconnect 保留已加载旧页；主会话与子代理 `HappyHarnessChatList` 顶部提供 onEndReached 自动加载与 `Load older`/`Retry` 控件，旧页 prepend 不改写 live 状态；共享框架页面本身未改 |
 
 ## 5. 阶段与验收
