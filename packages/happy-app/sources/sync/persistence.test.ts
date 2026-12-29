@@ -19,7 +19,7 @@ vi.mock('react-native-mmkv', () => ({
     },
 }));
 
-import { loadProfileVaultRecipients, saveProfileVaultRecipients } from './persistence';
+import { loadProfileVaultRecipients, loadRelayDirectoryMachineIds, saveProfileVaultRecipients, saveRelayDirectoryMachineIds } from './persistence';
 
 describe('stored profile vault recipients', () => {
     beforeEach(() => {
@@ -75,5 +75,21 @@ describe('stored profile vault recipients', () => {
         });
         store.set('profile-vault-recipients-v1', '{broken');
         expect(loadProfileVaultRecipients()).toEqual({ recipients: {}, removalPending: false });
+    });
+});
+
+describe('stored relay directory machine ids', () => {
+    beforeEach(() => {
+        store.clear();
+    });
+
+    it('round-trips unique machine ids and ignores malformed values', () => {
+        expect(loadRelayDirectoryMachineIds()).toEqual([]);
+        saveRelayDirectoryMachineIds(['machine-1', 'machine-2', 'machine-1']);
+        expect(loadRelayDirectoryMachineIds()).toEqual(['machine-1', 'machine-2']);
+        store.set('relay-directory-machines-v1', JSON.stringify(['good', 7, null, '']));
+        expect(loadRelayDirectoryMachineIds()).toEqual(['good']);
+        store.set('relay-directory-machines-v1', '{broken');
+        expect(loadRelayDirectoryMachineIds()).toEqual([]);
     });
 });

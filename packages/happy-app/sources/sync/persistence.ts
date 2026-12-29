@@ -294,6 +294,30 @@ export function saveRelayEndpoints(endpoints: Record<string, RelayEndpoint>) {
 }
 
 /**
+ * The machines the relay was holding the last time its directory arrived.
+ *
+ * Only a hint for the next cold start's roster fan-out: it lets that read skip stale stored routes
+ * while the hub is still connecting. The live directory replaces it as soon as it arrives, and a
+ * newly live machine triggers a fresh roster read, so a stale hint cannot hide a daemon forever.
+ */
+export function loadRelayDirectoryMachineIds(): string[] {
+    const raw = mmkv.getString('relay-directory-machines-v1');
+    if (!raw) return [];
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed)
+            ? parsed.filter((value): value is string => typeof value === 'string' && value.length > 0)
+            : [];
+    } catch {
+        return [];
+    }
+}
+
+export function saveRelayDirectoryMachineIds(machineIds: readonly string[]): void {
+    mmkv.set('relay-directory-machines-v1', JSON.stringify([...new Set(machineIds)]));
+}
+
+/**
  * Route names the relay offers, cached so the profile route picker can show them at a cold start
  * before (or without) a fresh relay round trip.
  */
