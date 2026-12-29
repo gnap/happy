@@ -560,6 +560,47 @@ describe('Happy Harness transcript adapter', () => {
         }
     });
 
+    it('renders an accepted mid-turn steering prompt between the assistant output before and after it', () => {
+        const run: AgentWireRun = {
+            id: 'turn:t1',
+            status: 'running',
+            startedAt: 100,
+            messages: [
+                message({
+                    id: 'a1',
+                    role: 'agent',
+                    content: [{ type: 'text', text: 'Before' }],
+                    runId: 'turn:t1',
+                }),
+                message({
+                    id: 'steer-mid',
+                    role: 'user',
+                    status: 'accepted',
+                    delivery: 'steer',
+                    mode: null,
+                    runId: 'turn:t1',
+                    content: [{ type: 'text', text: 'Turn left' }],
+                }),
+                message({
+                    id: 'a2',
+                    role: 'agent',
+                    content: [{ type: 'text', text: 'After' }],
+                    runId: 'turn:t1',
+                }),
+            ],
+        };
+        const rows = buildHappyHarnessRows(state([run]));
+        const transcript = rows.filter((row) => row.kind === 'message').map((row) => {
+            if (row.kind !== 'message') return '';
+            return row.message.kind === 'user-text'
+                ? `user:${row.message.text}`
+                : row.message.kind === 'agent-text'
+                    ? `agent:${row.message.text}`
+                    : row.message.kind;
+        });
+        expect(transcript).toEqual(['agent:Before', 'user:Turn left', 'agent:After']);
+    });
+
     it('renders pending steering messages after settled runs until a run accepts them', () => {
         const fixture = state([]);
         fixture.pending = [message({
