@@ -27,6 +27,10 @@ describe('createForeignHarnesses', () => {
         const harnesses = createForeignHarnesses(dir, { ANTHROPIC_AUTH_TOKEN: 'token' });
         expect(harnesses.map((harness) => harness.id)).toEqual(['claude-code']);
         expect(harnesses[0].models[0]).toMatchObject({ providerId: 'claude-code' });
+        expect(harnesses[0].models).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'claude-code/opus', contextWindow: 1_000_000 }),
+            expect.objectContaining({ id: 'claude-code/haiku', contextWindow: 200_000 }),
+        ]));
         expect(harnesses[0].createProvider({ ANTHROPIC_AUTH_TOKEN: 'token' })).toBeInstanceOf(AcpProvider);
     });
 

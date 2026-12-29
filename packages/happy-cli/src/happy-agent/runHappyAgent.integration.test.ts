@@ -1417,6 +1417,8 @@ describe('runHappyAgent integration', () => {
                 | ((request: any) => Promise<any>)
                 | undefined;
             expect(agentApi).toBeTypeOf('function');
+            const initialBootstrap = await agentApi!({ op: 'bootstrap', subagent: record!.id });
+            expect(initialBootstrap.result.context).toMatchObject({ contextWindow: 1_000_000 });
             const followUp = await agentApi!({
                 op: 'send',
                 subagent: record!.id,

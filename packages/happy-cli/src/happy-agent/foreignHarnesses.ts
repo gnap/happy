@@ -28,12 +28,17 @@ export type ForeignPermissionAsker = (
     signal: AbortSignal,
 ) => Promise<AcpPermissionAnswer>;
 
+export type HappyForeignHarnessModel = AgentModel & {
+    /** Context window the provider reports for this model, when it knows one. */
+    readonly contextWindow?: number;
+};
+
 export interface HappyForeignHarness {
     readonly id: string;
     readonly type: ForeignAgentType;
     readonly label: string;
     readonly description: string;
-    readonly models: readonly AgentModel[];
+    readonly models: readonly HappyForeignHarnessModel[];
     readonly defaultModel: string;
     /** Build a provider with the latest session env; called when a child agent needs it. */
     createProvider(env: NodeJS.ProcessEnv): BaseProvider | Promise<BaseProvider>;
@@ -108,12 +113,15 @@ export function createForeignHarnesses(
         const agent = foreignAgent(type, type);
         const stateDirectory = join(stateRoot, type);
         mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
-        const models: AgentModel[] = agent.models.map((model) => ({
+        const models: HappyForeignHarnessModel[] = agent.models.map((model) => ({
             providerId: type,
             id: model.id,
             name: model.name,
             effortLevels: model.effortLevels,
             defaultEffort: model.defaultEffort,
+            ...(typeof model.contextWindow === 'number' && model.contextWindow > 0
+                ? { contextWindow: model.contextWindow }
+                : {}),
         }));
         harnesses.push({
             id: type,

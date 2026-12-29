@@ -128,6 +128,8 @@ type ChildAgentEntry = {
     modelLabel: string;
     /** Foreign harness prefix (for example `claude-code`) used to normalize follow-up model ids. */
     readonly foreignHarnessId?: string;
+    /** Context window per foreign model id, used when a follow-up switches the model. */
+    readonly modelContextWindows?: Readonly<Record<string, number>>;
     /** Provider-reported serving model, once the child's response reports it. */
     actualModel?: string;
     readonly description: string;
@@ -1427,12 +1429,14 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     sessionKey: `${sessionTag}-profile-${profileHash}`,
                     ...codexAuthRuntimeOptions,
                     onAccountUsage: (usage) => forwardAccountUsage(requestedProfileId, usage),
+                    profileEnvKeys: Object.keys(profileVariables),
                 });
             }
             let providerId: string;
             let model: string;
             let harnessLabel: string;
             let foreignHarnessId: string | undefined;
+            let childModelContextWindows: Readonly<Record<string, number>> | undefined;
             let childContextWindow: number | null = null;
             let childAutoCompactWindow: number | null = null;
             let defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
@@ -1518,6 +1522,20 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (!model) {
                     throw new Error(`Harness "${foreign.id}" needs an explicit model; pass model to create_agent.`);
                 }
+                const contextWindows: Record<string, number> = {};
+                for (const candidate of foreign.models) {
+                    if (typeof candidate.contextWindow === 'number' && candidate.contextWindow > 0) {
+                        contextWindows[candidate.id] = candidate.contextWindow;
+                    }
+                }
+                childModelContextWindows = Object.keys(contextWindows).length > 0 ? contextWindows : undefined;
+                const selectedContextWindow = childModelContextWindows?.[model];
+                if (selectedContextWindow !== undefined) {
+                    // A foreign agent compacts its own context, so Happy's automatic threshold
+                    // sits at the full window instead of compressing ahead of it.
+                    childContextWindow = selectedContextWindow;
+                    childAutoCompactWindow = selectedContextWindow;
+                }
                 harnessLabel = foreign.label;
                 defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
             }
@@ -1536,6 +1554,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 model: providerId,
                 modelLabel: model,
                 ...(foreignHarnessId === undefined ? {} : { foreignHarnessId }),
+                ...(childModelContextWindows === undefined ? {} : { modelContextWindows: childModelContextWindows }),
                 description,
                 taskCall,
                 startedAt: Date.now(),
@@ -2054,6 +2073,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         if (profileEnv && Object.keys(profileEnv).length > 0) {
             applyProfileEnvToProcess(profileEnv, { expanded: profileEnvFromVault });
+            // Keep the explicit profile keys current so Claude settings env can fill only what
+            // the selected profile did not provide.
+            process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(profileEnv).join(',');
             const switched = await switchHappyHarnessProfile({
                 providers,
                 harnessStateRoot,
@@ -2234,6 +2256,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 entry.modelLabel = entry.foreignHarnessId && !requestedModel.includes('/')
                     ? `${entry.foreignHarnessId}/${requestedModel}`
                     : requestedModel;
+            }
+            const modelContextWindow = entry.modelContextWindows?.[entry.modelLabel];
+            if (modelContextWindow !== undefined) {
+                entry.contextWindow = modelContextWindow;
+                entry.autoCompactWindow = modelContextWindow;
             }
             entry.effort = effort;
             entry.permissionMode = permissionMode;
