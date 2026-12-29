@@ -63,6 +63,8 @@ export const MarkdownView = React.memo((props: {
      * paragraph selection.
      */
     selectable?: boolean;
+    /** Size to the content instead of filling the width, e.g. for a user message bubble. */
+    shrinkToContent?: boolean;
 }) => {
     const { theme } = useUnistyles();
     // Inject KaTeX CSS+fonts once on web (runs on first render, before useEffect)
@@ -98,11 +100,18 @@ export const MarkdownView = React.memo((props: {
     // renderer that knows how to draw them.
     const desktopEnrichedMarkdown = Platform.OS === 'macos'
         && props.selectable !== false
+        // EnrichedMarkdown measures a paragraph at the full available width, so a user
+        // bubble that must shrink-wrap its short prompt stays on the RN text renderer.
+        && !props.shrinkToContent
         && blocks.every((block) => (
             block.type !== 'options'
             && block.type !== 'mermaid'
             && block.type !== 'svg'
             && block.type !== 'math'
+            // The native GFM table is a separate segment view whose height is computed
+            // outside Yoga; keep tables on the RN table so every row lays out at full
+            // height. The native renderer cannot select across segments for tables anyway.
+            && block.type !== 'table'
         ));
     const enrichedMarkdownStyle = React.useMemo(() => ({
         paragraph: { color: textColor, fontFamily: getDefaultFont(), fontSize: 16, lineHeight: 24, marginBottom: 8 },
@@ -144,10 +153,13 @@ export const MarkdownView = React.memo((props: {
             Modal.alert('Error', 'Failed to open text selection. Please try again.');
         }
     }, [props.markdown, router]);
+    const contentContainerStyle = props.shrinkToContent
+        ? { alignSelf: 'flex-start' as const, maxWidth: '100%' as const, flexShrink: 1 }
+        : { width: '100%' as const };
     const renderContent = () => {
         return (
             <FilePressContext.Provider value={props.onFilePress ?? null}>
-            <View style={{ width: '100%' }}>
+            <View style={contentContainerStyle}>
                 {blocks.map((block, index) => {
                     if (block.type === 'text') {
                         return <RenderTextBlock spans={block.content} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} textColor={textColor} codeBg={codeBg} />;
@@ -239,7 +251,7 @@ export const MarkdownView = React.memo((props: {
                 flavor="github"
                 markdown={props.markdown ?? ''}
                 selectable
-                containerStyle={{ width: '100%' }}
+                containerStyle={contentContainerStyle}
                 markdownStyle={enrichedMarkdownStyle}
                 md4cFlags={{ latexMath: false }}
                 onLinkPress={({ url }) => { void openExternalUrl(url); }}
@@ -262,7 +274,7 @@ export const MarkdownView = React.memo((props: {
 
     return (
         <GestureDetector gesture={longPressGesture}>
-            <View style={{ width: '100%' }}>
+            <View style={contentContainerStyle}>
                 {renderContent()}
             </View>
         </GestureDetector>
@@ -573,10 +585,11 @@ function RenderTableBlock(props: {
                                 colIndex === columnCount - 1 && style.tableCellLast,
                             ]}
                         >
-                            {/* A header is a label, not prose: one line, and a long one truncates
-                                rather than wrapping the row's height open. */}
+                            {/* Headers wrap like the cells below them; a line cap here cut
+                                long column labels off at two lines and made the table look
+                                height-limited. */}
                             {/* Stretched like the cells' own text, so a header uses the column's
-                                whole width before it truncates instead of hanging at its content. */}
+                                whole width before it wraps instead of hanging at its content. */}
                             {(() => {
                                 const headerSpans = renderTableCellSpans(header);
                                 if (Platform.OS !== 'web' && hasMath(headerSpans)) {
@@ -590,7 +603,7 @@ function RenderTableBlock(props: {
                                     );
                                 }
                                 return (
-                                    <Text selectable={props.selectable} style={[style.tableHeaderText, { alignSelf: 'stretch' }]} numberOfLines={2}>
+                                    <Text selectable={props.selectable} style={[style.tableHeaderText, { alignSelf: 'stretch' }]}>
                                         <RenderSpans spans={headerSpans} baseStyle={style.tableHeaderText} />
                                     </Text>
                                 );
