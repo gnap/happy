@@ -5816,7 +5816,11 @@ export async function startDaemon(): Promise<void> {
 
     // Populate stoppedSessions runtime map from sessions entries with status 'stopped'.
     // pidToTrackedSession is populated later when sessions reconnect via socket/webhook.
+    // Archived rows are tombstones, not stopped sessions: re-adding them here made a deleted
+    // session reappear in `/list` after every daemon restart even though its lifecycle had
+    // already been committed as archived.
     for (const [id, entry] of Object.entries(sessions)) {
+      if (archivedSessionIds[id]) continue;
       if (entry.status === 'stopped' && entry.directory && entry.sessionTag) {
         stoppedSessions.set(id, {
           startedBy: 'daemon',
