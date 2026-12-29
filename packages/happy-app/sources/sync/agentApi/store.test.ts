@@ -720,7 +720,7 @@ describe('AgentApiSessionStore', () => {
     it('refreshes a cached transcript with the latest page while preserving older runs', async () => {
         let cursor = '10';
         const messageUrls: string[] = [];
-        let fullRuns = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map((id) => run(id));
+        let fullRuns = ['r1', 'r2', 'r3', 'r4', 'r5'].map((id) => run(id));
         const fetchImpl = vi.fn(async (url: string) => {
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), cursor }), { status: 200 });
@@ -730,14 +730,14 @@ describe('AgentApiSessionStore', () => {
         });
         const first = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
         await first.initialize();
-        expect(first.getState().runs.map((item) => item.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+        expect(first.getState().runs.map((item) => item.id)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5']);
         expect(messageUrls).toHaveLength(1);
 
         cursor = '11';
         fullRuns = [
-            ...fullRuns.slice(0, 5),
-            run('r6', { status: 'completed', endedAt: 200 }),
-            run('r7'),
+            ...fullRuns.slice(0, 4),
+            run('r5', { status: 'completed', endedAt: 200 }),
+            run('r6'),
         ];
         const second = makeStore(
             fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>,
@@ -746,10 +746,44 @@ describe('AgentApiSessionStore', () => {
         await second.initialize();
         expect(messageUrls.at(-1)).toContain('limit=5');
         expect(second.getState().runs.map((item) => item.id)).toEqual([
-            'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7',
+            'r1', 'r2', 'r3', 'r4', 'r5', 'r6',
         ]);
-        expect(second.getState().runs[5]).toMatchObject({ status: 'completed', endedAt: 200 });
+        expect(second.getState().runs[4]).toMatchObject({ status: 'completed', endedAt: 200 });
         expect(second.getState().hasMore).toBe(false);
+    });
+
+    it('cold-opens with the latest runs page before bootstrap resolves', async () => {
+        let resolveBootstrap: ((response: Response) => void) | null = null;
+        const fetchImpl = vi.fn((url: string) => {
+            if (url.endsWith('/bootstrap')) {
+                return new Promise<Response>((resolve) => { resolveBootstrap = resolve; });
+            }
+            if (url.includes('/messages?')) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    runs: ['t10', 't11', 't12', 't13', 't14'].map((id) => run(id)),
+                    hasMore: true,
+                    cursor: '14',
+                }), { status: 200 }));
+            }
+            return Promise.resolve(new Response('{}', { status: 404 }));
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        const pending = store.initialize();
+
+        await vi.waitFor(() => {
+            expect(fetchImpl.mock.calls.some(([url]) => String(url).endsWith('/bootstrap'))).toBe(true);
+            expect(fetchImpl.mock.calls.some(([url]) => String(url).endsWith('/messages?limit=5'))).toBe(true);
+        });
+        expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('limit=50'))).toBe(false);
+
+        resolveBootstrap!(new Response(JSON.stringify(bootstrap()), { status: 200 }));
+        expect(await pending).toBe('available');
+        expect(store.getState()).toMatchObject({
+            availability: 'available',
+            hasMore: true,
+            lastCursor: '14',
+        });
+        expect(store.getState().runs.map((item) => item.id)).toEqual(['t10', 't11', 't12', 't13', 't14']);
     });
 
     it('loads older history before the oldest run and keeps live state across pages', async () => {
@@ -881,7 +915,7 @@ describe('AgentApiSessionStore', () => {
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), questions: [pending] }), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
             if (url.endsWith('/question/q1/answer')) {
                 expect(JSON.parse(String(init?.body))).toEqual({ answers: { q0: ['Steve'] } });
                 return new Response(JSON.stringify({
@@ -904,7 +938,7 @@ describe('AgentApiSessionStore', () => {
         const fetchImpl = vi.fn(async (url: string) => {
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
             return new Response(JSON.stringify({}), { status: 200 });
         });
         const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
@@ -928,7 +962,7 @@ describe('AgentApiSessionStore', () => {
             calls.push({ url, method: init?.method ?? 'GET', body });
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
             if (url.endsWith('/send')) {
                 return new Response(JSON.stringify({
                     message: {
@@ -971,7 +1005,7 @@ describe('AgentApiSessionStore', () => {
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
             const body = init?.body ? JSON.parse(String(init.body)) : undefined;
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '0' }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '0' }), { status: 200 });
             if (url.endsWith('/send')) {
                 return await new Promise<Response>((resolve) => { resolveSend = resolve; });
             }
@@ -1015,7 +1049,7 @@ describe('AgentApiSessionStore', () => {
             const body = init?.body ? JSON.parse(String(init.body)) : undefined;
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: latestRuns, hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: latestRuns, hasMore: false, cursor: '1' }), { status: 200 });
             if (url.endsWith('/send')) {
                 return new Response(JSON.stringify({
                     message: {
@@ -1069,7 +1103,7 @@ describe('AgentApiSessionStore', () => {
             calls.push({ url, body });
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
             if (url.endsWith('/send')) return new Response(JSON.stringify({ cursor: '2' }), { status: 200 });
             return new Response('{}', { status: 404 });
         });
@@ -1097,7 +1131,7 @@ describe('AgentApiSessionStore', () => {
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
-            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
             if (url.endsWith('/send')) {
                 sends.push(body!);
                 if (sends.length === 1) return new Response(JSON.stringify({ error: 'refused' }), { status: 400 });

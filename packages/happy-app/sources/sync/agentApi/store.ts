@@ -339,6 +339,15 @@ function removePending(pending: AgentWireMessage[], ids: ReadonlySet<string>): A
 
 /** A freshly sent optimistic bubble can outlive the controller that was streaming for it. */
 const PENDING_SNAPSHOT_GRACE_MS = 15 * 60_000;
+
+/**
+ * Cold opens fetch only the latest runs. Over the relay the full 50-run projection can be
+ * multi-megabyte and take 15s+ to download and parse on a long session, while this page is a
+ * couple hundred KB. Older runs stay available through loadOlder().
+ */
+export const AGENT_API_INITIAL_MESSAGES_LIMIT = 5;
+const AGENT_API_RECENT_MESSAGES_LIMIT = 5;
+const AGENT_API_FULL_MESSAGES_LIMIT = 50;
 /** A failed local send stays retryable across reconnects/controller recreation for a day. */
 const FAILED_PENDING_SNAPSHOT_GRACE_MS = 24 * 60 * 60_000;
 
@@ -884,7 +893,18 @@ export class AgentApiSessionStore {
             // The per-agent bootstrap route is itself the capability probe: an old daemon answers
             // 404/405/501 and the client maps that to `unsupported`, so a separate health round
             // trip only adds latency to every session open.
-            const bootstrap = await this.options.client.bootstrap(this.agentId);
+            // A cold open always needs the latest runs page, so start it beside bootstrap; the
+            // shared credential helper deduplicates the handshake and we save one relay round trip.
+            const initialMessages = this.state.bootstrap === null
+                ? this.options.client.messages(this.agentId, { limit: AGENT_API_INITIAL_MESSAGES_LIMIT })
+                : null;
+            let bootstrap: AgentWireBootstrap;
+            try {
+                bootstrap = await this.options.client.bootstrap(this.agentId);
+            } catch (error) {
+                if (initialMessages) void initialMessages.catch(() => undefined);
+                throw error;
+            }
             // The daemon's event cursor is per session: if it still equals the cursor our held
             // snapshot was taken at, no Agent API event landed since then, so the transcript is
             // already current. Fetching the full messages projection in that case cost seconds
@@ -899,7 +919,9 @@ export class AgentApiSessionStore {
             if (!snapshotCurrent) {
                 const hadSnapshot = this.state.bootstrap !== null && this.state.runs.length > 0;
                 if (!hadSnapshot) {
-                    const full = await this.options.client.messages(this.agentId, { limit: 50 });
+                    const full = initialMessages
+                        ? await initialMessages
+                        : await this.options.client.messages(this.agentId, { limit: AGENT_API_INITIAL_MESSAGES_LIMIT });
                     runs = full.runs;
                     hasMore = full.hasMore;
                     messagesCursor = full.cursor ?? null;
@@ -908,7 +930,7 @@ export class AgentApiSessionStore {
                     // to pick up new or still-streaming runs while the cached older prefix stays
                     // put; only fall back to a full page when the gap is so large that the pages
                     // no longer overlap (or the old runs vanished).
-                    const recent = await this.options.client.messages(this.agentId, { limit: 5 });
+                    const recent = await this.options.client.messages(this.agentId, { limit: AGENT_API_RECENT_MESSAGES_LIMIT });
                     const existingIds = new Set(this.state.runs.map((run) => run.id));
                     const overlaps = recent.runs.some((run) => existingIds.has(run.id));
                     if (overlaps) {
@@ -916,7 +938,7 @@ export class AgentApiSessionStore {
                         hasMore = this.state.hasMore;
                         messagesCursor = recent.cursor ?? null;
                     } else {
-                        const full = await this.options.client.messages(this.agentId, { limit: 50 });
+                        const full = await this.options.client.messages(this.agentId, { limit: AGENT_API_FULL_MESSAGES_LIMIT });
                         runs = full.runs;
                         hasMore = full.hasMore;
                         messagesCursor = full.cursor ?? null;
@@ -951,16 +973,16 @@ export class AgentApiSessionStore {
         }
     }
 
-    async refreshMessages(limit = 5): Promise<void> {
+    async refreshMessages(limit = AGENT_API_RECENT_MESSAGES_LIMIT): Promise<void> {
         if (this.state.availability !== 'available') return;
         try {
             let messages = await this.options.client.messages(this.agentId, { limit });
-            if (limit < 50 && this.state.runs.length > 0) {
+            if (limit < AGENT_API_FULL_MESSAGES_LIMIT && this.state.runs.length > 0) {
                 const existingIds = new Set(this.state.runs.map((run) => run.id));
                 if (!messages.runs.some((run) => existingIds.has(run.id))) {
                     // The session moved further than the small latest page can overlap with the
                     // held transcript; take the regular page instead of replacing everything.
-                    messages = await this.options.client.messages(this.agentId, { limit: 50 });
+                    messages = await this.options.client.messages(this.agentId, { limit: AGENT_API_FULL_MESSAGES_LIMIT });
                 }
             }
             const merged = mergeLatestRuns(this.state.runs, messages.runs);
@@ -984,7 +1006,7 @@ export class AgentApiSessionStore {
      * (`before=<oldest>`), so the response prepends in chronological order. Errors stay on the
      * transcript as a retryable paging footer instead of hiding the session.
      */
-    async loadOlder(limit = 50): Promise<void> {
+    async loadOlder(limit = AGENT_API_FULL_MESSAGES_LIMIT): Promise<void> {
         const initial = this.state;
         if (initial.availability !== 'available' || initial.loadingOlder || !initial.hasMore) return;
         const oldest = initial.runs[0]?.id;
