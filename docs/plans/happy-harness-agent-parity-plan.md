@@ -26,6 +26,7 @@
 | Claude 模型档位 / 官方模型目录补充 | 暂缓 | C1–C4 已完成；官方 Claude 档位、1M context/efforts 目录与 profile 契约调整暂不改动。 |
 | Desktop Task/Team 协作模型 | 范围外 | 不属于本轮 Happy Harness Agent API parity。 |
 | 非 Happy Harness legacy harness 迁移 | 范围外 | 保持 legacy session protocol / reducer / renderer，不调用新 Agent API。 |
+| 冷启动剩余观测：LAN published 探测 / relay directory 重复 GET / 逐机 socket snapshot | 后续可选优化（已记录） | 启动首 10s 仍有 4 台远端机器的 published LAN socket `/lan/challenge`（各等 10s 超时）；daemon heartbeat 持续触发 relay `dir` nudge，10s 内约 5 次 `/machines` GET（每次 ~32.8KB，约 165KB，语义去重后多无 apply）；逐机 relay socket snapshot 已在 10s settle 后打开（~348–463KB，含 5×challenge/open/probe）。后续可评估 LAN 不可达 published 地址延后/收敛、relay/CLI 语义 directory 版本或启动期 GET 限频，以及 socket snapshot 精简（需兼容旧 daemon）。 |
 
 ### 已完成验收记录
 
