@@ -166,6 +166,7 @@ export const it: TranslationStructure = {
         agyAuthMethodGoogle: 'Account Google',
         agyLoginDescription: 'Accedi con il tuo account Google in Chrome. Chrome e Antigravity usano il percorso selezionato da questo profilo.',
         agySignIn: 'Accedi con Google',
+        agyCopyLoginLink: 'Copia link OAuth',
         agySignOut: 'Disconnetti',
         agySignedIn: 'Accesso effettuato',
         agyWaiting: 'Completa l\'accesso in Chrome, poi incolla il codice o l\'URL di callback qui sotto.',

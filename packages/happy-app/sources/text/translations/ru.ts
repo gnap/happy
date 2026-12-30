@@ -1527,6 +1527,7 @@ export const ru: TranslationStructure = {
         agyAuthMethodGoogle: 'Аккаунт Google',
         agyLoginDescription: 'Войдите в аккаунт Google в Chrome. Chrome и Antigravity используют маршрут, выбранный в этом профиле.',
         agySignIn: 'Войти через Google',
+        agyCopyLoginLink: 'Копировать ссылку OAuth',
         agySignOut: 'Выйти',
         agySignedIn: 'Вход выполнен',
         agyWaiting: 'Завершите вход в Chrome, затем вставьте ниже код или URL обратного вызова.',
