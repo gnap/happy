@@ -9001,7 +9001,7 @@ class Sync {
                 path: verdict.directory ?? options.directory,
                 host: machine?.metadata?.host ?? '',
                 machineId: options.machineId,
-                flavor: agent === 'acp-cursor' ? 'cursor-acp' : agent,
+                flavor: agent,
                 ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
                 ...(verdict.homeDir ? { homeDir: verdict.homeDir } : {}),
                 ...(verdict.projectPath ? { projectPath: verdict.projectPath } : {}),

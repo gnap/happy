@@ -32,7 +32,8 @@ import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sy
 import { AgentInput } from '@/components/AgentInput';
 import { StyleSheet } from 'react-native-unistyles';
 import { randomUUID } from 'expo-crypto';
-import { useCLIDetection } from '@/hooks/useCLIDetection';
+import { harnessStatusForAgent, profileSupportFromDetection, useCLIDetection } from '@/hooks/useCLIDetection';
+import type { ProfileHarnessSupport } from '@/sync/harnessSupport';
 import { NewSessionTarget } from '@/components/NewSessionTarget';
 import { NewSessionConfigRows } from '@/components/NewSessionConfigRows';
 import { NewSessionTargetMenu, type TargetMenuAnchor, type TargetMenuItem } from '@/components/NewSessionTargetMenu';
@@ -486,9 +487,9 @@ function NewSessionWizard() {
             if (tempSessionData.agentType === 'happy-agent') {
                 return 'happy-agent';
             }
-            return tempSessionData.agentType as 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
+            return tempSessionData.agentType as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
         }
-        if (lastUsedAgent === 'claude' || lastUsedAgent === 'codex' || lastUsedAgent === 'cursor' || lastUsedAgent === 'cursor-acp' || lastUsedAgent === 'happy-agent') {
+        if (lastUsedAgent === 'claude' || lastUsedAgent === 'codex' || lastUsedAgent === 'cursor' || lastUsedAgent === 'happy-agent') {
             return lastUsedAgent;
         }
         // Only allow gemini if experiments are enabled
@@ -498,7 +499,7 @@ function NewSessionWizard() {
         return 'claude';
     });
 
-    // Agent cycling handler (for cycling through claude -> codex -> cursor -> cursor-acp -> gemini)
+    // Agent cycling handler (for cycling through claude -> codex -> cursor -> gemini)
     // Note: Does NOT persist immediately - persistence is handled by useEffect below
     const handleAgentClick = React.useCallback(() => {
         setAgentType(prev => {
@@ -506,7 +507,6 @@ function NewSessionWizard() {
                 'claude',
                 'codex',
                 'cursor',
-                'cursor-acp',
                 ...(experimentsEnabled ? ['gemini' as const, 'agy' as const] : []),
                 'happy-agent' as const,
             ];
@@ -524,7 +524,6 @@ function NewSessionWizard() {
             { value: 'claude', label: t('agentInput.agent.claude') },
             { value: 'codex', label: t('agentInput.agent.codex') },
             { value: 'cursor', label: t('agentInput.agent.cursor') },
-            { value: 'cursor-acp', label: t('agentInput.agent.cursorAcp') },
         ];
         if (experimentsEnabled) {
             options.push({ value: 'gemini', label: t('agentInput.agent.gemini') });
@@ -730,7 +729,16 @@ function NewSessionWizard() {
     const permissionSectionRef = React.useRef<View>(null);
 
     // CLI Detection - automatic, non-blocking detection of installed CLIs on selected machine
-    const cliAvailability = useCLIDetection(selectedMachineId);
+    const cliAvailability = useCLIDetection(selectedMachineId, allProfiles);
+    const profileSupportMap = React.useMemo(() => {
+        if (!cliAvailability.profiles) return undefined;
+        const map: Record<string, ProfileHarnessSupport> = {};
+        for (const profile of allProfiles) {
+            const support = profileSupportFromDetection(cliAvailability, profile.id, agentType);
+            if (support) map[profile.id] = support;
+        }
+        return Object.keys(map).length > 0 ? map : undefined;
+    }, [cliAvailability.profiles, allProfiles, agentType]);
 
     // Auto-correct invalid agent selection only once when detection first completes.
     // So: when Claude is available we don't keep forcing Claude; user can switch to Cursor and stay there.
@@ -749,11 +757,9 @@ function NewSessionWizard() {
         if (lastCorrectedTimestampRef.current === cliAvailability.timestamp) return;
         lastCorrectedTimestampRef.current = cliAvailability.timestamp;
 
-        // cursor-acp shares the cursor-agent binary so reuse the cursor availability status
-        const agentAvailabilityKey = agentType === 'cursor-acp' ? 'cursor' : agentType;
-        const agentAvailable = cliAvailability[agentAvailabilityKey as keyof typeof cliAvailability];
+        const agentAvailable = cliAvailability[agentType as keyof typeof cliAvailability];
         if (agentAvailable === false) {
-            const availableAgent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' =
+            const availableAgent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' =
                 cliAvailability.claude === true ? 'claude' :
                 cliAvailability.codex === true ? 'codex' :
                 cliAvailability.cursor === true ? 'cursor' :
@@ -779,7 +785,7 @@ function NewSessionWizard() {
     const { variables: daemonEnv } = useEnvironmentVariables(selectedMachineId, envVarRefs);
 
     // Temporary banner dismissal (X button) - resets when component unmounts or machine changes
-    const [hiddenBanners, setHiddenBanners] = React.useState<{ claude: boolean; codex: boolean; cursor: boolean; gemini: boolean }>({ claude: false, codex: false, cursor: false, gemini: false }); // cursor-acp shares 'cursor' banner
+    const [hiddenBanners, setHiddenBanners] = React.useState<{ claude: boolean; codex: boolean; cursor: boolean; gemini: boolean }>({ claude: false, codex: false, cursor: false, gemini: false });
 
     // Helper to check if CLI warning has been dismissed (checks both global and per-machine)
     const isWarningDismissed = React.useCallback((cli: 'claude' | 'codex' | 'cursor' | 'gemini'): boolean => {
@@ -823,6 +829,12 @@ function NewSessionWizard() {
 
     // Helper to check if profile is available (compatible + CLI detected)
     const isProfileAvailable = React.useCallback((profile: AIBackendProfile): { available: boolean; reason?: string } => {
+        const daemonSupport = profileSupportFromDetection(cliAvailability, profile.id, agentType);
+        if (daemonSupport) {
+            return daemonSupport.supported
+                ? { available: true }
+                : { available: false, reason: daemonSupport.reason ?? t('newSession.failedToStart') };
+        }
         const profileAgent = agentType;
         if (agentType === 'happy-agent') {
             return { available: true };
@@ -848,9 +860,9 @@ function NewSessionWizard() {
             .filter(([, supported]) => supported)
             .map(([agent]) => agent);
         const requiredCLI = supportedCLIs.length === 1 ? supportedCLIs[0] as 'claude' | 'codex' | 'cursor' | 'gemini' : null;
-        // cursor-acp shares cursor-agent; an Antigravity session needs `agy`, not the retired
-        // `gemini` CLI its profile compatibility points at.
-        const requiredCLIKey = agentType === 'agy' ? 'agy' : (requiredCLI === 'cursor-acp' as any) ? 'cursor' : requiredCLI;
+        // An Antigravity session needs `agy`, not the retired `gemini` CLI its profile
+        // compatibility points at.
+        const requiredCLIKey = agentType === 'agy' ? 'agy' : requiredCLI;
 
         if (requiredCLIKey && cliAvailability[requiredCLIKey as keyof typeof cliAvailability] === false) {
             return {
@@ -1031,7 +1043,7 @@ function NewSessionWizard() {
             name: '',
             anthropicConfig: {},
             environmentVariables: [],
-            compatibility: compatibilityForAgent(agentType === 'cursor-acp' ? 'cursor' : agentType === 'happy-agent' ? 'claude' : agentType),
+            compatibility: compatibilityForAgent(agentType === 'happy-agent' ? 'claude' : agentType),
             isBuiltIn: false,
             createdAt: Date.now(),
             updatedAt: Date.now(),
@@ -1088,6 +1100,8 @@ function NewSessionWizard() {
                 const cli = availability.reason.split(':')[1];
                 const cliName = cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : cli === 'cursor' ? 'Cursor' : cli === 'gemini' ? 'Gemini' : cli === 'agy' ? 'Antigravity' : cli;
                 parts.push(`⚠️ ${cliName} CLI not detected (this profile needs it)`);
+            } else {
+                parts.push(`⚠️ ${availability.reason}`);
             }
         }
 
@@ -1364,8 +1378,8 @@ function NewSessionWizard() {
                     proxyViaRelay = profile.proxyViaRelay ?? false;
                 }
             }
-            // Pass initial permission/model to CLI so ACP cursor starts with user-selected mode (not default)
-            if (agentType === 'cursor-acp' || agentType === 'cursor') {
+            // Pass initial permission/model to the Cursor CLI so it starts with the selected mode.
+            if (agentType === 'cursor') {
                 environmentVariables = {
                     ...environmentVariables,
                     HAPPY_CURSOR_INITIAL_PERMISSION_MODE: permissionMode.key,
@@ -1443,7 +1457,7 @@ function NewSessionWizard() {
                     if (nextModelKey) {
                         storage.getState().updateSessionModelMode(sessionId, nextModelKey);
                     }
-                    if (agentType === 'cursor' || agentType === 'cursor-acp') {
+                    if (agentType === 'cursor') {
                         storage.getState().updateSessionMaxMode(sessionId, maxMode);
                     }
                     if (selectedProfileId) {
@@ -1520,17 +1534,15 @@ function NewSessionWizard() {
         : selectedMachine
             ? machineIsReachable(machinePresence[selectedMachine.id] ?? 'offline')
             : false;
-    const agentAvailabilityKey = agentType === 'cursor-acp' ? 'cursor' : agentType;
-    const agentAvailable = agentType === 'happy-agent'
-        ? true
-        : cliAvailability.timestamp === 0
-            ? true
-            : cliAvailability[agentAvailabilityKey as keyof typeof cliAvailability] !== false;
+    const selectedHarnessStatus = harnessStatusForAgent(cliAvailability, agentType);
+    const selectedProfileAvailability = selectedProfile ? isProfileAvailable(selectedProfile) : undefined;
+    const agentAvailable = selectedHarnessStatus?.available !== false
+        && selectedProfileAvailability?.available !== false;
     const launchState = newSessionLaunchState({
         hasMachine: selectedMachineId !== null,
         hasPath: selectedPath.trim() !== '',
         machineOnline,
-        detectionComplete: agentType === 'happy-agent' ? true : cliAvailability.timestamp > 0,
+        detectionComplete: cliAvailability.timestamp > 0,
         agentAvailable,
         creating: isCreating,
     });
@@ -1540,7 +1552,11 @@ function NewSessionWizard() {
             ? t('newSession.noMachineSelected')
             : launchState.block === 'no-path'
                 ? t('newSession.noPathSelected')
-                : t('newSession.failedToStart');
+                : launchState.block === 'agent-unavailable'
+                    ? (selectedProfileAvailability && !selectedProfileAvailability.available
+                        ? selectedProfileAvailability.reason ?? t('newSession.failedToStart')
+                        : selectedHarnessStatus?.status?.reason ?? t('newSession.failedToStart'))
+                    : t('newSession.failedToStart');
     /** AgentInput only knows the CLI harnesses; happy-agent draws its own control row above it. */
     const cliAgentType = agentType === 'happy-agent' ? undefined : agentType;
     const agentLabel = agentOptions.find((option) => option.value === agentType)?.label ?? agentType;
@@ -1662,11 +1678,32 @@ function NewSessionWizard() {
                     checked: option.key === sandboxIsolation,
                 }))
                 : targetMenu?.kind === 'agent'
-                    ? agentOptions.map((option) => ({
-                        key: option.value,
-                        title: option.label,
-                        checked: option.value === agentType,
-                    }))
+                    ? (() => {
+                        // Offer what this machine can run, then keep the unavailable harnesses
+                        // visible in their own group with the concrete reason they cannot start.
+                        const items: TargetMenuItem[] = agentOptions.map((option) => {
+                            const status = harnessStatusForAgent(cliAvailability, option.value);
+                            const unavailable = status?.available === false;
+                            return {
+                                key: option.value,
+                                title: option.label,
+                                ...(unavailable ? { subtitle: status?.status?.reason ?? t('newSession.failedToStart') } : {}),
+                                checked: option.value === agentType,
+                                disabled: unavailable,
+                            };
+                        });
+                        const available = items.filter((item) => item.disabled !== true);
+                        const unavailable = items.filter((item) => item.disabled === true);
+                        if (unavailable.length === 0) return items;
+                        return [
+                            ...available.map((item, index) => (
+                                index === 0 ? { ...item, section: t('newSession.harnessAvailable') } : item
+                            )),
+                            ...unavailable.map((item, index) => (
+                                index === 0 ? { ...item, section: t('newSession.harnessUnavailable') } : item
+                            )),
+                        ];
+                    })()
                     : targetMenu?.kind === 'worktree'
                         ? [
                             { key: 'simple', title: t('newSession.noWorktree'), checked: sessionType === 'simple' },
@@ -1747,6 +1784,8 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
+                            profileSupport={profileSupportMap}
+                            showAllProfiles={profileSupportMap !== undefined}
                         />
                     </View>
                 </KeyboardAvoidingView>
@@ -1944,7 +1983,7 @@ function NewSessionWizard() {
                                 </View>
                             )}
 
-                            {selectedMachineId && cliAvailability.cursor === false && (agentType === 'cursor' || agentType === 'cursor-acp') && !isWarningDismissed('cursor') && !hiddenBanners.cursor && (
+                            {selectedMachineId && cliAvailability.cursor === false && agentType === 'cursor' && !isWarningDismissed('cursor') && !hiddenBanners.cursor && (
                                 <View style={{
                                     backgroundColor: theme.colors.box.warning.background,
                                     borderRadius: 10,
@@ -2604,6 +2643,8 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
+                            profileSupport={profileSupportMap}
+                            showAllProfiles={profileSupportMap !== undefined}
                         />
                     </View>
                 </View>

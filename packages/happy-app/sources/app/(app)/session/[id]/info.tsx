@@ -224,7 +224,7 @@ function SessionInfoContent({ session }: { session: Session }) {
     const agentType = flavor === 'codex' ? 'codex'
         : flavor === 'gemini' ? 'gemini'
             : flavor === 'agy' ? 'agy'
-                : flavor === 'cursor' || flavor === 'cursor-acp' ? flavor
+                : flavor === 'cursor' || flavor === 'cursor-acp' || flavor === 'acp-cursor' ? 'cursor'
                     : flavor === 'claude' ? 'claude'
                         : undefined;
     const availableProfiles = getProfilesForAgent(customProfiles, agentType);

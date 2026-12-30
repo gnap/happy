@@ -10,6 +10,8 @@ export type TargetMenuItem = {
     key: string;
     title: string;
     subtitle?: string;
+    /** Optional group heading; consecutive items sharing it sit under one label. */
+    section?: string;
     icon?: React.ReactNode;
     checked?: boolean;
     disabled?: boolean;
@@ -76,38 +78,51 @@ export const NewSessionTargetMenu = React.memo(function NewSessionTargetMenu(pro
                         showsVerticalScrollIndicator={false}
                         bounces={false}
                     >
-                        {props.items.map((item) => (
-                            <Pressable
-                                key={item.key}
-                                testID={`target-menu-${item.key}`}
-                                disabled={item.disabled}
-                                onPress={() => {
-                                    props.onSelect(item.key);
-                                    props.onClose();
-                                }}
-                                style={({ pressed }) => [
-                                    styles.item,
-                                    pressed && !item.disabled && { backgroundColor: theme.colors.surfacePressedOverlay },
-                                    item.disabled && { opacity: 0.45 },
-                                ]}
-                                accessibilityRole="button"
-                                accessibilityLabel={item.title}
-                                accessibilityState={{ selected: item.checked === true, disabled: item.disabled === true }}
-                            >
-                                <View style={styles.iconBox}>
-                                    {item.icon ?? null}
-                                </View>
-                                <View style={styles.labels}>
-                                    <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
-                                    {item.subtitle ? (
-                                        <Text style={styles.itemSubtitle} numberOfLines={1}>{item.subtitle}</Text>
+                        {props.items.map((item, index) => {
+                            const showSection = item.section !== undefined
+                                && item.section !== props.items[index - 1]?.section;
+                            return (
+                                <React.Fragment key={item.key}>
+                                    {showSection ? (
+                                        <Text
+                                            testID={`target-menu-section-${index}`}
+                                            style={styles.section}
+                                        >
+                                            {item.section}
+                                        </Text>
                                     ) : null}
-                                </View>
-                                {item.checked ? (
-                                    <Ionicons name="checkmark" size={20} color={theme.colors.text} />
-                                ) : null}
-                            </Pressable>
-                        ))}
+                                    <Pressable
+                                        testID={`target-menu-${item.key}`}
+                                        disabled={item.disabled}
+                                        onPress={() => {
+                                            props.onSelect(item.key);
+                                            props.onClose();
+                                        }}
+                                        style={({ pressed }) => [
+                                            styles.item,
+                                            pressed && !item.disabled && { backgroundColor: theme.colors.surfacePressedOverlay },
+                                            item.disabled && { opacity: 0.45 },
+                                        ]}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={item.title}
+                                        accessibilityState={{ selected: item.checked === true, disabled: item.disabled === true }}
+                                    >
+                                        <View style={styles.iconBox}>
+                                            {item.icon ?? null}
+                                        </View>
+                                        <View style={styles.labels}>
+                                            <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
+                                            {item.subtitle ? (
+                                                <Text style={styles.itemSubtitle} numberOfLines={2}>{item.subtitle}</Text>
+                                            ) : null}
+                                        </View>
+                                        {item.checked ? (
+                                            <Ionicons name="checkmark" size={20} color={theme.colors.text} />
+                                        ) : null}
+                                    </Pressable>
+                                </React.Fragment>
+                            );
+                        })}
                     </ScrollView>
                 </Pressable>
             </Pressable>
@@ -145,6 +160,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     scrollContent: {
         paddingVertical: 6,
+    },
+    section: {
+        paddingHorizontal: 16,
+        paddingTop: 10,
+        paddingBottom: 2,
+        fontSize: 11,
+        lineHeight: 15,
+        fontWeight: '600',
+        color: theme.colors.textSecondary,
     },
     item: {
         minHeight: 44,

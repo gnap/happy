@@ -34,12 +34,6 @@ describe('compatibilityForAgent', () => {
         expect(validateProfileForAgent(codexOnly, 'happy-agent')).toBe(true);
     });
 
-    it('covers cursor-acp with the cursor choice', () => {
-        const compatibility = compatibilityForAgent('cursor');
-        expect(validateProfileForAgent(profile({ compatibility }), 'cursor-acp')).toBe(true);
-        expect(validateProfileForAgent(profile({ compatibility }), 'claude')).toBe(false);
-    });
-
     it('covers Antigravity with the Gemini choice', () => {
         const compatibility = compatibilityForAgent('gemini');
         expect(validateProfileForAgent(profile({ compatibility }), 'agy')).toBe(true);

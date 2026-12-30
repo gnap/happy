@@ -1074,11 +1074,12 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         sync.applySettings({ lastUsedProfile: profileId });
     }, [sessionId]);
 
-    const agentTypeForProfile = React.useMemo((): 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | undefined => {
+    const agentTypeForProfile = React.useMemo((): 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | undefined => {
         if (flavor === 'codex') return 'codex';
         if (flavor === 'gemini') return 'gemini';
         if (flavor === 'agy') return 'agy';
-        if (flavor === 'cursor' || flavor === 'cursor-acp') return flavor;
+        // Historical ACP Cursor sessions use the Cursor profile compatibility.
+        if (flavor === 'cursor' || flavor === 'cursor-acp' || flavor === 'acp-cursor') return 'cursor';
         if (flavor === 'claude') return 'claude';
         return undefined;
     }, [flavor]);
