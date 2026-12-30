@@ -25,6 +25,11 @@ import { registerPushToken } from './apiPush';
 import { Platform, AppState, InteractionManager, type AppStateStatus } from 'react-native';
 import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
+import {
+    getIosNativePathState,
+    subscribeIosNativePathChanges,
+    type IosNativePathState,
+} from './iosNativeNetwork';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
 import { HappyHarnessLegacyReadDeferrals, happyHarnessLegacyReadGate } from './agentApi/legacyReadGate';
@@ -831,6 +836,13 @@ class Sync {
     private wentToBackground = false;
     private appStateSubscription: ReturnType<typeof AppState.addEventListener> | null = null;
     private networkStateSubscription: ReturnType<typeof Network.addNetworkStateListener> | null = null;
+    private nativePathSubscription: (() => void) | null = null;
+    /**
+     * The last native path snapshot. NWPathMonitor is the part that sees a route change even when
+     * expo-network emits nothing (and while the App was suspended); `moves` is its own counter for
+     * interface changes such as Wi-Fi → cellular.
+     */
+    private lastNativePath: { satisfied: boolean; interface: string; moves: number } | null = null;
     /** Undoes the server-socket reconnect subscription, for a superseded evaluation. */
     private reconnectedCleanup: (() => void) | null = null;
     currentVisibleSessionId: string | null = null;
@@ -963,18 +975,35 @@ class Sync {
                 // The server socket is handled below; the daemon's LAN/relay sockets were not
                 // handled at all, which is the minute-wide gap in which pushes stop, sends go into
                 // a dead socket and the delivery timers have nothing to wait for.
+                const transportRecentlyReset = Date.now() - this.lastTransportResetAt < Sync.NETWORK_RESET_DEDUPE_MS;
                 if (resumedFromBackground) {
                     // Even a short suspension can tear down the relay socket without a close event.
-                    // Probing the hub on every return reconnects a socket stuck "connecting" instead
-                    // of leaving the blue badge pulsing until the next heartbeat or another lock.
-                    this.relayHub?.probeAfterResume();
+                    // A real suspension is not trusted to a probe: queued pongs from before it can
+                    // arrive after it, and the socket's task may be gone with no close delivered.
+                    // Rebuilding the one hub connection is cheap and is what clears a blue badge
+                    // that would otherwise stay until a heartbeat timeout (or forever). A native
+                    // path event on the same wake may already have rebuilt it; do not reset twice.
+                    const forceHub = suspendedFor >= Sync.BACKGROUND_RECOVERY_MIN_MS && !transportRecentlyReset;
+                    if (forceHub) {
+                        this.relayHub?.probeAfterResume({ force: true });
+                        this.lastTransportResetAt = Date.now();
+                    } else {
+                        this.relayHub?.probeAfterResume();
+                    }
                     // A resumed screen may still be showing the snapshot painted before suspension.
                     // Ask for the latest Agent API page now instead of waiting for a live event.
                     this.agentApi.refreshActive();
                 }
                 if (resumedFromBackground && suspendedFor >= Sync.BACKGROUND_RECOVERY_MIN_MS) {
                     this.recoverFetchesAfterSuspend();
-                    this.connections.probeAfterResume();
+                    // A real suspension invalidates the TCP sockets; reopening beats probing a
+                    // socket that may still accept writes locally, and it avoids charging a
+                    // healthy LAN address with a failed resume probe. If a native path change on
+                    // this same wake already rebuilt them, leave that fresh attempt alone.
+                    if (!transportRecentlyReset) {
+                        this.connections.reconnectAllNow('app returned after suspension');
+                        this.lastTransportResetAt = Date.now();
+                    }
                     // SSE streams can read as open after a suspension while carrying nothing; drop
                     // and reconnect with the saved cursor, with the legacy socket covering the gap.
                     this.agentWire.reconnectNow();
@@ -1030,6 +1059,27 @@ class Sync {
                 // mobile alike looked like a dead connection that recovered.
             }
         });
+
+        // Native NWPathMonitor changes. expo-network reports connectivity/type, but it is not
+        // delivered while the App is suspended and a route move can happen without its type
+        // changing. The native monitor sees interface/route moves directly, including cellular
+        // (`pdp_ip0`), which also has no usable address from expo-network on iOS.
+        this.nativePathSubscription?.();
+        this.nativePathSubscription = null;
+        this.lastNativePath = null;
+        if (Platform.OS !== 'web') {
+            const initialPath = getIosNativePathState();
+            if (initialPath) {
+                this.lastNativePath = {
+                    satisfied: initialPath.satisfied,
+                    interface: initialPath.interface,
+                    moves: initialPath.moves,
+                };
+            }
+            this.nativePathSubscription = subscribeIosNativePathChanges((path) => {
+                this.onNativePathChanged(path);
+            });
+        }
 
         // Network reachability monitoring (iOS/Android only; expo-network behaves
         // differently on web and the socket handles reconnection there anyway).
@@ -4123,15 +4173,90 @@ class Sync {
      * bound to the connection, the socket, and the sightings that described the old network.
      */
     /**
-     * Treats a changed device address as the network move it is.
+     * A native path change: a Wi-Fi ↔ cellular switch, a route move, or connectivity returning.
+     *
+     * Mirrors what the upstream native client does with its shared NWPathMonitor: a move resets
+     * the transport instead of waiting for the old TCP connection to notice it is dead.
+     */
+    private onNativePathChanged(path: IosNativePathState): void {
+        const previous = this.lastNativePath;
+        this.lastNativePath = {
+            satisfied: path.satisfied,
+            interface: path.interface,
+            moves: path.moves,
+        };
+        if (!previous) {
+            return;
+        }
+        if (
+            previous.satisfied === path.satisfied
+            && previous.interface === path.interface
+            && previous.moves === path.moves
+        ) {
+            return;
+        }
+        if (!path.satisfied) {
+            log.log(`🌐 Native network path lost (${previous.interface} → ${path.interface})`);
+            this.onNetworkChanged('lost');
+            return;
+        }
+        if (!previous.satisfied) {
+            log.log(`🌐 Native network path returned (${previous.interface} → ${path.interface})`);
+            apiSocket.resumeReconnection();
+            this.onNetworkChanged('regained');
+            return;
+        }
+        log.log(`🌐 Native network path moved (${previous.interface} → ${path.interface}, moves ${previous.moves} → ${path.moves})`);
+        apiSocket.resumeReconnection();
+        this.onNetworkChanged('switched');
+    }
+
+    /**
+     * Treats a changed device address or native path as the network move it is.
      *
      * `expo-network` reports connectivity and interface type, not which network: a phone that
      * joins another WiFi is still connected, still `WIFI`, and the listener stays silent. Its own
      * address is the difference, and it is the fact every LAN candidate was evaluated against —
      * so a change here re-arms what the last network taught us, exactly as a reported switch does.
+     * The native path snapshot adds the moves expo-network cannot see while suspended.
      */
     private async detectNetworkMove(): Promise<void> {
         if (Platform.OS === 'web') {
+            return;
+        }
+        let moved = false;
+        const nativePath = getIosNativePathState();
+        if (nativePath) {
+            const previous = this.lastNativePath;
+            this.lastNativePath = {
+                satisfied: nativePath.satisfied,
+                interface: nativePath.interface,
+                moves: nativePath.moves,
+            };
+            if (
+                previous
+                && (
+                    previous.satisfied !== nativePath.satisfied
+                    || previous.interface !== nativePath.interface
+                    || previous.moves !== nativePath.moves
+                )
+            ) {
+                moved = true;
+                if (!nativePath.satisfied) {
+                    log.log(`🌐 Native network path lost on resume (${previous.interface} → ${nativePath.interface})`);
+                    this.onNetworkChanged('lost');
+                } else if (!previous.satisfied) {
+                    log.log(`🌐 Native network path returned on resume (${previous.interface} → ${nativePath.interface})`);
+                    apiSocket.resumeReconnection();
+                    this.onNetworkChanged('regained');
+                } else {
+                    log.log(`🌐 Native network path moved on resume (${previous.interface} → ${nativePath.interface}, moves ${previous.moves} → ${nativePath.moves})`);
+                    apiSocket.resumeReconnection();
+                    this.onNetworkChanged('switched');
+                }
+            }
+        }
+        if (moved) {
             return;
         }
         let ip: string;
@@ -4147,18 +4272,14 @@ class Sync {
         this.lastDeviceIp = ip;
         if (previous !== null && previous !== ip) {
             log.log(`🌐 Device address changed (${previous} → ${ip}); treating it as a network move`);
+            apiSocket.resumeReconnection();
             this.onNetworkChanged('switched');
         }
     }
 
     private onNetworkChanged(reason: 'lost' | 'regained' | 'switched'): void {
         // Only what is *known* about reaching a machine is discarded — the cached address and the
-        // token bound to it, and the sightings, which describe the network we were on. The sockets
-        // are deliberately left alone: a socket that the change actually broke will say so through
-        // its own close event, which is the same path that already clears it and reconnects, and a
-        // socket it did not break is still the channel. Tearing them down here made every network
-        // hiccup close and reopen the connection, and `expo-network` reports those hiccups often
-        // enough for that to be the bulk of the socket churn.
+        // token bound to it, and the sightings, which describe the network we were on.
         this.lanMachineConnections.clear();
         // And what each address has done, for the same reason: an address that did not answer on the
         // last network is not evidence about this one. This is one of the few things that re-arms a
@@ -4170,24 +4291,36 @@ class Sync {
             // return to connectivity is the same network it left.
             storage.getState().clearLanSightings();
         }
-        // Rate-limited: the listener is chatty, and invalidating every session on each report is a
-        // storm of reads for information that has not changed twice.
+        // Rate-limited per state: the listeners are chatty and repeat the same transition, so a
+        // storm of identical reports is one reset. A different state is never suppressed by the
+        // cooldown — a fast Wi-Fi → cellular handover can report lost and regained in the same
+        // second, and swallowing the regained half would leave every socket on the dead path.
         const now = Date.now();
-        if (now - this.lastNetworkChangeHandledAt < Sync.NETWORK_CHANGE_COOLDOWN_MS) {
+        if (
+            reason === this.lastNetworkChangeReason
+            && now - this.lastNetworkChangeHandledAt < Sync.NETWORK_CHANGE_COOLDOWN_MS
+        ) {
             return;
         }
         this.lastNetworkChangeHandledAt = now;
+        this.lastNetworkChangeReason = reason;
         // A device that moved networks has left its LAN, and the relay is the channel it still
         // has. Both halves of that channel ride the interface that changed — the hub's socket and
         // the per-machine streams through it — and either can read as connected while nothing
-        // flows. Prove them now instead of waiting for a beat timeout, and read the directory
-        // again: the resolver needs the machine's row there even before a stream comes back.
-        this.relayHub?.probeAfterResume();
-        this.connections.probeAfterResume();
+        // flows. A move resets the hub and rebuilds the live daemon sockets now; a loss only marks
+        // them suspect, since dialling while there is no network just burns the backoff.
+        if (reason === 'lost') {
+            this.relayHub?.probeAfterResume();
+            this.connections.probeAfterResume();
+        } else if (now - this.lastTransportResetAt >= Sync.NETWORK_RESET_DEDUPE_MS) {
+            this.lastTransportResetAt = now;
+            this.relayHub?.networkMoved();
+            this.connections.reconnectAllNow(`network ${reason}`);
+        }
         this.agentWire.reconnectNow();
         this.agentApi.reconnectNow();
         this.reconcileDaemonSockets();
-        log.log(`🔁 network ${reason}: relay hub and machine sockets probed (${Object.keys(storage.getState().relayDirectory).length} machine(s) in the directory)`);
+        log.log(`🔁 network ${reason}: relay hub and machine sockets ${reason === 'lost' ? 'probed' : 'reset'} (${Object.keys(storage.getState().relayDirectory).length} machine(s) in the directory)`);
         // A network change invalidating every session causes a fetch storm that delays the
         // session the user is actually looking at. Use the scheduler instead.
         this.readScheduler.markStale();
@@ -4195,7 +4328,11 @@ class Sync {
 
     /** A network report is a hint, not an event: several arrive for one change. */
     private static readonly NETWORK_CHANGE_COOLDOWN_MS = 10_000;
+    /** The same wake can be described by AppState and a native path event; reset transports once. */
+    private static readonly NETWORK_RESET_DEDUPE_MS = 2_000;
     private lastNetworkChangeHandledAt = 0;
+    private lastNetworkChangeReason: 'lost' | 'regained' | 'switched' | null = null;
+    private lastTransportResetAt = 0;
 
     /**
      * What the channel currently holds for a session, for the Dev Tools page.
@@ -4294,6 +4431,8 @@ class Sync {
         this.appStateSubscription = null;
         this.networkStateSubscription?.remove();
         this.networkStateSubscription = null;
+        this.nativePathSubscription?.();
+        this.nativePathSubscription = null;
         this.agentWireSessionWatch?.();
         this.agentWireSessionWatch = null;
         for (const sync of this.messagesSync.values()) {

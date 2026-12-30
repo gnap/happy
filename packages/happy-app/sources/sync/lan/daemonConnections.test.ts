@@ -20,7 +20,7 @@ const fakeHandle = (baseUrl: string): LanSocketHandle => ({
 } as unknown as LanSocketHandle);
 
 /** A manager wired to a fake opener that records what it was asked for. */
-function makeManager(overrides: { resumeProbeMs?: number | null; openTimeoutMs?: number; heartbeat?: { intervalMs: number; timeoutMs: number } } = {}) {
+function makeManager(overrides: { resumeProbeMs?: number | null; openTimeoutMs?: number; heartbeat?: { intervalMs: number; timeoutMs: number }; retryDelayMs?: number } = {}) {
     const opens: { target: DaemonTarget; handlers: any; handle: LanSocketHandle }[] = [];
     const state: [string, unknown][] = [];
     const dropped: string[] = [];
@@ -37,7 +37,7 @@ function makeManager(overrides: { resumeProbeMs?: number | null; openTimeoutMs?:
         onAddressUnusable: (t, reason) => { unusable.push({ machineId: t.machineId, route: t.route, baseUrl: t.baseUrl, reason }); },
         onStateChange: (route, s) => { state.push([route, s]); },
         log: () => {},
-        retryDelayMs: () => 0,
+        retryDelayMs: () => overrides.retryDelayMs ?? 0,
         heartbeat: overrides.heartbeat ?? { intervalMs: 1, timeoutMs: 4 },
         // `null` means "let the manager choose", which is what the per-route deadlines need.
         resumeProbeMs: overrides.resumeProbeMs === null ? undefined : overrides.resumeProbeMs ?? 60_000,
@@ -410,6 +410,80 @@ describe('DaemonConnections', () => {
             spy.mockRestore();
 
             expect(delays.sort()).toEqual([2_000, 5_000]);
+        });
+    });
+
+    describe('network move', () => {
+        const quiet = { intervalMs: 60_000, timeoutMs: 60_000 };
+
+        it('closes and reopens live sockets immediately without charging the address', async () => {
+            const { manager, opens, unusable, dropped } = makeManager({ heartbeat: quiet });
+            manager.want(target());
+            await tick();
+            expect(opens).toHaveLength(1);
+
+            manager.reconnectAllNow('network moved');
+            await tick();
+
+            expect(opens[0].handle.close).toHaveBeenCalled();
+            expect(opens).toHaveLength(2);
+            expect(manager.current('m1', 'lan')?.handle).toBe(opens[1].handle);
+            // The path changed, not the address: the candidate must stay eligible for reads.
+            expect(unusable).toEqual([]);
+            expect(dropped).toEqual([]);
+        });
+
+        it('cancels a long retry backoff and starts a fresh attempt now', async () => {
+            const { manager, opens } = makeManager({ heartbeat: quiet, retryDelayMs: 60_000 });
+            manager.want(target());
+            await tick();
+            opens[0].handlers.onClosed({ deliberate: false, code: 1006 });
+            await tick();
+            expect(opens).toHaveLength(1);
+
+            manager.reconnectAllNow('network moved');
+            await tick();
+
+            expect(opens).toHaveLength(2);
+            expect(manager.current('m1', 'lan')?.handle).toBe(opens[1].handle);
+        });
+
+        it('discards an open that was in flight when the network moved', async () => {
+            let resolveFirst: ((handle: LanSocketHandle | null) => void) | null = null;
+            let attempts = 0;
+            const handles: LanSocketHandle[] = [];
+            const manager = new DaemonConnections({
+                open: (t) => {
+                    attempts += 1;
+                    if (attempts === 1) {
+                        return new Promise((resolve) => { resolveFirst = resolve; });
+                    }
+                    const handle = fakeHandle(t.baseUrl);
+                    handles.push(handle);
+                    return Promise.resolve(handle);
+                },
+                onUpdate: () => {},
+                onDelivered: () => {},
+                onStateChange: () => {},
+                log: () => {},
+                heartbeat: quiet,
+            });
+            manager.want(target());
+            await tick();
+            expect(attempts).toBe(1);
+
+            manager.reconnectAllNow('network moved');
+            // The old attempt is still settling, so no second one can start yet.
+            expect(attempts).toBe(1);
+
+            const stale = fakeHandle(target().baseUrl);
+            resolveFirst!(stale);
+            await tick();
+            await tick();
+
+            expect(stale.close).toHaveBeenCalled();
+            expect(attempts).toBe(2);
+            expect(manager.current('m1', 'lan')?.handle).toBe(handles[0]);
         });
     });
 

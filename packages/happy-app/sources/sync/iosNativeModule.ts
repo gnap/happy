@@ -11,6 +11,8 @@ export type HappyIosNetworkState = {
         expensive: boolean;
         constrained: boolean;
         moves: number;
+        /** The active interface name (`en0`, `pdp_ip0`, …); absent on older native builds. */
+        route?: string;
     };
 };
 

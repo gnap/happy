@@ -182,6 +182,12 @@ export class DaemonConnections {
     private opening = new Map<string, Promise<void>>();
     /** Consecutive drops, for the reconnect backoff; cleared when a connection holds. */
     private drops = new Map<string, number>();
+    /**
+     * Incremented when a network move invalidates every attempt started before it. An open that
+     * finishes from the old network is closed instead of installed, and the fresh attempt takes
+     * over.
+     */
+    private resetGeneration = new Map<string, number>();
     private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     /** When the pending retry is due, so a reader can say "in 4s" rather than just "retrying". */
     private retryAt = new Map<string, number>();
@@ -323,6 +329,51 @@ export class DaemonConnections {
         }
     }
 
+    /**
+     * The network moved under every route (Wi-Fi → cellular, a new Wi-Fi, or coming back after a
+     * suspension): rebuild what is live immediately and cancel what backoff was waiting for.
+     *
+     * Probing alone leaves a connection that looked open on the old path in place until its
+     * timeout — on the relay that is five seconds before the first attempt, and a route already
+     * in exponential backoff is not covered by the probe at all, so it can sit up to thirty
+     * seconds. A real interface move invalidates the TCP socket, so a fresh open is both cheaper
+     * and sooner. Address health is deliberately left alone: the addresses did not fail, the
+     * path under them changed, and the caller has already re-armed LAN candidates.
+     */
+    reconnectAllNow(reason: string): void {
+        for (const id of [...this.desired.keys()]) {
+            const target = this.desired.get(id);
+            if (!target) {
+                continue;
+            }
+            this.resetGeneration.set(id, (this.resetGeneration.get(id) ?? 0) + 1);
+            const retry = this.retryTimers.get(id);
+            if (retry) {
+                clearTimeout(retry);
+                this.retryTimers.delete(id);
+            }
+            this.retryAt.delete(id);
+            this.drops.delete(id);
+            const live = this.live.get(id);
+            if (live) {
+                if (live.beatTimer) {
+                    clearTimeout(live.beatTimer);
+                }
+                if (live.probeTimer) {
+                    clearTimeout(live.probeTimer);
+                }
+                this.live.delete(id);
+                this.deps.log(`🔌 closing the ${live.target.route} connection to ${live.target.machineId.slice(0, 8)} (${live.target.baseUrl}): ${reason}`);
+                live.handle.close();
+            }
+            if (!this.opening.has(id)) {
+                this.start({ ...target });
+            } else {
+                this.publish(id);
+            }
+        }
+    }
+
     has(machineId: string, route: DaemonRoute): boolean {
         return this.live.has(daemonId(machineId, route));
     }
@@ -392,6 +443,8 @@ export class DaemonConnections {
             return;
         }
         const opened: { handle: LanSocketHandle | null } = { handle: null };
+        const generation = this.resetGeneration.get(id) ?? 0;
+        const isCurrent = () => (this.resetGeneration.get(id) ?? 0) === generation;
         let task: Promise<void>;
         task = (async () => {
             const result = await this.openBounded(target, {
@@ -401,6 +454,12 @@ export class DaemonConnections {
                 onClosed: (info) => this.onConnectionEnded(target, opened.handle, info),
             });
             opened.handle = result.handle;
+            if (!isCurrent()) {
+                // The network moved while this was opening; whatever it produced belongs to the
+                // previous path and must not be installed as the live connection.
+                result.handle?.close();
+                return;
+            }
             if (!result.handle) {
                 // The target may have been dropped or replaced while the open was in flight (a
                 // machine reported offline, moved address, or a stale published LAN address was
@@ -426,7 +485,7 @@ export class DaemonConnections {
             // nobody wants is closed on arrival rather than installed. The state it leaves behind is
             // picked up by the `finally` below, which is what keeps a move *during* an open from
             // ending with a daemon that is wanted and has nothing trying to reach it.
-            if (this.desired.get(id)?.baseUrl !== target.baseUrl) {
+            if (this.desired.get(id)?.baseUrl !== target.baseUrl || !isCurrent()) {
                 result.handle.close();
                 return;
             }
@@ -449,6 +508,9 @@ export class DaemonConnections {
             this.deps.onReady?.(target);
             this.beatLoop(id);
         })().catch((error) => {
+            if (!isCurrent()) {
+                return;
+            }
             // Last resort. The attempt is bounded and its failures are turned into `null`, so this
             // is a bug rather than an outcome — but it must not leave the daemon published as
             // `opening` with nothing scheduled, which is exactly the state a reader would draw as
