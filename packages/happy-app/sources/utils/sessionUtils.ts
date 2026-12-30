@@ -209,6 +209,10 @@ export function getSessionName(session: Session): string {
         if (session.metadata.path === '​creating​') {
             return t('status.creating');
         }
+        // Daemon roster rows can be materialized before their metadata carries a directory.
+        if (typeof session.metadata.path !== 'string' || session.metadata.path.length === 0) {
+            return t('status.unknown');
+        }
         const segments = session.metadata.path.split('/').filter(Boolean);
         const lastSegment = segments.pop();
         if (!lastSegment) {
@@ -243,7 +247,9 @@ export function getSessionSubtitle(session: Session): string {
         if (branch) {
             return `⎇ ${branch}`;
         }
-        return formatPathRelativeToHome(session.metadata.path, session.metadata.homeDir);
+        if (typeof session.metadata.path === 'string' && session.metadata.path.length > 0) {
+            return formatPathRelativeToHome(session.metadata.path, session.metadata.homeDir);
+        }
     }
     return t('status.unknown');
 }
