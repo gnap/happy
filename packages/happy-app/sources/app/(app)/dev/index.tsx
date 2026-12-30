@@ -950,6 +950,13 @@ export default function DevScreen() {
                 footer="Reachability and use are different things: a daemon can be advertising while no session is using it — the socket only opens for a session whose machine is on this network and whose CLI declared it can serve one. So an idle socket is not a broken one."
             >
                 <Item
+                    testID="dev-network-diagnostics"
+                    title="Network Diagnostics"
+                    subtitle="Socket, probe, watchdog, network type and connection event trace"
+                    icon={<Ionicons name="pulse-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/network')}
+                />
+                <Item
                     testID="dev-channels"
                     title="Channel Priority"
                     subtitle="The order every decision is made in — a channel is on when it is in the list"

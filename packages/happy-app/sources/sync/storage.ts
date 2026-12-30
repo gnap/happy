@@ -29,6 +29,7 @@ import { channelDrivers, type ChannelState } from './channels/measure';
 import { candidateFailed as candidateFailedAt, candidateKey, candidateRearmed, candidateSucceeded, rearmAll, type CandidateHealth } from './channels/health';
 import type { ChannelDriver, ChannelLinkState, SessionReach } from './channels/types';
 import { resolveSessionReach } from './channels/resolve';
+import { initialLocalNetworkAvailable } from './networkAvailability';
 import { KeyedStore, shallowEqual, useAllKeyedValues, useKeyedSelector, useKeyedValue, ValueStore, useValueStore } from './live';
 
 export { channelLinks, type ChannelLink } from './channelLinks';
@@ -247,8 +248,17 @@ interface StorageState {
     relayUnknownTags: string[];
     /** Whether the App's one relay connection is up. */
     relayHubConnected: boolean;
+    /**
+     * Whether this device is on a network where LAN daemons can be reached (Wi-Fi or Ethernet).
+     *
+     * A cellular device can reach the server and relay, but no address on the user's local network;
+     * treating published or stale LAN addresses as candidates there left the LAN channel retrying
+     * forever while the phone was working fine over cellular.
+     */
+    lanNetworkAvailable: boolean;
     applyRelayDirectory: (entries: RelayDirectoryEntry[], unknownTags: string[]) => void;
     setRelayHubConnected: (connected: boolean) => void;
+    setLanNetworkAvailable: (available: boolean) => void;
     /**
      * Forget what was seen on the network we were on.
      *
@@ -1132,6 +1142,7 @@ export const storage = create<StorageState>()((set, get) => {
         relayDirectory: {},
         relayUnknownTags: [],
         relayHubConnected: false,
+        lanNetworkAvailable: initialLocalNetworkAvailable(),
         daemonSockets: {},
         daemonSessionList: {},
         sessionRuntime: {},
@@ -2371,6 +2382,11 @@ export const storage = create<StorageState>()((set, get) => {
             return { daemonSockets: { ...state.daemonSockets, [id]: status } };
         }),
         clearLanSightings: () => set((state) => (Object.keys(state.lanSightings).length === 0 ? state : { ...state, lanSightings: {} })),
+        setLanNetworkAvailable: (available) => set((state) => (
+            state.lanNetworkAvailable === available
+                ? state
+                : { ...state, lanNetworkAvailable: available }
+        )),
         // Replaced wholesale, unlike the LAN's sightings: the relay is answering a question rather
         // than reporting one observation, so what it leaves out is genuinely gone — a machine that
         // dropped is *not* still reachable, and carrying its entry over would keep offering a
@@ -2918,6 +2934,7 @@ const builtFrom: {
     candidateHealth: unknown;
     relayEndpoints: unknown;
     relayHubConnected: unknown;
+    lanNetworkAvailable: unknown;
     channelPriority: unknown;
     /**
      * What the list's channel-derived output is made of, for the last build.
@@ -2943,6 +2960,7 @@ const builtFrom: {
     candidateHealth: null,
     relayEndpoints: null,
     relayHubConnected: null,
+    lanNetworkAvailable: null,
     channelPriority: null,
     channelSignature: null,
 };
@@ -3016,6 +3034,7 @@ function recomputeDerived(state: StorageState): void {
         || builtFrom.candidateHealth !== state.candidateHealth
         || builtFrom.relayEndpoints !== state.relayEndpoints
         || builtFrom.relayHubConnected !== state.relayHubConnected
+        || builtFrom.lanNetworkAvailable !== state.lanNetworkAvailable
         || builtFrom.channelPriority !== state.localSettings.channelPriority;
     if (!contentChanged && !channelChanged) {
         return;
@@ -3035,6 +3054,7 @@ function recomputeDerived(state: StorageState): void {
     builtFrom.candidateHealth = state.candidateHealth;
     builtFrom.relayEndpoints = state.relayEndpoints;
     builtFrom.relayHubConnected = state.relayHubConnected;
+    builtFrom.lanNetworkAvailable = state.lanNetworkAvailable;
     builtFrom.channelPriority = state.localSettings.channelPriority;
     // Rows subscribe to their own answer; unchanged bits do not wake them.
     sessionOnlineLive.replaceAll(answers.online);
@@ -3636,6 +3656,7 @@ export const selectChannelState = (state: StorageState): ChannelState => ({
     relayEndpoints: state.relayEndpoints,
     relayDirectory: state.relayDirectory,
     relayHubConnected: state.relayHubConnected,
+    lanNetworkAvailable: state.lanNetworkAvailable,
 });
 
 /**

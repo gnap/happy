@@ -36,6 +36,8 @@ export type ChannelState = {
     daemonSockets: Record<string, DaemonConnectionState>;
     daemonSessionList: Record<string, { isAlive: boolean; via: string; at: number; origin?: 'daemon' | 'server'; restartingSince?: number }>;
     lanSightings: Record<string, { baseUrl?: string; machineId?: string } | undefined>;
+    /** Whether this device is on a network where LAN daemons can be reached (Wi-Fi or Ethernet). */
+    lanNetworkAvailable: boolean;
     /** Where machines published themselves on this network, for when discovery cannot find them. */
     lanEndpoints: Record<string, { baseUrls?: string[]; at?: number } | undefined>;
     /**
@@ -255,6 +257,22 @@ function machineLinkFor(state: ChannelState, machineId: string, route: DaemonRou
 }
 
 function lanDriver(state: ChannelState): ChannelDriver {
+    if (!state.lanNetworkAvailable) {
+        // The device is on cellular/VPN, not a local network: no LAN address can work here and
+        // retrying one only leaves the channel stuck on "connecting".
+        return {
+            channel: 'lan',
+            link: () => null,
+            machineLink: () => null,
+            session: () => null,
+            machine: () => null,
+            capable: () => false,
+            supports: (operation) => DAEMON_OPERATIONS.has(operation),
+            endpoints: () => [],
+            socketTarget: () => null,
+            accepts: () => false,
+        };
+    }
     const anySocket = (): boolean =>
         Object.values(state.daemonSockets).some((socket) => socket.route === 'lan' && socket.phase === 'live');
     const anySocketInProgress = (): boolean =>

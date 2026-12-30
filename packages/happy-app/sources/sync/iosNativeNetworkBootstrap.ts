@@ -12,7 +12,10 @@ if (Platform.OS === 'ios' || Platform.OS === 'macos') {
         const raw = storage.getString('local-settings');
         const parsed = raw ? JSON.parse(raw) : {};
         const settings = localSettingsParse(parsed);
-        configureIosNativeNetworkAtStartup(settings.iosNativeNetwork === true);
+        const applied = configureIosNativeNetworkAtStartup(settings.iosNativeNetwork === true);
+        if (__DEV__) {
+            console.log(`[ios-native-network] setting=${settings.iosNativeNetwork === true} applied=${applied}`);
+        }
     } catch (error) {
         console.warn('[ios-native-network] startup configuration skipped', error);
     }

@@ -5,6 +5,7 @@ import { Encryption } from './encryption/encryption';
 import { isRunningInTauri } from '@/utils/platform';
 import { log } from '@/log';
 import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
+import { recordNetworkEvent } from './networkDiagnostics';
 
 type IoFn = typeof io;
 
@@ -20,6 +21,28 @@ const RECONNECT_DELAY_MAX = 30000;
 const RECONNECT_RANDOMIZATION_FACTOR = 0.5;
 /** HTTP request timeout for sync RPCs */
 const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * How long an application-level ping may take.
+ *
+ * Longer than a LAN round trip on purpose: on a weak cellular link the first packet after a stall
+ * can take a few seconds, and a 1.5s deadline disconnected healthy-but-slow sockets, restarting
+ * the whole reconnect cycle.
+ */
+const CONNECTION_PROBE_TIMEOUT_MS = 5_000;
+/**
+ * Emit an application-level ping once the socket has been silent this long.
+ *
+ * The socket.io transport pings too, but its result is not visible to the app. Probing at half
+ * the server heartbeat timeout means a silently dead cellular connection is detected within about
+ * half a minute instead of waiting for the next message or lifecycle event.
+ */
+const SILENT_PROBE_AFTER_MS = 25_000;
+/**
+ * Minimum spacing between foreground fresh reconnects. Background resume does one fresh reset;
+ * the foreground watchdog does the same only for a stalled/errored reconnect loop, and this keeps
+ * it from spinning a new socket on every tick while the network is genuinely gone.
+ */
+const FRESH_RECONNECT_COOLDOWN_MS = 15_000;
 
 /**
  * How long a backgrounded connection may be kept before it must be treated as dead.
@@ -119,6 +142,26 @@ class ApiSocket {
     private lastMessageReceivedAt = 0;
     /** The transport currently in use (websocket / polling). For detecting downgrades. */
     private lastTransportType: string | null = null;
+    /** Reconnect timer for a server-initiated disconnect, which socket.io does not retry itself. */
+    private manualReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    // Timing facts exposed by Developer Tools → Network Diagnostics.
+    private lastConnectedAt: number | null = null;
+    private lastDisconnectedAt: number | null = null;
+    private lastDisconnectReason: string | null = null;
+    private lastConnectError: string | null = null;
+    private lastConnectErrorAt: number | null = null;
+    private reconnectAttempt = 0;
+    private lastReconnectAttemptAt: number | null = null;
+    private lastProbeAt: number | null = null;
+    private lastProbeOk: boolean | null = null;
+    private lastMaintenanceAt: number | null = null;
+    private freshReconnectCount = 0;
+    private lastFreshReconnectAt: number | null = null;
+    private notConnectedSince: number | null = null;
+    private lastReconnectErrorAt: number | null = null;
+    private lastBackgroundAt: number | null = null;
+    private lastResumeAt: number | null = null;
+    private lastResumeMode: string | null = null;
 
     //
     // Initialization
@@ -208,6 +251,7 @@ class ApiSocket {
         if (this.currentStatus === 'disconnected' && this.reconnectionDisabled) return;
 
         const config = this.config;
+        recordNetworkEvent('socket-dial', 'opening socket.io connection');
         this.socket = io(config.endpoint, {
             path: '/v1/updates',
             auth: {
@@ -239,6 +283,7 @@ class ApiSocket {
 
     disconnect() {
         this.clearSuspendedReset();
+        this.clearManualReconnect();
         this.reconnectionDisabled = false;
         this.connectInFlight = false;
         if (this.socket) {
@@ -457,6 +502,10 @@ class ApiSocket {
      */
     pauseReconnection(options?: { osSuspend?: boolean }) {
         this.suspendedAt = options?.osSuspend ? Date.now() : null;
+        if (options?.osSuspend) {
+            this.lastBackgroundAt = this.suspendedAt;
+            recordNetworkEvent('socket-background', `osSuspend status=${this.currentStatus}`);
+        }
         // Tear down on any non-connected state — a stale connecting/error socket
         // will not recover after iOS suspend. resumeReconnection() creates a fresh one.
         if (this.currentStatus !== 'connected') {
@@ -485,6 +534,35 @@ class ApiSocket {
         }
     }
 
+    private clearManualReconnect() {
+        if (this.manualReconnectTimer !== null) {
+            clearTimeout(this.manualReconnectTimer);
+            this.manualReconnectTimer = null;
+        }
+    }
+
+    /**
+     * Retry a connection the server closed itself.
+     *
+     * Socket.IO does not reconnect after `io server disconnect` (the server called
+     * `socket.disconnect()`, e.g. while restarting); it waits for the client to call `connect()`.
+     * Without this a server restart on a weak link left the channel sitting at `disconnected`
+     * until some unrelated OS network event happened.
+     */
+    private scheduleManualReconnect() {
+        if (this.manualReconnectTimer !== null || this.serverDisabled || this.reconnectionDisabled) {
+            return;
+        }
+        recordNetworkEvent('socket-manual-reconnect', `scheduled in ${RECONNECT_DELAY_MIN}ms`);
+        this.manualReconnectTimer = setTimeout(() => {
+            this.manualReconnectTimer = null;
+            if (this.serverDisabled || this.reconnectionDisabled || this.socket?.connected) {
+                return;
+            }
+            this.connect();
+        }, RECONNECT_DELAY_MIN);
+    }
+
     /**
      * Called when the app comes back to foreground, or network becomes reachable,
      * or network interface switches (WiFi ↔ Cellular).
@@ -502,6 +580,7 @@ class ApiSocket {
         const suspendedFor = this.suspendedAt === null ? null : Date.now() - this.suspendedAt;
         this.suspendedAt = null;
         this.clearSuspendedReset();
+        const background = suspendedFor === null ? 'foreground' : `${Math.round(suspendedFor / 1000)}s background`;
 
         // A background gap past the server's heartbeat timeout means the socket is already gone and
         // `socket.connected` simply has not caught up. Reset first so the branch below starts from
@@ -513,7 +592,10 @@ class ApiSocket {
         }
 
         if (this.currentStatus === 'connected' && this.socket?.connected) {
-            return await this.probeConnection();
+            this.lastResumeAt = Date.now();
+            this.lastResumeMode = 'probe';
+            recordNetworkEvent('socket-resume', `${background}: probing existing socket`);
+            return await this.probeConnection(CONNECTION_PROBE_TIMEOUT_MS, 'resume');
         }
         // For any other state (disconnected, connecting, error):
         // tear down the old socket and start fresh. A stale 'connecting' state
@@ -524,7 +606,13 @@ class ApiSocket {
             this.socket = null;
         }
         this.reconnectionDisabled = false;
+        this.freshReconnectCount += 1;
+        this.lastFreshReconnectAt = Date.now();
+        this.lastResumeAt = Date.now();
+        this.lastResumeMode = 'fresh';
+        recordNetworkEvent('socket-resume', `${background}: fresh connect from ${this.currentStatus}`);
         this.connect();
+        this.notConnectedSince = Date.now();
         return false;
     }
 
@@ -546,16 +634,23 @@ class ApiSocket {
      * a fresh reconnect is forced. The timeout is short because the probe is
      * just a ping/pong — a live connection responds in < 200ms.
      */
-    private probeConnection(timeoutMs = 1500): Promise<boolean> {
+    private probeConnection(timeoutMs = CONNECTION_PROBE_TIMEOUT_MS, reason = 'probe'): Promise<boolean> {
         const socket = this.socket;
-        if (!socket) return Promise.resolve(false);
+        if (!socket) {
+            recordNetworkEvent('socket-probe', `${reason}: skipped (no socket)`);
+            return Promise.resolve(false);
+        }
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
+        this.lastProbeAt = Date.now();
+        recordNetworkEvent('socket-probe', `${reason}: start (timeout ${timeoutMs}ms)`);
 
         return new Promise<boolean>((resolve) => {
             const finish = (value: boolean) => {
                 if (settled) return;
                 settled = true;
+                this.lastProbeOk = value;
+                recordNetworkEvent('socket-probe', `${reason}: ${value ? 'ok' : 'timeout'}`);
                 if (timer !== null) {
                     clearTimeout(timer);
                 }
@@ -567,8 +662,7 @@ class ApiSocket {
                 // Only reconnect if the probe was the one that detected staleness —
                 // guard against socket already being replaced by another call path.
                 if (this.socket === socket) {
-                    this.disconnect();
-                    this.connect();
+                    this.freshReconnect('probe timeout');
                 }
             }, timeoutMs);
 
@@ -580,8 +674,7 @@ class ApiSocket {
             } catch {
                 finish(false);
                 if (this.socket === socket) {
-                    this.disconnect();
-                    this.connect();
+                    this.freshReconnect('probe send failed');
                 }
             }
         });
@@ -601,14 +694,142 @@ class ApiSocket {
         if (this.lastMessageReceivedAt === 0) return; // Just connected
 
         const silentMs = Date.now() - this.lastMessageReceivedAt;
-        if (silentMs < 45000) return; // Still within healthy window
+        if (silentMs < SILENT_PROBE_AFTER_MS) return;
 
         const socket = this.socket;
-        void this.probeConnection(1500).then((alive) => {
+        void this.probeConnection(CONNECTION_PROBE_TIMEOUT_MS, `silent ${Math.round(silentMs / 1000)}s`).then((alive) => {
             if (!alive && this.socket === socket) {
                 console.warn(`[apiSocket] Connection did not answer a health probe after ${Math.round(silentMs / 1000)}s without messages, reconnecting`);
             }
         });
+    }
+
+    /**
+     * Drop the current socket.io manager and dial a fresh one, like a background wake.
+     *
+     * Socket.IO's own reconnect loop keeps its exponential delay across failed attempts (up to
+     * 30s) and can sit on a wedged attempt. A background resume always starts a new manager, so it
+     * recovers immediately once the radio is usable; the foreground watchdog uses this same fresh
+     * reset when the loop is stalled or has already errored.
+     */
+    private freshReconnect(reason: string): void {
+        if (!this.config || this.serverDisabled || this.reconnectionDisabled) return;
+        this.freshReconnectCount += 1;
+        this.lastFreshReconnectAt = Date.now();
+        recordNetworkEvent('socket-maintain', `fresh connect (${reason}) #${this.freshReconnectCount}`);
+        this.disconnect();
+        this.reconnectionDisabled = false;
+        this.connect();
+        this.notConnectedSince = Date.now();
+    }
+
+    /**
+     * Keeps the server channel alive without waiting for an OS network transition.
+     *
+     * A weak cellular signal can degrade while the OS still reports the same connected interface:
+     * no `online`/`offline` event, no path change. When the socket looks connected but has gone
+     * silent, `checkHealthAndReconnect` probes it; when it is disconnected and Socket.IO is not
+     * actively retrying (for example after `io server disconnect`), this rebuilds the connection.
+     * When Socket.IO is retrying, a failed attempt or a stale attempt is replaced by a fresh
+     * manager after a short cooldown — the same reset a background wake performs.
+     */
+    maintainConnection(): boolean {
+        this.lastMaintenanceAt = Date.now();
+        if (!this.config || this.serverDisabled || this.reconnectionDisabled) return false;
+        if (this.currentStatus === 'connected' && this.socket?.connected) {
+            this.checkHealthAndReconnect();
+            return false;
+        }
+        const now = Date.now();
+        const cooldownElapsed = this.lastFreshReconnectAt === null
+            || now - this.lastFreshReconnectAt >= FRESH_RECONNECT_COOLDOWN_MS;
+        if (this.socket?.active) {
+            const connectTimeout = 20_000 * getIosNativeNetworkTimeoutMultiplier();
+            const notConnectedFor = this.notConnectedSince === null ? 0 : now - this.notConnectedSince;
+            const errored = this.currentStatus === 'error' && this.lastReconnectErrorAt !== null;
+            if (cooldownElapsed && (errored || notConnectedFor >= connectTimeout + 5_000)) {
+                this.freshReconnect(errored ? 'reconnect error' : `no connection for ${Math.round(notConnectedFor / 1000)}s`);
+                return true;
+            }
+            return false;
+        }
+        this.freshReconnect(`inactive socket (${this.currentStatus})`);
+        return true;
+    }
+
+    /** Manual probe for Developer Tools; the result is also recorded in the network trace. */
+    async probeNow(): Promise<boolean> {
+        return this.probeConnection(CONNECTION_PROBE_TIMEOUT_MS, 'manual');
+    }
+
+    /** Manual fresh reconnect for Developer Tools, mirroring what a background wake does. */
+    forceReconnectNow(reason = 'manual'): void {
+        recordNetworkEvent('socket-forced', reason);
+        this.lastResumeAt = Date.now();
+        this.lastResumeMode = `forced:${reason}`;
+        this.freshReconnect(reason);
+    }
+
+    getDiagnostics(): {
+        status: ConnectionStatus;
+        connected: boolean;
+        active: boolean;
+        socketPresent: boolean;
+        transport: string | null;
+        lastConnectedAt: number | null;
+        lastDisconnectedAt: number | null;
+        lastDisconnectReason: string | null;
+        lastMessageReceivedAt: number | null;
+        lastConnectError: string | null;
+        lastConnectErrorAt: number | null;
+        reconnectAttempt: number;
+        lastReconnectAttemptAt: number | null;
+        lastProbeAt: number | null;
+        lastProbeOk: boolean | null;
+        lastMaintenanceAt: number | null;
+        freshReconnectCount: number;
+        lastFreshReconnectAt: number | null;
+        notConnectedSince: number | null;
+        lastReconnectErrorAt: number | null;
+        lastBackgroundAt: number | null;
+        suspendedAt: number | null;
+        lastResumeAt: number | null;
+        lastResumeMode: string | null;
+        reconnectionDisabled: boolean;
+        serverDisabled: boolean;
+        manualReconnectPending: boolean;
+        hasConfig: boolean;
+    } {
+        return {
+            status: this.currentStatus,
+            connected: this.socket?.connected === true,
+            active: this.socket?.active === true,
+            socketPresent: this.socket !== null,
+            transport: this.currentTransportName(),
+            lastConnectedAt: this.lastConnectedAt,
+            lastDisconnectedAt: this.lastDisconnectedAt,
+            lastDisconnectReason: this.lastDisconnectReason,
+            lastMessageReceivedAt: this.lastMessageReceivedAt > 0 ? this.lastMessageReceivedAt : null,
+            lastConnectError: this.lastConnectError,
+            lastConnectErrorAt: this.lastConnectErrorAt,
+            reconnectAttempt: this.reconnectAttempt,
+            lastReconnectAttemptAt: this.lastReconnectAttemptAt,
+            lastProbeAt: this.lastProbeAt,
+            lastProbeOk: this.lastProbeOk,
+            lastMaintenanceAt: this.lastMaintenanceAt,
+            freshReconnectCount: this.freshReconnectCount,
+            lastFreshReconnectAt: this.lastFreshReconnectAt,
+            notConnectedSince: this.notConnectedSince,
+            lastReconnectErrorAt: this.lastReconnectErrorAt,
+            lastBackgroundAt: this.lastBackgroundAt,
+            suspendedAt: this.suspendedAt,
+            lastResumeAt: this.lastResumeAt,
+            lastResumeMode: this.lastResumeMode,
+            reconnectionDisabled: this.reconnectionDisabled,
+            serverDisabled: this.serverDisabled,
+            manualReconnectPending: this.manualReconnectTimer !== null,
+            hasConfig: this.config !== null,
+        };
     }
 
     //
@@ -622,7 +843,13 @@ class ApiSocket {
     private updateStatus(status: ConnectionStatus, error?: Error) {
         if (error) this.lastError = error;
         if (this.currentStatus !== status) {
+            const previous = this.currentStatus;
             this.currentStatus = status;
+            if (status === 'connected') {
+                this.notConnectedSince = null;
+            } else if (previous === 'connected' || this.notConnectedSince === null) {
+                this.notConnectedSince = Date.now();
+            }
             this.statusListeners.forEach(listener => listener(status));
         }
     }
@@ -631,6 +858,10 @@ class ApiSocket {
     private stopReconnectionAndNotifyAuthError(error: Error) {
         this.reconnectionDisabled = true;
         this.lastError = error;
+        this.lastConnectError = describeSocketError(error);
+        this.lastConnectErrorAt = Date.now();
+        recordNetworkEvent('socket-connect-error', `auth: ${this.lastConnectError}`);
+        this.clearManualReconnect();
         if (this.socket) {
             this.socket.removeAllListeners();
             this.socket.disconnect();
@@ -655,9 +886,14 @@ class ApiSocket {
 
         // Connection events
         this.socket.on('connect', () => {
+            this.clearManualReconnect();
             this.lastError = null;
+            this.lastConnectedAt = Date.now();
+            this.reconnectAttempt = 0;
             this.lastMessageReceivedAt = Date.now(); // Treat connect as activity
-            log.log(`🔌 socket connected via ${this.currentTransportName() ?? 'unknown'}`);
+            const transport = this.currentTransportName() ?? 'unknown';
+            recordNetworkEvent('socket-connect', `via ${transport}`);
+            log.log(`🔌 socket connected via ${transport}`);
             this.updateStatus('connected');
             if (!this.socket?.recovered) {
                 this.reconnectedListeners.forEach(listener => listener());
@@ -682,16 +918,25 @@ class ApiSocket {
         // background — surface that so the UI isn't stuck looking "idle" on error.
         const manager = this.socket.io;
         manager.on('reconnect_attempt', (attempt: number) => {
+            this.reconnectAttempt = attempt;
+            this.lastReconnectAttemptAt = Date.now();
+            recordNetworkEvent('socket-reconnect-attempt', `#${attempt}`);
             log.log(`🔌 socket reconnect attempt #${attempt}`);
             this.updateStatus('connecting');
         });
         manager.on('reconnect_error', (err: Error) => {
-            log.log(`🔌 socket reconnect error: ${describeSocketError(err)}`);
+            const detail = describeSocketError(err);
+            this.lastConnectError = detail;
+            this.lastConnectErrorAt = Date.now();
+            this.lastReconnectErrorAt = Date.now();
+            recordNetworkEvent('socket-reconnect-error', detail);
+            log.log(`🔌 socket reconnect error: ${detail}`);
             if (!this.isAuthError(err)) {
                 this.updateStatus('error', err);
             }
         });
         manager.on('reconnect_failed', () => {
+            recordNetworkEvent('socket-reconnect-failed', 'socket.io exhausted its attempts');
             // With Infinity attempts this should never fire, but if it does,
             // stay in error state — don't loop. A manual resume or foreground
             // event will trigger a fresh connect().
@@ -702,14 +947,25 @@ class ApiSocket {
         });
 
         this.socket.on('disconnect', (reason) => {
+            this.lastDisconnectedAt = Date.now();
+            this.lastDisconnectReason = reason;
+            recordNetworkEvent('socket-disconnect', reason);
             log.log(`🔌 socket disconnected: ${reason}`);
-            // io server disconnect = server closed the connection (e.g. auth); socket.io may still retry
             if (this.reconnectionDisabled) return;
             this.updateStatus('disconnected');
+            // Socket.IO deliberately does not auto-reconnect after a server-initiated disconnect.
+            if (reason === 'io server disconnect') {
+                this.scheduleManualReconnect();
+            }
         });
 
         this.socket.on('connect_error', (error: Error & { code?: string; status?: number }) => {
-            log.log(`🔌 socket connect_error on ${this.currentTransportName() ?? 'unknown'}: ${describeSocketError(error)}`);
+            const detail = describeSocketError(error);
+            this.lastConnectError = detail;
+            this.lastConnectErrorAt = Date.now();
+            this.lastReconnectErrorAt = Date.now();
+            recordNetworkEvent('socket-connect-error', `${this.currentTransportName() ?? 'unknown'}: ${detail}`);
+            log.log(`🔌 socket connect_error on ${this.currentTransportName() ?? 'unknown'}: ${detail}`);
             if (this.isAuthError(error)) {
                 this.stopReconnectionAndNotifyAuthError(error);
                 return;
@@ -722,6 +978,9 @@ class ApiSocket {
                 this.stopReconnectionAndNotifyAuthError(error);
                 return;
             }
+            this.lastConnectError = describeSocketError(error);
+            this.lastConnectErrorAt = Date.now();
+            recordNetworkEvent('socket-connect-error', `error: ${this.lastConnectError}`);
             this.updateStatus('error', error);
         });
 

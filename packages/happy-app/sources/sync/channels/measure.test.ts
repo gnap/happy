@@ -17,6 +17,7 @@ const state = (over: Partial<ChannelState> = {}): ChannelState => ({
     daemonSockets: {},
     daemonSessionList: {},
     lanSightings: {},
+    lanNetworkAvailable: true,
     lanEndpoints: {},
     candidateHealth: {},
     relayEndpoints: {},
@@ -84,6 +85,25 @@ describe('the channel links the header draws', () => {
         // still opening, and the channel should read as connecting rather than vanish.
         expect(linkOf({ daemonSockets: { 'machine-1:lan': socket('lan', 'opening') } }, 'lan')).toBe('connecting');
         expect(linkOf({ daemonSockets: { 'machine-1:lan': socket('lan', 'retrying') } }, 'lan')).toBe('connecting');
+    });
+
+    it('hides and disables LAN when the device is not on a local network', () => {
+        const overlay: Partial<ChannelState> = {
+            lanNetworkAvailable: false,
+            lanSightings: { 'machine-1': { baseUrl: LAN } },
+            lanEndpoints: { 'machine-1': { baseUrls: [LAN] } },
+            daemonSockets: { 'machine-1:lan': socket('lan', 'retrying') },
+        };
+        const lan = channelDrivers(state(overlay), ['lan', 'relay', 'server']).find((d) => d.channel === 'lan')!;
+        expect(lan.link()).toBeNull();
+        expect(lan.machineLink?.('machine-1') ?? null).toBeNull();
+        expect(lan.machine('machine-1', 0)).toBeNull();
+        expect(lan.capable('machine-1')).toBe(false);
+        expect(lan.endpoints('machine-1', 0)).toEqual([]);
+        expect(lan.socketTarget('machine-1', 0)).toBeNull();
+        expect(lan.accepts('read', 'machine-1', 0)).toBe(false);
+        expect(lan.session('sess-1', 'machine-1', 0)).toBeNull();
+        expect(channelAvailability({ drivers: channelDrivers(state(overlay), ['lan', 'relay', 'server']), machineId: 'machine-1', now: 0 }).lan).toBe(false);
     });
 
     it('draws the relay by the hub, not by the machines it carries', () => {

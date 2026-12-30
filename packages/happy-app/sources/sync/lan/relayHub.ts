@@ -93,7 +93,12 @@ const STREAM_OPEN_TIMEOUT_MS = 5_000;
  * keep believing it has a relay.
  */
 const HUB_BEAT_INTERVAL_MS = 15_000;
-const HUB_BEAT_TIMEOUT_MS = 45_000;
+const HUB_BEAT_TIMEOUT_MS = 25_000;
+/**
+ * The foreground watchdog's floor between destructive resets. A failed reconnect attempt should
+ * be retried quickly, but not on every tick of the shared maintenance interval.
+ */
+const HUB_FRESH_RESET_COOLDOWN_MS = 15_000;
 /**
  * How long the relay has to answer a probe sent when the App comes back from a suspension.
  *
@@ -299,8 +304,17 @@ export class RelayHub {
     private backoff = RECONNECT_MIN_MS;
     private stopped = false;
     private beatTimer: ReturnType<typeof setTimeout> | null = null;
+    private beatTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
     private acceptTimer: ReturnType<typeof setTimeout> | null = null;
     private awaitingBeatSince: number | null = null;
+    private lastConnectedAt: number | null = null;
+    private lastDisconnectedAt: number | null = null;
+    private lastFailureAt: number | null = null;
+    private notConnectedSince: number | null = null;
+    private lastFreshResetAt: number | null = null;
+    private freshResetCount = 0;
+    private reconnectAttempts = 0;
+    private lastReconnectAttemptAt: number | null = null;
     /** Where the directory is read from when the relay serves it over HTTP. */
     private readonly machinesUrl: string;
     /** Whether this connection's relay answered with an etag, i.e. it serves the directory over HTTP. */
@@ -323,6 +337,50 @@ export class RelayHub {
 
     isConnected(): boolean {
         return this.connected;
+    }
+
+    getDiagnostics(): {
+        connected: boolean;
+        socketReadyState: number | null;
+        awaitingBeatSince: number | null;
+        backoff: number;
+        reconnectScheduled: boolean;
+        acceptPending: boolean;
+        beatTimerArmed: boolean;
+        beatTimeoutArmed: boolean;
+        directoryOverHttp: boolean;
+        machines: number;
+        streams: number;
+        lastConnectedAt: number | null;
+        lastDisconnectedAt: number | null;
+        lastFailureAt: number | null;
+        notConnectedSince: number | null;
+        lastFreshResetAt: number | null;
+        freshResetCount: number;
+        reconnectAttempts: number;
+        lastReconnectAttemptAt: number | null;
+    } {
+        return {
+            connected: this.connected,
+            socketReadyState: this.socket?.readyState ?? null,
+            awaitingBeatSince: this.awaitingBeatSince,
+            backoff: this.backoff,
+            reconnectScheduled: this.reconnectTimer !== null,
+            acceptPending: this.acceptTimer !== null,
+            beatTimerArmed: this.beatTimer !== null,
+            beatTimeoutArmed: this.beatTimeoutTimer !== null,
+            directoryOverHttp: this.directoryOverHttp,
+            machines: this.known.length,
+            streams: this.streams.size,
+            lastConnectedAt: this.lastConnectedAt,
+            lastDisconnectedAt: this.lastDisconnectedAt,
+            lastFailureAt: this.lastFailureAt,
+            notConnectedSince: this.notConnectedSince,
+            lastFreshResetAt: this.lastFreshResetAt,
+            freshResetCount: this.freshResetCount,
+            reconnectAttempts: this.reconnectAttempts,
+            lastReconnectAttemptAt: this.lastReconnectAttemptAt,
+        };
     }
 
     /** What the relay is holding right now. */
@@ -362,11 +420,15 @@ export class RelayHub {
         // ever reconnect.
         this.socket = null;
         this.awaitingBeatSince = null;
+        this.clearBeatTimeout();
+        this.lastFailureAt = null;
+        this.notConnectedSince = Date.now();
         let socket: WebSocket;
         try {
             socket = new WebSocket(this.url);
         } catch (error) {
             this.log(`🔁 relay hub could not open: ${String(error)}`);
+            this.lastFailureAt = Date.now();
             this.scheduleReconnect();
             return;
         }
@@ -380,6 +442,7 @@ export class RelayHub {
                 return;
             }
             this.log('🔁 relay hub did not open in time; reconnecting');
+            this.lastFailureAt = Date.now();
             try {
                 socket.close();
             } catch {
@@ -427,6 +490,7 @@ export class RelayHub {
             }
             if (frame.t === 'pong') {
                 this.awaitingBeatSince = null;
+                this.clearBeatTimeout();
                 return;
             }
             if (frame.t === 'ok' || frame.t === 'machines') {
@@ -437,7 +501,11 @@ export class RelayHub {
                 const wasConnected = this.connected;
                 this.connected = true;
                 this.awaitingBeatSince = null;
+                this.clearBeatTimeout();
                 this.backoff = RECONNECT_MIN_MS;
+                this.lastConnectedAt = Date.now();
+                this.lastFailureAt = null;
+                this.notConnectedSince = null;
                 if (!wasConnected) {
                     for (const listener of this.statusListeners) {
                         listener(true);
@@ -512,7 +580,12 @@ export class RelayHub {
                 clearTimeout(this.beatTimer);
                 this.beatTimer = null;
             }
+            this.clearBeatTimeout();
             this.awaitingBeatSince = null;
+            const closedAt = Date.now();
+            this.lastDisconnectedAt = closedAt;
+            this.lastFailureAt = closedAt;
+            this.notConnectedSince = closedAt;
             this.endDirectoryReads();
             this.markDisconnected();
             this.log('🔁 relay hub closed');
@@ -527,7 +600,9 @@ export class RelayHub {
             // using what the relay last said while the HTTP route is still there to try.
             this.scheduleReconnect();
         };
-        socket.onerror = () => { /* onclose follows */ };
+        socket.onerror = () => {
+            this.lastFailureAt = Date.now();
+        };
     }
 
     private markDisconnected(): void {
@@ -578,7 +653,12 @@ export class RelayHub {
             clearTimeout(this.beatTimer);
             this.beatTimer = null;
         }
+        this.clearBeatTimeout();
         this.awaitingBeatSince = null;
+        this.lastFreshResetAt = Date.now();
+        this.freshResetCount += 1;
+        this.lastFailureAt = null;
+        this.notConnectedSince = this.lastFreshResetAt;
         this.endDirectoryReads();
         this.markDisconnected();
         this.failAllStreams(1006, 'relay hub connection reset');
@@ -595,6 +675,15 @@ export class RelayHub {
             return;
         }
         this.log('🔁 relay hub: network moved; reconnecting');
+        this.reconnectNow();
+    }
+
+    /** The exact reset a background wake performs, callable from Dev Tools. */
+    forceReconnectNow(reason = 'manual'): void {
+        if (this.stopped) {
+            return;
+        }
+        this.log(`🔁 relay hub: ${reason}; reconnecting`);
         this.reconnectNow();
     }
 
@@ -707,6 +796,7 @@ export class RelayHub {
             clearTimeout(this.beatTimer);
             this.beatTimer = null;
         }
+        this.clearBeatTimeout();
         this.awaitingBeatSince = null;
         this.endDirectoryReads();
         const socket = this.socket;
@@ -742,17 +832,87 @@ export class RelayHub {
             }
             if (this.awaitingBeatSince === null) {
                 const socket = this.socket;
-                if (!this.send({ t: 'ping' }) || this.socket !== socket || !this.connected) {
+                if (!socket || !this.send({ t: 'ping' }) || this.socket !== socket || !this.connected) {
                     if (this.socket === socket) {
                         this.reconnectNow();
                     }
                     return;
                 }
                 this.awaitingBeatSince = Date.now();
+                this.armBeatTimeout(socket, this.awaitingBeatSince);
             }
             this.beatLoop();
         }, HUB_BEAT_INTERVAL_MS);
         (this.beatTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    private armBeatTimeout(socket: WebSocket, sentAt: number): void {
+        this.clearBeatTimeout();
+        this.beatTimeoutTimer = setTimeout(() => {
+            this.beatTimeoutTimer = null;
+            if (this.socket === socket && this.connected && this.awaitingBeatSince === sentAt) {
+                this.log('🔁 relay hub stopped answering; reconnecting');
+                this.reconnectNow();
+            }
+        }, HUB_BEAT_TIMEOUT_MS);
+        (this.beatTimeoutTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    private clearBeatTimeout(): void {
+        if (this.beatTimeoutTimer) {
+            clearTimeout(this.beatTimeoutTimer);
+            this.beatTimeoutTimer = null;
+        }
+    }
+
+    /**
+     * Foreground liveness watchdog, called on the same cadence as the server socket's.
+     *
+     * Background resume already rebuilds this connection. Weak cellular links can stall while the
+     * App stays in the foreground too, and a frozen retry loop or a schedule that has decayed to
+     * the 30s backoff can leave every relay-backed stream dead long after the network is usable
+     * again. This is the foreground equivalent: detect a missed heartbeat or a wedged attempt and
+     * do the same tear-down-and-dial (`reconnectNow`) as a background wake.
+     */
+    maintainConnection(): boolean {
+        if (this.stopped) {
+            return false;
+        }
+        const now = Date.now();
+        if (this.connected) {
+            const socket = this.socket;
+            if (!socket || socket.readyState !== 1) {
+                this.log('🔁 relay hub socket died without close; reconnecting');
+                this.reconnectNow();
+                return true;
+            }
+            if (this.awaitingBeatSince !== null && now - this.awaitingBeatSince >= HUB_BEAT_TIMEOUT_MS) {
+                this.log('🔁 relay hub heartbeat overdue; reconnecting');
+                this.reconnectNow();
+                return true;
+            }
+            if (!this.beatTimer && this.awaitingBeatSince === null) {
+                this.beatLoop();
+                return true;
+            }
+            return false;
+        }
+        if (this.lastFreshResetAt !== null && now - this.lastFreshResetAt < HUB_FRESH_RESET_COOLDOWN_MS) {
+            return false;
+        }
+        const socket = this.socket;
+        const socketDead = !socket || socket.readyState === 2 || socket.readyState === 3;
+        const failedSinceReset = this.lastFailureAt !== null
+            && (this.lastFreshResetAt === null || this.lastFailureAt > this.lastFreshResetAt);
+        const notConnectedFor = this.notConnectedSince === null ? 0 : now - this.notConnectedSince;
+        const stalledAttempt = !socketDead
+            && notConnectedFor >= Math.max(RELAY_HUB_OPEN_TIMEOUT_MS, RELAY_HUB_ACCEPT_TIMEOUT_MS) + 5_000;
+        if ((socketDead && !this.reconnectTimer) || failedSinceReset || stalledAttempt) {
+            this.log(`🔁 relay hub fresh reconnect (${failedSinceReset ? 'after failure' : stalledAttempt ? 'stalled attempt' : 'detached socket'})`);
+            this.reconnectNow();
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -878,6 +1038,8 @@ export class RelayHub {
         }
         const delay = this.backoff;
         this.backoff = Math.min(this.backoff * 2, RECONNECT_MAX_MS);
+        this.reconnectAttempts += 1;
+        this.lastReconnectAttemptAt = Date.now();
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             this.connect();
