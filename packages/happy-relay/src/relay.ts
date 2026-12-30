@@ -217,7 +217,9 @@ type DirectorySession = {
     phase?: string;
     generation?: number;
     observedGeneration?: number;
-    observedAt?: number;
+    // `observedAt` from a daemon is deliberately not carried: it advances with heartbeats and
+    // with `now` for unknown rows, so it would change the directory etag without changing any
+    // fact a client can act on. Readers get the timestamp from a roster or live update.
     reason?: string;
     /**
      * What the owning machine wants the row to be, when it has stated a want.
@@ -283,7 +285,7 @@ function desktopState(entry: unknown): DirectorySession['desktop'] {
 
 function directorySession(entry: unknown): DirectorySession | null {
     if (!entry || typeof entry !== 'object') return null;
-    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; observedAt?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown; desktop?: unknown };
+    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown; desktop?: unknown };
     const row: DirectorySession = { isAlive: session.isAlive === true };
     if (typeof session.happySessionId === 'string') row.happySessionId = session.happySessionId;
     if (typeof session.tag === 'string') row.tag = session.tag;
@@ -292,7 +294,7 @@ function directorySession(entry: unknown): DirectorySession | null {
     if (session.origin === 'daemon' || session.origin === 'server') row.origin = session.origin;
     if (typeof session.restartingSince === 'number') row.restartingSince = session.restartingSince;
     if (typeof session.phase === 'string') row.phase = session.phase;
-    for (const key of ['generation', 'observedGeneration', 'observedAt'] as const) {
+    for (const key of ['generation', 'observedGeneration'] as const) {
         const value = session[key];
         if (typeof value === 'number' && Number.isFinite(value)) row[key] = value;
     }

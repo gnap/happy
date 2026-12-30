@@ -455,7 +455,6 @@ describe('relay', () => {
                 phase: 'Running',
                 generation: 4,
                 observedGeneration: 4,
-                observedAt: 1_234,
                 reason: 'registered',
                 desiredLifecycle: 'running',
                 divergence: {
@@ -500,8 +499,19 @@ describe('relay', () => {
         await until(() => hub.frames.filter((f) => f.t === 'machines').length === 1);
         const afterFirst = hub.frames.filter((f) => f.t === 'machines').length;
 
-        // Only a field the directory does not carry changed: nothing a client can tell apart.
-        d.ws.send(JSON.stringify({ t: 'sessions', sessions: [{ happySessionId: 's1', isAlive: true, metadata: 'v2' }] }));
+        // Only fields the directory does not carry changed — including observedAt, which moves on
+        // heartbeats/now changes without changing what a directory reader can act on.
+        d.ws.send(JSON.stringify({
+            t: 'sessions',
+            sessions: [{ happySessionId: 's1', isAlive: true, metadata: 'v2', observedAt: 1 }],
+        }));
+        await Bun.sleep(250);
+        expect(hub.frames.filter((f) => f.t === 'machines').length).toBe(afterFirst);
+
+        d.ws.send(JSON.stringify({
+            t: 'sessions',
+            sessions: [{ happySessionId: 's1', isAlive: true, metadata: 'v3', observedAt: 2 }],
+        }));
         await Bun.sleep(250);
         expect(hub.frames.filter((f) => f.t === 'machines').length).toBe(afterFirst);
 
