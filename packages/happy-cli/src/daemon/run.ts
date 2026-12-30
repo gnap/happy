@@ -81,6 +81,7 @@ import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
 import { getProviderUsage, observeProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
+import { getHarnessSupport } from '@/harnessSupport';
 import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
@@ -6106,6 +6107,9 @@ export async function startDaemon(): Promise<void> {
           token: credentials.token,
           serverUrl: configuration.serverUrl,
         });
+      },
+      getHarnessSupport: async (request) => {
+        return await getHarnessSupport(request);
       },
       requestShutdown: () => requestShutdown('happy-app')
     });
