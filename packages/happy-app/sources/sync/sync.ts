@@ -92,7 +92,7 @@ import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
-import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
+import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
 import { sessionIsWorking } from '@/utils/sessionDisplayState';
@@ -591,18 +591,19 @@ class Sync {
     }
 
     /**
-     * The metadata/agentState versions this device already holds for a machine's sessions.
+     * The metadata/agentState versions this device already holds across its sessions.
      *
-     * Sent with a deferred LAN socket snapshot so the daemon skips state the App already has.
-     * Keyed by every address the row can have on the daemon — row id, server id, lineage uid and
-     * daemon tag — because a local-first row is keyed by its uid while server-first rows use the
-     * server id. A session whose metadata has no machine id is left out rather than guessed:
-     * missing it only means the daemon sends that one row's full state.
+     * Sent with a deferred LAN socket snapshot and with the versioned session roster POST, so the
+     * daemon skips encrypted state the App already has. Keyed by every address a row can have on a
+     * daemon — row id, server id, lineage uid and daemon tag — because a local-first row is keyed
+     * by its uid while server-first rows use the server id.
+     *
+     * Deliberately not scoped by `metadata.machineId`: a machine's roster also carries sessions it
+     * imported from the server, whose owner is another machine. Those rows hold the same versioned
+     * ciphertext, and the daemon only matches keys naming a row it actually has; sending the full
+     * version map lets imported rows be filtered too instead of re-sending hundreds of kilobytes.
      */
-    private knownSessionStateVersionsFor(machineId: string): Record<string, {
-        metadataVersion?: number;
-        agentStateVersion?: number;
-    }> {
+    private knownSessionStateVersionsFor(): LanSnapshotKnownVersions {
         const known: Record<string, { metadataVersion?: number; agentStateVersion?: number }> = {};
         const offer = (key: string | undefined, metadataVersion: number | undefined, agentStateVersion: number | undefined): void => {
             if (!key) return;
@@ -618,9 +619,6 @@ class Sync {
             }
         };
         for (const session of Object.values(getSessions())) {
-            if (session.metadata?.machineId !== machineId) {
-                continue;
-            }
             const metadataVersion = session.metadata ? session.metadataVersion : undefined;
             const agentStateVersion = session.agentState ? session.agentStateVersion : undefined;
             if (metadataVersion === undefined && agentStateVersion === undefined) {
@@ -642,7 +640,7 @@ class Sync {
         open: (target, handlers) => openLanSocket({
             baseUrl: target.baseUrl,
             machineKey: target.machineKey,
-            snapshotKnown: () => this.knownSessionStateVersionsFor(target.machineId),
+            snapshotKnown: () => this.knownSessionStateVersionsFor(),
             // A machine behind the relay is reached on the hub's one connection, as a stream the
             // relay routes to that machine. The protocol is identical — same upgrade path, same
             // frames — because the transport is the only thing that differs.
@@ -9816,6 +9814,7 @@ class Sync {
             relays,
             browseLan: false,
             recorder: this.healthRecorder(),
+            knownFor: () => this.knownSessionStateVersionsFor(),
         });
         if (answers.length > 0) {
             await this.applyDaemonRosterAnswers(answers);
@@ -9851,6 +9850,7 @@ class Sync {
                 browseLan: true,
                 lanAddresses,
                 recorder: this.healthRecorder(),
+                knownFor: () => this.knownSessionStateVersionsFor(),
             })
             : Promise.resolve([]);
 
@@ -9913,6 +9913,7 @@ class Sync {
                 browseLan: false,
                 ...(lateLanAddresses ? { lateLanAddresses } : {}),
                 recorder: this.healthRecorder(),
+                knownFor: () => this.knownSessionStateVersionsFor(),
             })
             : Promise.resolve([]);
 
@@ -9959,7 +9960,11 @@ class Sync {
                 }
                 try {
                     const { token } = await getLanCredential(endpoint.baseUrl, machineKey);
-                    const list = await fetchSessions(endpoint.baseUrl, token);
+                    const list = await fetchSessions(
+                        endpoint.baseUrl,
+                        token,
+                        this.knownSessionStateVersionsFor(),
+                    );
                     return {
                         machineId,
                         via: driver.channel as DaemonRoute,

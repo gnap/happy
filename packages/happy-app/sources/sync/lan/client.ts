@@ -18,7 +18,7 @@
 import { hmac_sha256 } from '@/encryption/hmac_sha256';
 import { encodeUTF8 } from '@/encryption/text';
 import { encodeBase64 } from '@/encryption/base64';
-import type { LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary } from './types';
+import type { LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions } from './types';
 
 /** A challenge is worthless once the daemon's nonce expires; don't hang on a wedged host. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -545,33 +545,86 @@ export async function machineRpcAt(
     return body.result;
 }
 
-export async function fetchSessions(baseUrl: string, token: string): Promise<LanSessionList> {
-    const response = await request(`${baseUrl}/lan/sessions`, { token });
-    if (!response.ok) {
-        return throwAnswer(response, 'sessions request failed');
-    }
+async function parseSessionListResponse(response: Response): Promise<{ list: LanSessionList; knownVersions: boolean }> {
     const body = (await response.json()) as {
         sessions?: LanSessionSummary[];
         revision?: unknown;
         tombstones?: unknown;
+        knownVersions?: unknown;
     };
     return {
-        sessions: Array.isArray(body.sessions) ? body.sessions : [],
-        ...(typeof body.revision === 'number' ? { revision: body.revision } : {}),
-        ...(Array.isArray(body.tombstones)
-            ? {
-                tombstones: (body.tombstones as Array<{ sessionId?: unknown; tag?: unknown; sessionUid?: unknown; at?: unknown }>)
-                    .filter((tombstone): tombstone is { sessionId: string; tag?: string; sessionUid?: string; at: number } =>
-                        typeof tombstone?.sessionId === 'string' && typeof tombstone.at === 'number')
-                    .map((tombstone) => ({
-                        sessionId: tombstone.sessionId,
-                        ...(typeof tombstone.tag === 'string' ? { tag: tombstone.tag } : {}),
-                        ...(typeof tombstone.sessionUid === 'string' ? { sessionUid: tombstone.sessionUid } : {}),
-                        at: tombstone.at,
-                    })),
-            }
-            : {}),
+        knownVersions: body.knownVersions === true,
+        list: {
+            sessions: Array.isArray(body.sessions) ? body.sessions : [],
+            ...(typeof body.revision === 'number' ? { revision: body.revision } : {}),
+            ...(Array.isArray(body.tombstones)
+                ? {
+                    tombstones: (body.tombstones as Array<{ sessionId?: unknown; tag?: unknown; sessionUid?: unknown; at?: unknown }>)
+                        .filter((tombstone): tombstone is { sessionId: string; tag?: string; sessionUid?: string; at: number } =>
+                            typeof tombstone?.sessionId === 'string' && typeof tombstone.at === 'number')
+                        .map((tombstone) => ({
+                            sessionId: tombstone.sessionId,
+                            ...(typeof tombstone.tag === 'string' ? { tag: tombstone.tag } : {}),
+                            ...(typeof tombstone.sessionUid === 'string' ? { sessionUid: tombstone.sessionUid } : {}),
+                            at: tombstone.at,
+                        })),
+                }
+                : {}),
+        },
     };
+}
+
+/**
+ * Daemons that answered the roster with `knownVersions: true` and therefore accept the
+ * versioned POST. The first roster for an address is always a full GET, which both populates the
+ * state and discovers support; an older daemon never receives the version map and needs no
+ * fallback request on every tick.
+ */
+const versionedSessionRosters = new Set<string>();
+const VERSIONED_SESSIONS_FALLBACK_STATUSES = new Set([400, 404, 405, 413, 415]);
+
+/**
+ * Reads the daemon's session roster.
+ *
+ * When the daemon advertises support and the caller has state versions to declare, ask with them
+ * in the request body so the daemon can omit the encrypted metadata/agentState this device
+ * already holds. An older daemon simply never advertises it and keeps answering the full GET.
+ */
+export async function fetchSessions(
+    baseUrl: string,
+    token: string,
+    known?: LanSnapshotKnownVersions,
+): Promise<LanSessionList> {
+    if (known && Object.keys(known).length > 0 && versionedSessionRosters.has(baseUrl)) {
+        const response = await request(`${baseUrl}/lan/sessions`, {
+            method: 'POST',
+            token,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ known }),
+        });
+        if (response.ok) {
+            const parsed = await parseSessionListResponse(response);
+            if (!parsed.knownVersions) versionedSessionRosters.delete(baseUrl);
+            return parsed.list;
+        }
+        if (VERSIONED_SESSIONS_FALLBACK_STATUSES.has(response.status)) {
+            try { await response.body?.cancel(); } catch { /* already gone */ }
+            versionedSessionRosters.delete(baseUrl);
+            return fetchSessions(baseUrl, token);
+        }
+        return throwAnswer(response, 'sessions request failed');
+    }
+    const response = await request(`${baseUrl}/lan/sessions`, { token });
+    if (!response.ok) {
+        return throwAnswer(response, 'sessions request failed');
+    }
+    const parsed = await parseSessionListResponse(response);
+    if (parsed.knownVersions) {
+        versionedSessionRosters.add(baseUrl);
+    } else {
+        versionedSessionRosters.delete(baseUrl);
+    }
+    return parsed.list;
 }
 
 /**

@@ -251,4 +251,18 @@ describe('listSessionsOverLan', () => {
 
         expect(answers).toEqual([{ machineId: 'm1', via: 'lan', baseUrl: OTHER, ...sessions(['lan-wins']) }]);
     });
+    it('passes the machine\'s known state versions to the roster read', async () => {
+        discoverMachines.mockResolvedValue([{ machineId: 'm1', baseUrl: LAN }]);
+        authenticate.mockResolvedValue({ token: 't', expiresAt: Date.now() + 90_000 });
+        fetchSessions.mockResolvedValue(sessions(['a']));
+        const known = { 'session-1': { metadataVersion: 3, agentStateVersion: 4 } };
+
+        await roster({
+            browseLan: true,
+            knownFor: (machineId: string) => (machineId === 'm1' ? known : undefined),
+        });
+
+        expect(fetchSessions).toHaveBeenCalledWith(LAN, 't', known);
+    });
+
 });
