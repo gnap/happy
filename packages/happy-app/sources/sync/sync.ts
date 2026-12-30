@@ -57,7 +57,7 @@ import { RelayHub, relayHubUrl, type HubMachine, type SocketLike } from './lan/r
 import { fetchRelayRoutes } from './relayRoutes';
 import type { RelayDirectoryEntry } from './lan/relayDirectory';
 import { normalizeChannelPriority, pickChannel } from './lan/channelOrder';
-import { selectRelayRosterEndpoints } from './lan/relayRoster';
+import { rosterAnswersFromRelayDirectory, selectRelayRosterEndpoints } from './lan/relayRoster';
 import { federationKeysFor } from './lan/federationKeys';
 import { channelEnabled, enabledChannels } from '@/utils/enabledChannels';
 import { channelDrivers as buildChannelDrivers, relayOriginFrom } from './channels/measure';
@@ -8392,6 +8392,49 @@ class Sync {
     }
 
     /**
+     * Wait briefly for the relay hub's first directory during a cold-start roster.
+     *
+     * The hub usually delivers each daemon's published session summaries long before the
+     * challenge-response and full `/lan/sessions` body for every machine have finished over the
+     * relay. Resolving on the first non-empty directory lets those rows be applied immediately,
+     * while the direct reads continue in the background for revision and tombstone confirmation.
+     */
+    private waitForRelayDirectory(timeoutMs = 5_000): {
+        promise: Promise<Record<string, RelayDirectoryEntry>>;
+        cancel: () => void;
+    } {
+        const initial = storage.getState().relayDirectory;
+        if (Object.keys(initial).length > 0) {
+            return { promise: Promise.resolve(initial), cancel: () => {} };
+        }
+        let resolveDirectory!: (entries: Record<string, RelayDirectoryEntry>) => void;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let unsubscribe = () => {};
+        let done = false;
+        const finish = (entries: Record<string, RelayDirectoryEntry>) => {
+            if (done) return;
+            done = true;
+            if (timer !== null) clearTimeout(timer);
+            unsubscribe();
+            resolveDirectory(entries);
+        };
+        const promise = new Promise<Record<string, RelayDirectoryEntry>>((resolve) => {
+            resolveDirectory = resolve;
+            unsubscribe = storage.subscribe((state, previous) => {
+                if (state.relayDirectory !== previous.relayDirectory
+                    && Object.keys(state.relayDirectory).length > 0) {
+                    finish(state.relayDirectory);
+                }
+            });
+            timer = setTimeout(() => finish(storage.getState().relayDirectory), timeoutMs);
+            (timer as unknown as { unref?: () => void }).unref?.();
+            const current = storage.getState().relayDirectory;
+            if (Object.keys(current).length > 0) finish(current);
+        });
+        return { promise, cancel: () => finish({}) };
+    }
+
+    /**
      * Wait briefly for a LAN socket to come alive during a cold-start roster read.
      *
      * The first roster starts before relay discovery has opened any machine sockets. If a live
@@ -9374,7 +9417,7 @@ class Sync {
         const lateLanAddresses = routes.lan && lanAddresses.length === 0 && relays.length > 0
             ? this.waitForHeldLanAddresses()
             : undefined;
-        const answers = await listSessionsOverLan({
+        const rosterPromise = listSessionsOverLan({
             accountPublicKey,
             // Resolved per machine: a key only answers its own machine's challenge.
             machineKeyFor: (machineId) => this.getMachineKey(machineId),
@@ -9391,9 +9434,55 @@ class Sync {
             ...(lateLanAddresses ? { lateLanAddresses } : {}),
             recorder: this.healthRecorder(),
         });
+
+        // The hub's directory already carries each daemon's published session summaries in the same
+        // shape `/lan/sessions` returns. Apply those rows as soon as the first directory lands so
+        // the first roster does not wait for five challenge-response handshakes and multi-second
+        // full roster transfers over the relay; the direct answers below still confirm revisions
+        // and tombstones and replace them when they arrive.
+        let directRosterSettled = false;
+        let cancelDirectoryWatch = () => {};
+        let directoryApply: Promise<number> = Promise.resolve(0);
+        const applyDirectoryRoster = async (
+            directory: Record<string, RelayDirectoryEntry>,
+        ): Promise<number> => {
+            const snapshot = storage.getState();
+            const directoryAnswers = rosterAnswersFromRelayDirectory(
+                directory,
+                snapshot.relayEndpoints,
+                snapshot.deletedSessions,
+                snapshot.deletedSessionUids,
+            );
+            if (directoryAnswers.length === 0) return 0;
+            try {
+                return await this.applyDaemonRosterAnswers(directoryAnswers);
+            } catch (error) {
+                log.log(`📡 fetchSessions: relay directory roster failed: ${String(error)}`);
+                return 0;
+            }
+        };
+        if (routes.relay) {
+            if (Object.keys(state.relayDirectory).length > 0) {
+                directoryApply = applyDirectoryRoster(state.relayDirectory);
+            } else if (relays.length > 0) {
+                const watch = this.waitForRelayDirectory();
+                cancelDirectoryWatch = watch.cancel;
+                directoryApply = watch.promise.then((directory) => {
+                    if (directRosterSettled || Object.keys(directory).length === 0) return 0;
+                    return applyDirectoryRoster(directory);
+                });
+            }
+        }
+
+        const answers = await rosterPromise;
+        directRosterSettled = true;
+        cancelDirectoryWatch();
+        const directoryApplied = await directoryApply.catch(() => 0);
         if (answers.length === 0) {
-            log.log('📡 fetchSessions: server unreachable, and no daemon answered on the LAN or the relay');
-            return 0;
+            if (directoryApplied === 0) {
+                log.log('📡 fetchSessions: server unreachable, and no daemon answered on the LAN or the relay');
+            }
+            return directoryApplied;
         }
         return this.applyDaemonRosterAnswers(answers);
     }

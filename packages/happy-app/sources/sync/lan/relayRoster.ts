@@ -1,3 +1,7 @@
+import type { RelayDirectoryEntry } from './relayDirectory';
+import type { LanSessionSummary } from './types';
+import { dropDeletedDaemonSessionRows } from '../daemonSessionList';
+
 /**
  * Which relay routes a roster read should use.
  *
@@ -26,4 +30,48 @@ export function selectRelayRosterEndpoints<T extends { machineId: string; baseUr
         selected.push(endpoint);
     }
     return selected;
+}
+
+/**
+ * Roster answers the relay's directory already carries.
+ *
+ * Each daemon publishes its `GET /lan/sessions` session summaries to the relay, and the hub's
+ * directory delivers them alongside the machine tags. Asking every machine for the same list over
+ * a challenge-response and a full HTTP body can take seconds of relay latency; the directory is
+ * already here, so its rows can be applied as the first roster and the direct read can confirm
+ * revisions and tombstones behind it.
+ *
+ * A machine with no published sessions is left out rather than treated as an authoritative empty
+ * roster: older daemons publish nothing to the directory, and a direct read is still the only
+ * place that can say whether they have rows.
+ */
+export function rosterAnswersFromRelayDirectory(
+    directory: Readonly<Record<string, RelayDirectoryEntry>>,
+    endpoints: Readonly<Record<string, { baseUrl?: string } | undefined>>,
+    deletedSessions: Readonly<Record<string, number>>,
+    deletedSessionUids: Readonly<Record<string, number>>,
+): Array<{
+    machineId: string;
+    via: 'relay';
+    baseUrl: string;
+    sessions: LanSessionSummary[];
+}> {
+    const answers: Array<{
+        machineId: string;
+        via: 'relay';
+        baseUrl: string;
+        sessions: LanSessionSummary[];
+    }> = [];
+    for (const [machineId, entry] of Object.entries(directory)) {
+        if (entry.sessions.length === 0) continue;
+        const sessions = dropDeletedDaemonSessionRows(entry.sessions, deletedSessions, deletedSessionUids);
+        if (sessions.length === 0) continue;
+        answers.push({
+            machineId,
+            via: 'relay',
+            baseUrl: endpoints[machineId]?.baseUrl ?? '',
+            sessions,
+        });
+    }
+    return answers;
 }
