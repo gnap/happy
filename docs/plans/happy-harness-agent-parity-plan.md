@@ -5,8 +5,8 @@
 ## 暂缓与明确不做（2026-12-28 用户指示）
 
 - **Claude 模型档位 / 官方模型目录补充暂缓（2026-12-29 用户指示）**：C1–C4 的 Claude / Claude Agent SDK 扩展已按确认范围完成；官方 Claude 的 Fable/Opus/Sonnet/Haiku 档位、1M context/efforts 目录与 profile 契约调整暂不改动。
-- **Gen UI `secret` / `cluster_secret` / `plugin` 表单暂缓**：官方 `@slopus/happy-agent-client@0.0.188` 明确 direct-chat 消息内嵌 Gen UI 只启用 `message` / `copy` / plain `https` `open`；artifact Gen UI 的 `secret` action 走 `saveArtifactSecretAction` 且需 `capabilities.artifactSecretActions`，cluster secrets 为 cluster-only `/v0/cluster/secrets`（daemon 返回 404），plugin setup 需 `capabilities.plugins` 与 plugin catalog/install API。当前本地 daemon/server 无这些路由与能力面，消息内嵌边界保持禁用，artifact 级表单暂缓。
-- **Happy Cloud 强绑定特性暂缓（2026-12-29 用户指示）**：artifact update、Gen UI `secret`/`cluster_secret`/`plugin` 表单及依赖 Happy Cloud/上游契约/账户密钥的扩展先不做；本轮先推进不依赖 Happy Cloud 的本地/自托管能力。
+- **Gen UI 拆至独立计划（2026-12-30 用户指示）**：Gen UI（含 direct-chat 内嵌、artifact Gen UI，以及 `secret` / `cluster_secret` / `plugin` 等 action 与宿主表单）不再放在本 Happy Harness Agent API parity 计划内管理，见 `docs/plans/gen-ui.md`。该计划先评估效果价值、对现有应用架构的冲击以及相互之间的耦合关系，评估前不在本计划盘点范围内；当前已完成 v1 的 direct-chat 边界保持不变（只允许 `message` / `copy` / plain https `open`，其余动作继续禁用）。
+- **Happy Cloud 强绑定特性暂缓（2026-12-29 用户指示）**：artifact update 及依赖 Happy Cloud/上游契约/账户密钥的扩展先不做；本轮先推进不依赖 Happy Cloud 的本地/自托管能力。
 
 ## 剩余计划与收口盘点（2026-12-30）
 
@@ -22,7 +22,6 @@
 |---|---|---|
 | image before/after diff | 阻塞于契约 | 官方 `@slopus/happy-agent-client@0.0.188` 的 `ToolPresentation` / fixtures 仍无 image comparison 类型；契约补充后再接渲染。 |
 | artifact update | 阻塞于密钥/服务端契约 | 官方 `/v0/artifacts` 版本目录已定义，但本地 daemon/happy-server 只有 legacy `/v1/artifacts`，`dataEncryptionKey` 在 create 时固定，CLI 无 account 私钥无法重加密；Happy Cloud 强绑定特性按用户指示暂缓。 |
-| Gen UI `secret` / `cluster_secret` / `plugin` 表单 | 暂缓 | direct-chat 消息内嵌继续仅允许 `message`/`copy`/plain `https` `open`；artifact secret、cluster secret、plugin capabilities 依赖当前 daemon/server 尚未提供的能力面。 |
 | Claude 模型档位 / 官方模型目录补充 | 暂缓 | C1–C4 已完成；官方 Claude 档位、1M context/efforts 目录与 profile 契约调整暂不改动。 |
 | Desktop Task/Team 协作模型 | 范围外 | 不属于本轮 Happy Harness Agent API parity。 |
 | 非 Happy Harness legacy harness 迁移 | 范围外 | 保持 legacy session protocol / reducer / renderer，不调用新 Agent API。 |
@@ -57,7 +56,7 @@
 1. App 侧基线已同步：`wip/device-debug-cache` `1679684b7` = `happy-cursor-ios` `d748ad806`；后续 UI/启动性能改动继续按 dev-loop 纪律验证并同步两分支。
 2. 本地 CLI/daemon 已升级到 `0.14.0-6b8da666`（`6b8da6661`）；现有 daemon-spawned 会话仍运行各自启动时的旧进程代码，需要时会话级重启才会加载新 CLI。clawbox-05 如需更新，再单独 pull/build/部署并复验。
 3. 已验证的远端 `main_thread=1` 过滤与 App 侧超时回退/server fallback 继续保留；iOS `turn-fold-baseline.yml` 测试债已清理，后续 UI 变更继续跑定向 Web/Maestro 回归。
-4. 阻塞项继续等契约/密钥：image before/after diff 缺官方 presentation 字段，artifact update 需 daemon `/v0/artifacts` 版本 API + 密钥/存储方案（Happy Cloud 强绑定特性按 2026-12-29 指示暂缓）；暂缓项为 Claude 模型档位/官方目录补充、Gen UI artifact secret / cluster_secret / plugin 表单（需 daemon/server capability 面）；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。
+4. 阻塞项继续等契约/密钥：image before/after diff 缺官方 presentation 字段，artifact update 需 daemon `/v0/artifacts` 版本 API + 密钥/存储方案（Happy Cloud 强绑定特性按 2026-12-29 指示暂缓）；暂缓项为 Claude 模型档位/官方目录补充；范围外项 Desktop Task/Team 与非 Happy Harness legacy harness 迁移保持不动。Gen UI 已拆至 `docs/plans/gen-ui.md`，不在本计划当前盘点范围内。
 
 ## 1. 范围与边界
 
