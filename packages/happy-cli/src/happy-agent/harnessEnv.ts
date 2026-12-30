@@ -577,6 +577,111 @@ export async function resolveHappyHarnessRuntime(
     );
 }
 
+export type HappyHarnessEnvSupport =
+    | { supported: true; kind: HappyHarnessKind }
+    | { supported: false; reason: string; missing?: string[]; suggestedHarness?: 'agy' };
+
+/**
+ * Pure-ish availability probe for a profile's Happy Harness provider env.
+ *
+ * This mirrors the provider-family order in {@link resolveHappyHarnessRuntime} without creating a
+ * provider, so the daemon can tell the App whether a profile can run the Happy harness before a
+ * session is spawned. Only the local Claude login probe touches the host (keychain/file), and it
+ * is skipped when the profile carries an explicit credential or tests disable it.
+ */
+export async function detectHappyHarnessEnvSupport(
+    sourceEnv: NodeJS.ProcessEnv = process.env,
+    options?: HappyHarnessRuntimeOptions & { probeLocalClaudeLogin?: boolean },
+): Promise<HappyHarnessEnvSupport> {
+    const env: NodeJS.ProcessEnv = await environmentWithClaudeSettings(sourceEnv, options);
+    const failures: string[] = [];
+
+    if (hasEnvFamily(env, ['OPENAI_COMPATIBLE_'])) {
+        const missing = [
+            ...(nonEmpty(env.OPENAI_COMPATIBLE_BASE_URL) ? [] : ['OPENAI_COMPATIBLE_BASE_URL']),
+            ...(nonEmpty(env.OPENAI_COMPATIBLE_API_KEY) ? [] : ['OPENAI_COMPATIBLE_API_KEY']),
+            ...(nonEmpty(env.OPENAI_COMPATIBLE_MODEL) ? [] : ['OPENAI_COMPATIBLE_MODEL']),
+        ];
+        if (missing.length > 0) {
+            return {
+                supported: false,
+                reason: `The OpenAI-compatible profile needs ${missing.join(', ')}.`,
+                missing,
+            };
+        }
+        return { supported: true, kind: 'openai_compatible' };
+    }
+
+    if (hasEnvFamily(env, ['ANTHROPIC_', 'CLAUDE_CODE_'])) {
+        const baseUrl = nonEmpty(env.ANTHROPIC_BASE_URL) ?? nonEmpty(env.DEEPSEEK_BASE_URL);
+        if (isDeepSeekHost(baseUrl) && (nonEmpty(env.DEEPSEEK_API_KEY) ?? nonEmpty(env.ANTHROPIC_AUTH_TOKEN) ?? nonEmpty(env.ANTHROPIC_API_KEY))) {
+            return { supported: true, kind: 'openai_compatible' };
+        }
+        if (nonEmpty(env.ANTHROPIC_AUTH_TOKEN) || nonEmpty(env.ANTHROPIC_API_KEY) || nonEmpty(env.CLAUDE_CODE_OAUTH_TOKEN)) {
+            return { supported: true, kind: 'claude' };
+        }
+        if (options?.probeLocalClaudeLogin !== false) {
+            try {
+                if (await ClaudeCodeCredential.tryLoad({ env })) {
+                    return { supported: true, kind: 'claude' };
+                }
+            } catch {
+                // A missing keychain/file is an unavailable credential, not a detection failure.
+            }
+        }
+        failures.push(
+            'Claude profile has no credential: set ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN, or sign in to Claude Code on this machine.',
+        );
+    }
+
+    if (hasEnvFamily(env, ['OPENAI_', 'CODEX_', 'AZURE_OPENAI_'])) {
+        const codexConfig = readProfileCodexConfig(env);
+        if (codexConfig?.auth || codexConfig?.authAccountId || nonEmpty(env.CODEX_API_KEY) || nonEmpty(env.OPENAI_API_KEY)) {
+            return { supported: true, kind: 'codex' };
+        }
+        failures.push('Codex profile has no credential: set CODEX_API_KEY or OPENAI_API_KEY, or configure a Codex login.');
+    }
+
+    if (hasEnvFamily(env, ['TOGETHER_'])) {
+        const missing = [
+            ...(nonEmpty(env.TOGETHER_API_KEY) ? [] : ['TOGETHER_API_KEY']),
+            ...(nonEmpty(env.TOGETHER_MODEL) ? [] : ['TOGETHER_MODEL']),
+        ];
+        if (missing.length === 0) {
+            return { supported: true, kind: 'openai_compatible' };
+        }
+        failures.push(`Together profile is missing ${missing.join(', ')}.`);
+    }
+
+    if (hasEnvFamily(env, ['XAI_', 'GROK_'])) {
+        if (nonEmpty(env.XAI_API_KEY) || nonEmpty(env.GROK_API_KEY)) {
+            return { supported: true, kind: 'grok' };
+        }
+        failures.push('Grok profile is missing XAI_API_KEY (or GROK_API_KEY).');
+    }
+
+    if (nonEmpty(env.DEEPSEEK_API_KEY) || nonEmpty(env.DEEPSEEK_AUTH_TOKEN)) {
+        return { supported: true, kind: 'openai_compatible' };
+    }
+
+    if (hasEnvFamily(env, ['GEMINI_', 'GOOGLE_GEMINI_', 'AGY_'])) {
+        return {
+            supported: false,
+            reason: 'Antigravity/Gemini profiles need the antigravity harness, not Happy Agent.',
+            suggestedHarness: 'agy',
+        };
+    }
+
+    if (failures.length > 0) {
+        return { supported: false, reason: failures[0]! };
+    }
+
+    return {
+        supported: false,
+        reason: 'This profile has no provider credentials the Happy Agent harness can run: use Claude, DeepSeek, Codex, Grok, Together, or an OpenAI-compatible endpoint.',
+    };
+}
+
 export function normalizeHappyAgentEffort(value: string | null | undefined): SessionReasoningEffort | undefined {
     if (!value) return undefined;
     const normalized = value.trim().toLowerCase();

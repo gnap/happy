@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -38,6 +41,7 @@ const mocks = vi.hoisted(() => {
     setModelCalls: [] as string[],
     startSessionMessages: [] as any[],
     startSessionCalls: 0,
+    failStartSessionAttempts: 0,
     cancelCalls: [] as string[],
     disposeCalls: 0,
     constructorArgs: null as any,
@@ -152,6 +156,14 @@ vi.mock('./AcpBackend', () => ({
 
     async startSession() {
       mocks.backendState.startSessionCalls += 1;
+      if (mocks.backendState.failStartSessionAttempts > 0) {
+        mocks.backendState.failStartSessionAttempts -= 1;
+        const error = new Error('Authentication required — Antigravity needs GEMINI_API_KEY in its profile, or a Google login in agy');
+        for (const listener of mocks.backendState.listeners) {
+          listener({ type: 'status', status: 'error', detail: error.message });
+        }
+        throw error;
+      }
       for (const message of mocks.backendState.startSessionMessages) {
         for (const listener of mocks.backendState.listeners) {
           listener(message);
@@ -228,6 +240,7 @@ describe('runAcp', () => {
     mocks.backendState.setModelCalls = [];
     mocks.backendState.startSessionMessages = [];
     mocks.backendState.startSessionCalls = 0;
+    mocks.backendState.failStartSessionAttempts = 0;
     mocks.backendState.cancelCalls = [];
     mocks.backendState.disposeCalls = 0;
     mocks.backendState.constructorArgs = null;
@@ -1208,6 +1221,83 @@ describe('runAcp', () => {
     } finally {
       if (previous === undefined) delete process.env.HAPPY_LOCAL_FIRST;
       else process.env.HAPPY_LOCAL_FIRST = previous;
+    }
+  });
+
+  it('keeps an Antigravity session alive when the first ACP start lacks auth and applies the profile route when started', async () => {
+    const savedEnv = {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      HAPPY_INITIAL_PROFILE_ID: process.env.HAPPY_INITIAL_PROFILE_ID,
+      HAPPY_PROFILE_ENV_KEYS: process.env.HAPPY_PROFILE_ENV_KEYS,
+      HAPPY_HOME_DIR: process.env.HAPPY_HOME_DIR,
+      HAPPY_PROXY_ROUTE: process.env.HAPPY_PROXY_ROUTE,
+      ALL_PROXY: process.env.ALL_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      NO_PROXY: process.env.NO_PROXY,
+    };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_GEMINI_BASE_URL;
+    delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+    delete process.env.HAPPY_INITIAL_PROFILE_ID;
+    delete process.env.HAPPY_PROFILE_ENV_KEYS;
+    delete process.env.HAPPY_PROXY_ROUTE;
+    delete process.env.ALL_PROXY;
+    delete process.env.HTTPS_PROXY;
+    delete process.env.HTTP_PROXY;
+    delete process.env.NO_PROXY;
+    const home = mkdtempSync(join(tmpdir(), 'happy-acp-route-'));
+    writeFileSync(join(home, 'proxy-routes.json'), JSON.stringify({ 'Relay Direct': 57999 }));
+    process.env.HAPPY_HOME_DIR = home;
+    mocks.backendState.failStartSessionAttempts = 1;
+
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.backendState.startSessionCalls).toBe(1);
+        expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      });
+      // The runner stayed alive after the startup auth failure instead of exiting before a
+      // message could carry the profile.
+      expect(mocks.getKillHandler()).toBeTypeOf('function');
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'First prompt' },
+        meta: {
+          profileId: 'profile-a',
+          environmentVariables: {
+            GEMINI_API_KEY: 'key-a',
+            HAPPY_PROXY_ROUTE: 'Relay Direct',
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(1);
+      });
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+      expect(process.env.GEMINI_API_KEY).toBe('key-a');
+      // The profile's named route must reach the managed ACP process's environment.
+      expect(process.env.ALL_PROXY).toBe('http://127.0.0.1:57999');
+      expect(process.env.HTTPS_PROXY).toBe('http://127.0.0.1:57999');
+      expect(process.env.HTTP_PROXY).toBe('http://127.0.0.1:57999');
+      expect(process.env.HAPPY_PROXY_ROUTE).toBeUndefined();
+
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 

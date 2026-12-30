@@ -11,7 +11,7 @@ import {
 } from '@slopus/happy-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { HAPPY_AGENT_PROVIDER_ID, resolveHappyHarnessRuntime } from './harnessEnv';
+import { HAPPY_AGENT_PROVIDER_ID, detectHappyHarnessEnvSupport, resolveHappyHarnessRuntime } from './harnessEnv';
 import { resolveHappyHarnessModel } from './modelTiers';
 
 const roots: string[] = [];
@@ -336,5 +336,70 @@ describe('resolveHappyHarnessRuntime', () => {
     it('names the supported families when a Gemini-only profile cannot run inline', async () => {
         await expect(resolveHappyHarnessRuntime({ GEMINI_API_KEY: 'key' }))
             .rejects.toThrow(/Claude.*Codex.*Grok.*Together.*OpenAI-compatible/);
+    });
+});
+
+
+describe('detectHappyHarnessEnvSupport', () => {
+    it('recognises each provider family Happy Agent can run', async () => {
+        await expect(detectHappyHarnessEnvSupport({
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            CLAUDE_CONFIG_DIR: tempDir(),
+        }, { probeLocalClaudeLogin: false })).resolves.toMatchObject({ supported: true, kind: 'claude' });
+
+        await expect(detectHappyHarnessEnvSupport({
+            CODEX_AUTH_ACCOUNT_ID: 'account@example.test',
+        }, { probeLocalClaudeLogin: false })).resolves.toMatchObject({ supported: true, kind: 'codex' });
+
+        await expect(detectHappyHarnessEnvSupport({
+            ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'token',
+        }, { probeLocalClaudeLogin: false })).resolves.toMatchObject({ supported: true, kind: 'openai_compatible' });
+
+        await expect(detectHappyHarnessEnvSupport({
+            XAI_API_KEY: 'xai',
+        }, { probeLocalClaudeLogin: false })).resolves.toMatchObject({ supported: true, kind: 'grok' });
+    });
+
+    it('names the missing variables for an incomplete OpenAI-compatible profile', async () => {
+        const support = await detectHappyHarnessEnvSupport({
+            OPENAI_COMPATIBLE_BASE_URL: 'https://llm.example/v1',
+            CLAUDE_CONFIG_DIR: tempDir(),
+        }, { probeLocalClaudeLogin: false });
+        expect(support).toMatchObject({ supported: false });
+        if (support.supported) throw new Error('expected unsupported');
+        expect(support.reason).toContain('OPENAI_COMPATIBLE_API_KEY');
+        expect(support.reason).toContain('OPENAI_COMPATIBLE_MODEL');
+        expect(support.reason).not.toContain('https://llm.example/v1');
+    });
+
+    it('points an Antigravity profile at the antigravity harness instead of inventing an inline provider', async () => {
+        const support = await detectHappyHarnessEnvSupport({
+            AGY_AUTH_ACCOUNT_ID: 'luo@example.test',
+            CLAUDE_CONFIG_DIR: tempDir(),
+        }, { probeLocalClaudeLogin: false });
+        expect(support).toMatchObject({ supported: false, suggestedHarness: 'agy' });
+        if (support.supported) throw new Error('expected unsupported');
+        expect(support.reason).toMatch(/Antigravity|Gemini/);
+        expect(support.reason).toMatch(/antigravity harness/i);
+        expect(support.reason).toMatch(/not Happy Agent/);
+    });
+
+    it('reports missing Together fields and missing Claude credentials specifically', async () => {
+        const together = await detectHappyHarnessEnvSupport({
+            TOGETHER_API_KEY: 'key',
+            CLAUDE_CONFIG_DIR: tempDir(),
+        }, { probeLocalClaudeLogin: false });
+        expect(together).toMatchObject({ supported: false });
+        if (together.supported) throw new Error('expected unsupported');
+        expect(together.reason).toContain('TOGETHER_MODEL');
+
+        const claude = await detectHappyHarnessEnvSupport({
+            ANTHROPIC_BASE_URL: 'https://llm.example/anthropic',
+            CLAUDE_CONFIG_DIR: tempDir(),
+        }, { probeLocalClaudeLogin: false });
+        expect(claude).toMatchObject({ supported: false });
+        if (claude.supported) throw new Error('expected unsupported');
+        expect(claude.reason).toContain('ANTHROPIC_AUTH_TOKEN');
     });
 });

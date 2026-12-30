@@ -20,6 +20,7 @@ import { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk } from '../daemon/types';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
 import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
+import type { HarnessSupportRequest, HarnessSupportResponse } from '@/harnessSupport';
 import type { UsageActivityRequest, UsageActivityResponse } from '@/usage/usageActivity';
 
 /** How long a best-effort daemon-state write may take before the caller moves on. */
@@ -190,6 +191,7 @@ type MachineRpcHandlers = {
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
     getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
     getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
+    getHarnessSupport: (request: HarnessSupportRequest) => Promise<HarnessSupportResponse>;
     requestShutdown: () => void;
 }
 
@@ -222,6 +224,7 @@ export class ApiMachineClient {
         restartSession,
         getProviderUsage,
         getUsageActivity,
+        getHarnessSupport,
         requestShutdown
     }: MachineRpcHandlers) {
         // Register spawn session handler
@@ -460,6 +463,11 @@ export class ApiMachineClient {
 
         this.rpcHandlerManager.registerHandler('getUsageActivity', async (params: any) => {
             return await getUsageActivity(params as UsageActivityRequest);
+        });
+
+        // Daemon-side harness/CLI detection for the composer's harness and profile pickers.
+        this.rpcHandlerManager.registerHandler('getHarnessSupport', async (params: any) => {
+            return await getHarnessSupport(params as HarnessSupportRequest);
         });
 
         // Register stop daemon handler
