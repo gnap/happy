@@ -652,3 +652,9 @@
   - `happy-coder` pull `feature/cursor-agent` 到 `6b8da6661`（含 `c3f5cec38` profileId-first、`c72ba542c` provider usage/claude-code 对齐、`37d8b2689` Claude settings env、`304d72c55` Claude tool-call unblock、`35a811e85` Claude stream final usage、`6b8da6661` 后台子 Agent 启动状态）。
   - 构建前从 Yarn 缓存恢复 pristine `@slopus/happy-providers@0.0.65`，由 `ensure-provider-patches` 应用刷新后的 11 个 file sections；`bun run build` 通过，`BUILD_VERSION=0.14.0-6b8da666`；定向 `providerPatches.test.ts` + `toolPresentations.test.ts` 15 passed。
   - 通过 SIGTERM 旧 daemon pid `41940` 让 launchd 自动拉起新 daemon：pid `74325`，`startedWithCliVersion=0.14.0-6b8da666`，`/lan/ping` 200；现有会话进程保持运行（需会话重启才切换到新进程代码）。未触碰 happy-server 与 clawbox-05。
+
+- 2026-12-30：继续冷启动耗时项排查（App `01a30dd24`）：
+  - 根因 1：`fetchSessions` 在 `#init` 的 cached key restore 完成前就构造请求（request GET `?limit=200` 无 `changedSince`），首启即使有会话列表缓存也会拉取并解密全量列表（实测 120 sessions / 1646KB）；restore 实际只晚约 30–40ms（151 keys）。现在请求前等待 `sessionKeyRestore`，首启自动走 `changedSince` delta：实测 5–26 sessions / 100–355KB，`#init ready sessions` 从约 4.3s 降到约 2.87s。
+  - 根因 2：`#init` 的 `Promise.all` 在约 3s 已 resolve，但 20s timeoutPromise 的定时器未清理，20s 时仍会误打 `ready timeout reached` 并再次 `applyReady()`；现在 ready 完成后清理 timer。
+  - 根因 3：首次请求若走全量（无 cached keys），10s cleanup 会再次做全量拉取；现在记录成功的 full fetch 为 `lastFullRefreshAt`，仅当首次请求为 delta 时才保留 10s 全量清理。验证：fresh Debug HappyMac 冷启动 `fetchSessions GET ...changedSince=...` → page 5 sessions/100KB，无 20s ready timeout 日志；`sources/sync` 106 files / 1061 tests passed，typecheck 通过。
+  - 剩余观察：daemon roster `listSessionsOverLan` 仍需约 7s（relay 查询本地机器 4015c7ef 的 120-session full roster 单路 6.6s，而 LAN socket 约 2.3s 才 live）；后续可评估 LAN/relay roster 并发或优先使用 LAN socket，不影响本次已验证的 session-list delta 优化。
