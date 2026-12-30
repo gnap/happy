@@ -402,6 +402,12 @@ export class DaemonConnections {
             });
             opened.handle = result.handle;
             if (!result.handle) {
+                // The target may have been dropped or replaced while the open was in flight (a
+                // machine reported offline, moved address, or a stale published LAN address was
+                // retired). That attempt no longer speaks for what the App wants.
+                if (this.desired.get(id)?.baseUrl !== target.baseUrl) {
+                    return;
+                }
                 this.deps.log(
                     `🔌 could not open the ${target.route} connection to ${target.machineId.slice(0, 8)}`
                     + (result.error ? `: ${result.error instanceof Error ? result.error.message : String(result.error)}` : ''),

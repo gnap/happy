@@ -499,4 +499,22 @@ describe('a machine that only published an address (the macmini case)', () => {
             .toEqual(['http://192.168.5.87:55673']);
         expect(lan.socketTarget('machine-1', 0)).toMatchObject({ baseUrl: 'http://192.168.5.87:55673' });
     });
+
+    it('stops opening sockets at a demoted published address until fresh evidence', () => {
+        const lan = drivers().find((driver) => driver.channel === 'lan')!;
+        const down = { phase: 'down' as const, failures: 3, since: 0, retryAt: 1 };
+        const key = candidateKey('machine-1', 'lan', 'http://192.168.5.87:55673');
+        // Even after the backoff expires, a published address that has been demoted is not a
+        // socket target again: silence from a stale endpoint is not a reason to keep asking.
+        const stale = channelDrivers(state({ ...publishedOnly, candidateHealth: { [key]: down } }), ['lan', 'server', 'relay'])
+            .find((driver) => driver.channel === 'lan')!;
+        expect(stale.socketTarget('machine-1', 10_000)).toBeNull();
+        // An mDNS sighting is fresh evidence that the machine is here right now.
+        const sighted = channelDrivers(state({
+            ...publishedOnly,
+            lanSightings: { 'machine-1': { machineId: 'machine-1', baseUrl: 'http://192.168.5.87:55673' } },
+            candidateHealth: { [key]: down },
+        }), ['lan', 'server', 'relay']).find((driver) => driver.channel === 'lan')!;
+        expect(sighted.socketTarget('machine-1', 10_000)).toMatchObject({ baseUrl: 'http://192.168.5.87:55673' });
+    });
 });

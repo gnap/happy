@@ -1415,6 +1415,9 @@ class Sync {
                     // ever finds, so it is as much a reason to reconcile as a sighting is — and
                     // without it here, a machine that publishes its address gets no socket at all.
                     state.lanEndpoints !== previous.lanEndpoints ||
+                    // A machine the server reports active again is worth asking on its published
+                    // LAN address; an inactive one stays skipped until it is seen or required.
+                    state.machines !== previous.machines ||
                     // Health is what ranks one address over another for a socket. A machine whose
                     // address moved is reachable at the new one while the socket keeps retrying
                     // the old one — until the failure is recorded and this asks again.
@@ -3520,12 +3523,14 @@ class Sync {
             }
         }
 
+        // Publish the machines (presence included) before their addresses. Applying a LAN
+        // endpoint first used to open sockets for machines the same response reports offline,
+        // before their active=false was in the store.
+        storage.getState().applyMachines(decryptedMachines, true);
         for (const machine of decryptedMachines) {
             storage.getState().applyRelayEndpoint(machine.id, parseRelayEndpoint(machine.id, machine.daemonState));
             storage.getState().applyLanEndpoint(machine.id, parseLanEndpoints(machine.id, machine.daemonState));
         }
-        // Replace entire machine state with fetched machines
-        storage.getState().applyMachines(decryptedMachines, true);
         const validMachineIds = new Set(machines.map((machine) => machine.id));
         if (this.forgetMachinesMissingFrom(validMachineIds, knownMachineIdsAtStart)) {
             log.log('🔐 profile vault: a machine left the account; republishing without its wrap');
@@ -11075,16 +11080,14 @@ class Sync {
             ? getSession(this.currentVisibleSessionId)?.metadata?.machineId
             : undefined;
         const pendingOutboxMachines = new Set<string>();
-        const deferRelaySockets = this.isStartupSettling()
-            && serverEnabled
-            && (state.socketStatus === 'connecting' || state.socketStatus === 'connected');
-        if (deferRelaySockets) {
-            for (const entry of Object.values(state.outbox)) {
-                if (entry.status !== 'sending') continue;
-                const machineId = getSession(entry.sessionId)?.metadata?.machineId;
-                if (machineId) pendingOutboxMachines.add(machineId);
-            }
+        for (const entry of Object.values(state.outbox)) {
+            if (entry.status !== 'sending') continue;
+            const machineId = getSession(entry.sessionId)?.metadata?.machineId;
+            if (machineId) pendingOutboxMachines.add(machineId);
         }
+        const serverPresenceUsable = serverEnabled
+            && (state.socketStatus === 'connecting' || state.socketStatus === 'connected');
+        const deferRelaySockets = this.isStartupSettling() && serverPresenceUsable;
         const targets = new Map<string, DaemonTarget>();
         const add = (machineId: string, route: DaemonRoute, baseUrl: string) => {
             // The relay directory is the relay's own answer about what it holds. A machine with a
@@ -11131,9 +11134,23 @@ class Sync {
             for (const machineId of this.knownMachineIds()) {
                 const target = driver.socketTarget(machineId, now);
                 const baseUrl = target ? endpointBaseUrl(target) : null;
-                if (baseUrl) {
-                    add(machineId, driver.channel as DaemonRoute, baseUrl);
+                if (!baseUrl) continue;
+                // A machine the server reports offline should not wake its old published LAN
+                // address every startup: it answers nothing and only adds 10s challenges and
+                // error logs. It is still tried when the user opens one of its sessions, when the
+                // server sees it come online, when mDNS sights it, or without a server to say.
+                if (driver.channel === 'lan' && target?.kind === 'address' && target.source === 'published'
+                    && serverPresenceUsable) {
+                    const machine = state.machines[machineId];
+                    const active = machine === undefined || machine.active === true;
+                    const immediate = machineId === visibleMachineId
+                        || pendingOutboxMachines.has(machineId)
+                        || state.lanSightings[machineId] !== undefined;
+                    if (!active && !immediate) {
+                        continue;
+                    }
                 }
+                add(machineId, driver.channel as DaemonRoute, baseUrl);
             }
         }
 
