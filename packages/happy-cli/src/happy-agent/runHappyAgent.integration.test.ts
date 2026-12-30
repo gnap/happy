@@ -444,6 +444,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Profile Claude Child',
         });
     }
+    if (text.includes('spawn antigravity child')) {
+        return toolCallEvents('call-profile-antigravity-child-1', 'create_agent', {
+            prompt: 'antigravity child thing',
+            harness: 'antigravity',
+            profile: 'antigravity-profile',
+            description: 'Profile Antigravity Child',
+        });
+    }
     if (text.includes('spawn real claude steer child')) {
         return toolCallEvents('call-real-claude-steer-child-1', 'create_agent', {
             prompt: 'real steer child thing',
@@ -1260,6 +1268,57 @@ describe('runHappyAgent integration', () => {
         await waitForText(session, 'CHILD:profile claude child thing:claude-code/sonnet');
         expect(state.foreignEnvCalls.some((env) => env.ANTHROPIC_MODEL === 'model-p' && env.ANTHROPIC_AUTH_TOKEN === 'token-p')).toBe(true);
         expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+    });
+
+    it('runs an Antigravity profile through create_agent without resolving the Happy harness provider', async () => {
+        state.foreignHarnesses = [{
+            id: 'antigravity',
+            type: 'antigravity',
+            label: 'Antigravity',
+            description: 'test antigravity harness',
+            models: [{
+                providerId: 'antigravity',
+                id: 'antigravity/gemini-4-carbon',
+                name: 'Antigravity · Gemini 4 Carbon',
+                effortLevels: ['medium', 'high'],
+                defaultEffort: 'high',
+                contextWindow: 1_048_576,
+            }],
+            defaultModel: 'antigravity/gemini-4-carbon',
+            createProvider: () => state.foreignProvider,
+        }];
+        vi.mocked(resolveDaemonProfile).mockResolvedValue({
+            id: 'antigravity-profile',
+            name: 'Antigravity (Luo Yang)',
+            environmentVariables: {
+                AGY_AUTH_ACCOUNT_ID: 'luo@example.test',
+            },
+        });
+        startAgent();
+        await waitForReady();
+        const resolveMainRuntime = state.resolveRuntime!;
+        state.resolveRuntime = (env: NodeJS.ProcessEnv) => {
+            if (env.AGY_AUTH_ACCOUNT_ID) {
+                throw new Error('Happy runtime must not resolve a foreign-only profile');
+            }
+            return resolveMainRuntime(env);
+        };
+        session.sendUserMessage({ type: 'text', text: 'spawn antigravity child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:antigravity child thing:antigravity/gemini-4-carbon');
+
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('antigravity-profile');
+        expect(state.childRequests).toHaveLength(1);
+        expect(state.childRequests[0]?.model).toBe('antigravity/gemini-4-carbon');
+        expect(state.childRequests[0]?.effort).toBe('high');
+        const childEnv = state.foreignEnvCalls.at(-1)!;
+        expect(childEnv.AGY_AUTH_ACCOUNT_ID).toBe('luo@example.test');
+        expect(process.env.AGY_AUTH_ACCOUNT_ID).toBeUndefined();
+        const record = session.subagents.find((item) => item.description === 'Profile Antigravity Child');
+        expect(record).toMatchObject({
+            status: 'completed',
+            agentType: 'Antigravity',
+            model: 'antigravity/gemini-4-carbon',
+        });
     });
 
     it('records the provider-reported sub-agent model separately from the launch preset', async () => {

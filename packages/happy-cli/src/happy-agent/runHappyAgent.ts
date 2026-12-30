@@ -96,7 +96,7 @@ import {
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
-import { createForeignHarnesses, type ForeignPermissionAsker } from './foreignHarnesses';
+import { createForeignHarnesses, type ForeignPermissionAsker, type HappyForeignHarnessModel } from './foreignHarnesses';
 import { InboxTurnScheduler } from './inboxTurnScheduler';
 import { BridgeTurnTracker } from './bridgeTurnTracker';
 import { BackgroundSubagents, type BackgroundSubagentRecord } from './backgroundSubagents';
@@ -1420,10 +1420,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             ? ` Available profiles from the daemon vault (authoritative; ignore any earlier list in this conversation): ${vaultProfileSummaries.map((profile) => `${profile.id}${profile.name && profile.name !== profile.id ? ` (${profile.name})` : ''}`).join(', ')}.`
             : '';
         return [
-            'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode) available in this session.',
+            'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode).',
             'The tool waits for the sub-agent to finish and returns its final output.',
-            `Available harnesses: ${available.join(', ')}.`,
-            'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session.',
+            `Harnesses available with this session's credentials: ${available.join(', ')}.`,
+            'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session; a profile can also unlock an external harness not listed above (for example antigravity).',
             profiles,
         ].join(' ');
     };
@@ -1455,7 +1455,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             const requestedHarness = (args.harness?.trim() || 'happy').toLowerCase();
             const requestedProfileId = args.profile?.trim();
             let profileEnv: NodeJS.ProcessEnv | undefined;
-            let profileRuntime: HappyHarnessRuntimeConfig | undefined;
+            let profileEnvKeys: string[] | undefined;
             let profileHash = '';
             if (requestedProfileId) {
                 const resolved = await resolveDaemonProfile(requestedProfileId);
@@ -1477,13 +1477,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 );
                 await childProxy.settled;
                 profileEnv = childProxy.env;
-                profileRuntime = await resolveHappyHarnessRuntime(profileEnv, {
-                    happyHomeDir: configuration.happyHomeDir,
-                    sessionKey: `${sessionTag}-profile-${profileHash}`,
-                    ...codexAuthRuntimeOptions,
-                    onAccountUsage: (usage) => forwardAccountUsage(requestedProfileId, usage),
-                    profileEnvKeys: Object.keys(profileVariables),
-                });
+                profileEnvKeys = Object.keys(profileVariables);
             }
             let providerId: string;
             let model: string;
@@ -1492,8 +1486,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             let childModelContextWindows: Readonly<Record<string, number>> | undefined;
             let childContextWindow: number | null = null;
             let childAutoCompactWindow: number | null = null;
-            let defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
+            let defaultEffort = runtime.defaultEffort;
             if (requestedHarness === 'happy' || requestedHarness === 'happy-agent') {
+                const profileRuntime: HappyHarnessRuntimeConfig | undefined = profileEnv && requestedProfileId
+                    ? await resolveHappyHarnessRuntime(profileEnv, {
+                        happyHomeDir: configuration.happyHomeDir,
+                        sessionKey: `${sessionTag}-profile-${profileHash}`,
+                        ...codexAuthRuntimeOptions,
+                        onAccountUsage: (usage) => forwardAccountUsage(requestedProfileId, usage),
+                        profileEnvKeys,
+                    })
+                    : undefined;
                 const chosenRuntime = profileRuntime ?? runtime;
                 if (profileRuntime && profileEnv && requestedProfileId) {
                     const signature = happyProfileSignature(profileEnv);
@@ -1555,11 +1558,12 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     providerId = foreign.id;
                 }
                 const requestedModel = args.model?.trim();
+                let selectedForeignModel: HappyForeignHarnessModel | undefined;
                 if (requestedModel) {
-                    const match = foreign.models.find(
+                    selectedForeignModel = foreign.models.find(
                         (candidate) => candidate.id === requestedModel || candidate.id.endsWith(`/${requestedModel}`),
                     );
-                    if (!match && foreign.models.length > 0) {
+                    if (!selectedForeignModel && foreign.models.length > 0) {
                         // Harnesses with a known catalog (Claude Code, Codex CLI, Antigravity) pass an
                         // unknown alias straight to their loop, which may silently fall back to another
                         // model. Reject it here instead so the caller can pick a real model.
@@ -1568,9 +1572,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                             `Unknown model "${requestedModel}" for harness "${foreign.id}". Available models: ${available}.`,
                         );
                     }
-                    model = match?.id ?? requestedModel;
+                    model = selectedForeignModel?.id ?? requestedModel;
                 } else {
                     model = foreign.defaultModel;
+                    selectedForeignModel = foreign.models.find((candidate) => candidate.id === model);
                 }
                 if (!model) {
                     throw new Error(`Harness "${foreign.id}" needs an explicit model; pass model to create_agent.`);
@@ -1590,7 +1595,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     childAutoCompactWindow = selectedContextWindow;
                 }
                 harnessLabel = foreign.label;
-                defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
+                defaultEffort = selectedForeignModel?.defaultEffort ?? runtime.defaultEffort;
             }
 
             const childId = createId();

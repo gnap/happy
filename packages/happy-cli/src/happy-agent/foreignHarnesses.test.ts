@@ -88,6 +88,13 @@ describe('createForeignHarnesses', () => {
         expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-carbon');
     });
 
+    it('offers antigravity for an account-scoped Antigravity profile', async () => {
+        const dir = await root();
+        const harnesses = createForeignHarnesses(dir, { AGY_AUTH_ACCOUNT_ID: 'luo@example.test' });
+        expect(harnesses.map((harness) => harness.id)).toEqual(['antigravity']);
+        expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-carbon');
+    });
+
     it('offers nothing without provider env', async () => {
         const dir = await root();
         expect(createForeignHarnesses(dir, {})).toEqual([]);
