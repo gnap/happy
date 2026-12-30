@@ -19,7 +19,7 @@ import {
     type AnyAgentTool,
 } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
-import type { ProviderUsage, SessionContext, SessionInputBlock } from '@slopus/happy-providers';
+import type { ProviderUsage, SessionContext, SessionInputBlock, SessionSystemMessage } from '@slopus/happy-providers';
 import {
     createEnvelope,
     type AgentWireContextUsage,
@@ -456,6 +456,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let agentApiHandler: ((request: AgentApiRequest) => Promise<AgentApiResponse>) | null = null;
     let agentApiEvents: HappyHarnessAgentApiEventProducer | null = null;
     let vaultProfileSummaries: { id: string; name: string }[] = [];
+    let noticedProfileSignature: string | null = null;
+    let pendingProfileNotice: SessionSystemMessage | null = null;
+    let lastCreateAgentDescription = '';
     const lanSocketRef: { stop: (() => void) | null } = { stop: null };
 
     const sendEnvelopes = (envelopes: SessionEnvelope[]) => {
@@ -493,6 +496,22 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (profiles) {
                 vaultProfileSummaries = profiles.map((profile) => ({ id: profile.id, name: profile.name }));
                 logger.debug(`[happy-agent] vault profiles refreshed: ${vaultProfileSummaries.map((profile) => `${profile.id.slice(0, 8)} (${profile.name})`).join(', ')}`);
+                const signature = vaultProfileSummaries.map((profile) => `${profile.id}:${profile.name}`).join('\n');
+                if (signature !== noticedProfileSignature) {
+                    noticedProfileSignature = signature;
+                    pendingProfileNotice = {
+                        role: 'system',
+                        content: [{
+                            type: 'text',
+                            text: [
+                                '# Daemon profile directory',
+                                'Current daemon vault profile directory (authoritative for this session; ignore any earlier profile list in the conversation):',
+                                ...vaultProfileSummaries.map((profile) => `- ${profile.id} (${profile.name})`),
+                                'Use this list and the current create_agent tool description when asked which profiles exist or when choosing a profile for create_agent.',
+                            ].join('\n'),
+                        }],
+                    };
+                }
             }
         } catch (error) {
             logger.debug('[happy-agent] could not list vault profiles:', error);
@@ -1048,23 +1067,40 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             systemNotificationsTransact: async (ctx, scope) => {
                 const options = await promptOptionsFor(ctx, scope);
                 const current = await collectAgentsMdSnapshot(options);
+                const notices: SessionSystemMessage[] = [];
+                if (pendingProfileNotice && scope.agent.id === mainAgentId) {
+                    const profileNotice = pendingProfileNotice;
+                    pendingProfileNotice = null;
+                    const seenProfileSignature = await scope.kv.read(ctx, 'profiles.seen') as string | undefined;
+                    if (seenProfileSignature !== noticedProfileSignature) {
+                        notices.push(profileNotice);
+                        await scope.kv.write(ctx, 'profiles.seen', noticedProfileSignature ?? '');
+                    }
+                }
                 const initial = await scope.kv.read(ctx, 'agentsMd.initial') as HappyHarnessAgentsMdSnapshot | undefined;
                 if (!initial) {
                     await scope.kv.write(ctx, 'agentsMd.initial', current);
                     await scope.historyKV.write(ctx, 'agentsMd.seen', current);
-                    return [];
+                    return notices;
                 }
                 const seen = await scope.historyKV.read(ctx, 'agentsMd.seen') as HappyHarnessAgentsMdSnapshot | undefined;
                 const previous = seen ?? initial;
                 await scope.historyKV.write(ctx, 'agentsMd.seen', current);
                 const notice = buildAgentsMdSupersedingNotice(previous, current);
-                return notice ? [notice] : [];
+                if (notice) notices.push(notice);
+                return notices;
             },
             tools: (_ctx, scope) => {
                 const surface = happyHarnessToolSurface(scope.agent.providerKind);
-                return happyToolSets[surface].map((tool) => tool.name === 'create_agent'
-                    ? { ...tool, description: createAgentDescription() }
-                    : tool);
+                return happyToolSets[surface].map((tool) => {
+                    if (tool.name !== 'create_agent') return tool;
+                    const description = createAgentDescription();
+                    if (description !== lastCreateAgentDescription) {
+                        lastCreateAgentDescription = description;
+                        logger.debug(`[happy-agent] create_agent description: ${description}`);
+                    }
+                    return { ...tool, description };
+                });
             },
             beforeToolCall: async (_hookCtx, scope, call) => {
                 if (routeForAgent(scope.agent.id) === undefined) return undefined;
@@ -1381,7 +1417,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const createAgentDescription = (): string => {
         const available = [...new Set(['happy', ...foreignHarnesses.map((harness) => harness.id)])];
         const profiles = vaultProfileSummaries.length > 0
-            ? ` Available profiles: ${vaultProfileSummaries.map((profile) => `${profile.id}${profile.name && profile.name !== profile.id ? ` (${profile.name})` : ''}`).join(', ')}.`
+            ? ` Available profiles from the daemon vault (authoritative; ignore any earlier list in this conversation): ${vaultProfileSummaries.map((profile) => `${profile.id}${profile.name && profile.name !== profile.id ? ` (${profile.name})` : ''}`).join(', ')}.`
             : '';
         return [
             'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode) available in this session.',

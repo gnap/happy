@@ -1203,9 +1203,10 @@ describe('runHappyAgent integration', () => {
     });
 
     it('refreshes daemon vault profile names before building the create_agent tool description', async () => {
+        let profileName = 'Renamed Profile';
         vi.mocked(listDaemonProfiles).mockImplementation(async () => {
             await new Promise((resolve) => setTimeout(resolve, 20));
-            return [{ id: 'profile-name-new', name: 'Renamed Profile' }];
+            return [{ id: 'profile-name-new', name: profileName }];
         });
         startAgent();
         await waitForReady();
@@ -1216,6 +1217,21 @@ describe('runHappyAgent integration', () => {
         const options = state.providerSessionOptions.at(-1);
         const createAgent = options?.tools?.find((tool: any) => tool.name === 'create_agent');
         expect(createAgent?.description).toContain('profile-name-new (Renamed Profile)');
+        const firstRequest = state.mainRequests.at(-1)!;
+        const noticeText = firstRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content)
+            .map((block: any) => block.text ?? '')
+            .join('\n');
+        expect(noticeText).toContain('profile-name-new (Renamed Profile)');
+
+        profileName = 'Renamed Again';
+        session.sendUserMessage({ type: 'text', text: 'list profiles again' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'list profiles again:model-a');
+
+        const nextOptions = state.providerSessionOptions.at(-1);
+        const nextCreateAgent = nextOptions?.tools?.find((tool: any) => tool.name === 'create_agent');
+        expect(nextCreateAgent?.description).toContain('profile-name-new (Renamed Again)');
     });
 
     it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {
