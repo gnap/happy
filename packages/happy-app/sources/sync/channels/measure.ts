@@ -257,10 +257,15 @@ function machineLinkFor(state: ChannelState, machineId: string, route: DaemonRou
 function lanDriver(state: ChannelState): ChannelDriver {
     const anySocket = (): boolean =>
         Object.values(state.daemonSockets).some((socket) => socket.route === 'lan' && socket.phase === 'live');
+    const anySocketInProgress = (): boolean =>
+        Object.values(state.daemonSockets).some((socket) => socket.route === 'lan' && (socket.phase === 'opening' || socket.phase === 'retrying'));
     return {
         channel: 'lan',
+        // A socket being rebuilt after a network move is still this device trying to keep the LAN
+        // channel: without this, clearing the old sightings made the icon disappear for the moment
+        // the fresh sockets were opening.
         link: () => (anySocket() ? 'connected'
-            : Object.keys(state.lanSightings).length > 0 ? 'connecting'
+            : Object.keys(state.lanSightings).length > 0 || anySocketInProgress() ? 'connecting'
                 : null),
         machineLink: (machineId) => machineLinkFor(state, machineId, 'lan'),
         machine: (machineId, now) => {

@@ -109,6 +109,15 @@ const HUB_RESUME_PROBE_MS = 5_000;
 /** Long enough not to hammer a relay that is restarting, short enough to recover quickly. */
 /** How long a relay handshake may take before the socket is abandoned and retried. */
 const RELAY_HUB_OPEN_TIMEOUT_MS = 15_000;
+/**
+ * How long the socket may stay open without the relay's first frame.
+ *
+ * `onopen` only proves the WebSocket handshake reached the relay; the app-level `ok` is what says
+ * this connection is actually registered as a hub client. Without this bound an open socket whose
+ * first frame was lost sat on "connecting" (the blue badge) forever, because the heartbeat only
+ * starts once that frame has arrived.
+ */
+const RELAY_HUB_ACCEPT_TIMEOUT_MS = 10_000;
 
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
@@ -290,6 +299,7 @@ export class RelayHub {
     private backoff = RECONNECT_MIN_MS;
     private stopped = false;
     private beatTimer: ReturnType<typeof setTimeout> | null = null;
+    private acceptTimer: ReturnType<typeof setTimeout> | null = null;
     private awaitingBeatSince: number | null = null;
     /** Where the directory is read from when the relay serves it over HTTP. */
     private readonly machinesUrl: string;
@@ -351,6 +361,7 @@ export class RelayHub {
         // A socket stuck in CLOSING/CLOSED is not a connection; replace it rather than refusing to
         // ever reconnect.
         this.socket = null;
+        this.awaitingBeatSince = null;
         let socket: WebSocket;
         try {
             socket = new WebSocket(this.url);
@@ -388,6 +399,17 @@ export class RelayHub {
             }
             opened = true;
             clearTimeout(openTimer);
+            if (this.acceptTimer) {
+                clearTimeout(this.acceptTimer);
+            }
+            this.acceptTimer = setTimeout(() => {
+                this.acceptTimer = null;
+                if (this.socket === socket && !this.connected) {
+                    this.log('🔁 relay hub opened but sent no acknowledgement; reconnecting');
+                    this.reconnectNow();
+                }
+            }, RELAY_HUB_ACCEPT_TIMEOUT_MS);
+            (this.acceptTimer as unknown as { unref?: () => void }).unref?.();
             this.log('🔁 relay hub connected');
         };
         socket.onmessage = (event) => {
@@ -408,8 +430,13 @@ export class RelayHub {
                 return;
             }
             if (frame.t === 'ok' || frame.t === 'machines') {
+                if (this.acceptTimer) {
+                    clearTimeout(this.acceptTimer);
+                    this.acceptTimer = null;
+                }
                 const wasConnected = this.connected;
                 this.connected = true;
+                this.awaitingBeatSince = null;
                 this.backoff = RECONNECT_MIN_MS;
                 if (!wasConnected) {
                     for (const listener of this.statusListeners) {
@@ -477,6 +504,10 @@ export class RelayHub {
                 return;
             }
             this.socket = null;
+            if (this.acceptTimer) {
+                clearTimeout(this.acceptTimer);
+                this.acceptTimer = null;
+            }
             if (this.beatTimer) {
                 clearTimeout(this.beatTimer);
                 this.beatTimer = null;
@@ -515,7 +546,14 @@ export class RelayHub {
         }
     }
 
-    /** Drop whatever socket we hold and dial again, without waiting out a frozen backoff timer. */
+    /**
+     * Drop whatever socket we hold and dial again, without waiting out a frozen backoff timer.
+     *
+     * Local state is torn down before the old socket is closed. Waiting for its `close` event is
+     * exactly the failure this avoids: a socket whose task the OS already destroyed can accept a
+     * `close` call and never report back, leaving the hub disconnected with no reconnect scheduled
+     * — the blue badge that never clears.
+     */
     private reconnectNow(): void {
         if (this.stopped) {
             return;
@@ -524,10 +562,17 @@ export class RelayHub {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
+        // A fresh attempt after a resume or a network move starts from the shortest delay rather
+        // than inheriting the 30s backoff an earlier failure grew while the network was gone.
+        this.backoff = RECONNECT_MIN_MS;
         const socket = this.socket;
         this.socket = null;
         if (socket) {
             try { socket.close(); } catch { /* gone */ }
+        }
+        if (this.acceptTimer) {
+            clearTimeout(this.acceptTimer);
+            this.acceptTimer = null;
         }
         if (this.beatTimer) {
             clearTimeout(this.beatTimer);
@@ -541,14 +586,35 @@ export class RelayHub {
     }
 
     /**
+     * The OS reports that the network moved under this connection (Wi-Fi → cellular, or a new
+     * Wi-Fi network). TCP sockets do not survive that; a fresh hub connection is cheaper and more
+     * honest than probing a socket that may still accept writes locally.
+     */
+    networkMoved(): void {
+        if (this.stopped) {
+            return;
+        }
+        this.log('🔁 relay hub: network moved; reconnecting');
+        this.reconnectNow();
+    }
+
+    /**
      * Re-proves the hub after the App comes back from a suspension.
      *
      * A suspended App freezes the 15s beat timer, and the socket the relay saw die is still
      * `connected` here when the App returns. Every stream through it looks alive for the same
      * reason, so without this the recovery of each machine waits for the heartbeat timeout.
+     *
+     * `force` is for a real suspension: the connection is rebuilt rather than trusted. A queued
+     * pong from before the suspension can else arrive after the probe and clear the wait, leaving
+     * the stale socket in place.
      */
-    probeAfterResume(): void {
+    probeAfterResume(options: { force?: boolean } = {}): void {
         if (this.stopped) {
+            return;
+        }
+        if (options.force) {
+            this.reconnectNow();
             return;
         }
         const socket = this.socket;
@@ -564,11 +630,13 @@ export class RelayHub {
         this.requestDirectory();
         if (this.awaitingBeatSince !== null) {
             // The beat in flight was suspended with the App; its pong is not coming.
-            try { socket.close(); } catch { /* gone */ }
+            this.reconnectNow();
             return;
         }
-        if (!this.send({ t: 'ping' })) {
-            try { socket.close(); } catch { /* gone */ }
+        if (!this.send({ t: 'ping' }) || this.socket !== socket || !this.connected) {
+            if (this.socket === socket) {
+                this.reconnectNow();
+            }
             return;
         }
         const sentAt = Date.now();
@@ -576,7 +644,7 @@ export class RelayHub {
         const timer = setTimeout(() => {
             if (this.socket === socket && this.connected && this.awaitingBeatSince === sentAt) {
                 this.log('🔁 relay hub did not answer the resume probe; reconnecting');
-                try { socket.close(); } catch { /* gone */ }
+                this.reconnectNow();
             }
         }, HUB_RESUME_PROBE_MS);
         (timer as unknown as { unref?: () => void }).unref?.();
@@ -631,6 +699,15 @@ export class RelayHub {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
+        if (this.acceptTimer) {
+            clearTimeout(this.acceptTimer);
+            this.acceptTimer = null;
+        }
+        if (this.beatTimer) {
+            clearTimeout(this.beatTimer);
+            this.beatTimer = null;
+        }
+        this.awaitingBeatSince = null;
         this.endDirectoryReads();
         const socket = this.socket;
         this.socket = null;
@@ -660,12 +737,15 @@ export class RelayHub {
             }
             if (this.awaitingBeatSince !== null && Date.now() - this.awaitingBeatSince >= HUB_BEAT_TIMEOUT_MS) {
                 this.log('🔁 relay hub stopped answering; reconnecting');
-                try { this.socket?.close(); } catch { /* gone */ }
+                this.reconnectNow();
                 return;
             }
             if (this.awaitingBeatSince === null) {
-                if (!this.send({ t: 'ping' })) {
-                    try { this.socket?.close(); } catch { /* gone */ }
+                const socket = this.socket;
+                if (!this.send({ t: 'ping' }) || this.socket !== socket || !this.connected) {
+                    if (this.socket === socket) {
+                        this.reconnectNow();
+                    }
                     return;
                 }
                 this.awaitingBeatSince = Date.now();

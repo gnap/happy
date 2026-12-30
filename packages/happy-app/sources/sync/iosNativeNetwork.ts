@@ -73,3 +73,64 @@ export function getIosNativeNetworkDiagnostics(): (HappyIosNetworkState & { avai
 export function doesIosNativeNetworkSettingNeedRestart(value: boolean): boolean {
     return (Platform.OS === 'ios' || Platform.OS === 'macos') && value !== isIosNativeNetworkingApplied();
 }
+
+export type IosNativePathState = HappyIosNetworkState['path'];
+
+/**
+ * Native NWPathMonitor changes, forwarded so the sync layer can react to Wi-Fi ↔ cellular and
+ * route changes even when `expo-network` does not emit one while the App is suspended. The native
+ * build that predates this event has no listener to register; return a no-op instead of failing.
+ */
+export function subscribeIosNativePathChanges(
+    listener: (path: IosNativePathState) => void,
+): () => void {
+    const native = getHappyIosNetworkNativeModule();
+    if (!native) {
+        return () => {};
+    }
+    try {
+        const subscription = native.addListener('onPathChange', (raw: unknown) => {
+            if (!raw || typeof raw !== 'object') {
+                return;
+            }
+            const value = raw as Partial<IosNativePathState>;
+            if (
+                typeof value.satisfied !== 'boolean'
+                || typeof value.interface !== 'string'
+                || typeof value.moves !== 'number'
+            ) {
+                return;
+            }
+            listener({
+                satisfied: value.satisfied,
+                interface: value.interface,
+                expensive: value.expensive === true,
+                constrained: value.constrained === true,
+                moves: value.moves,
+                ...(typeof value.route === 'string' ? { route: value.route } : {}),
+            });
+        });
+        return () => {
+            try {
+                subscription.remove();
+            } catch {
+                /* already gone */
+            }
+        };
+    } catch {
+        return () => {};
+    }
+}
+
+/** The current native path snapshot, when the native module exposes one. */
+export function getIosNativePathState(): IosNativePathState | null {
+    const native = getHappyIosNetworkNativeModule();
+    if (!native) {
+        return null;
+    }
+    try {
+        return native.getPathState() ?? null;
+    } catch {
+        return null;
+    }
+}

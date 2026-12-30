@@ -119,6 +119,22 @@ describe('iOS native WebSocket bridge', () => {
         expect(onclose).toHaveBeenCalledWith(expect.objectContaining({ code: 1006, reason: 'lost' }));
     });
 
+    it('closes locally when a send finds the native socket already gone', async () => {
+        const ws = new IosBackedWebSocket('wss://example.test/v1/updates');
+        await Promise.resolve();
+        await Promise.resolve();
+        const id = hoisted.native.connectWebSocket.mock.calls[0][0];
+        sendNativeEvent({ id, type: 'open' });
+        const onclose = vi.fn();
+        ws.onclose = onclose;
+        hoisted.native.sendWebSocketText.mockReturnValueOnce(false as any);
+
+        ws.send('hello');
+
+        expect(ws.readyState).toBe(ws.CLOSED);
+        expect(onclose).toHaveBeenCalledWith(expect.objectContaining({ code: 1006 }));
+    });
+
     it('adapts the browser WebSocket surface to native open/message/send/close events', async () => {
         const ws = new IosBackedWebSocket('wss://example.test/v1/updates', undefined, {
             headers: { Authorization: 'Bearer test' },

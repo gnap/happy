@@ -120,6 +120,7 @@ export class IosBackedWebSocket {
         message: new Set(),
     };
     private closeRequested = false;
+    private closeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(
         url: string,
@@ -208,7 +209,11 @@ export class IosBackedWebSocket {
         }
         if (typeof data === 'string') {
             if (!this.native.sendWebSocketText(this.id, data)) {
+                // The native task is already gone (a suspension can drop it before JS hears the
+                // close). Finish locally so callers are not left writing into a socket that looks
+                // open forever.
                 this.#emit('error', { type: 'error', target: this });
+                this.#finishClose(1006, 'native WebSocket is no longer open', false);
             }
             return;
         }
@@ -234,6 +239,7 @@ export class IosBackedWebSocket {
         if (!this.native || this.readyState !== READY_STATE_OPEN) return;
         if (!this.native.sendWebSocketBinary(this.id, encodeBase64(bytes))) {
             this.#emit('error', { type: 'error', target: this });
+            this.#finishClose(1006, 'native WebSocket is no longer open', false);
         }
     }
 
@@ -252,6 +258,15 @@ export class IosBackedWebSocket {
             // close event go unseen). Finish locally so callers like RelayHub are not left with a
             // socket stuck in CLOSING forever.
             this.#finishClose(code, reason, false);
+        } else if (this.readyState !== READY_STATE_CLOSED) {
+            // The entry existed when we closed it, but the native close event can still be lost
+            // across a suspension. Do not let that leave the wrapper in CLOSING for the life of
+            // the process.
+            this.closeFallbackTimer = setTimeout(() => {
+                this.closeFallbackTimer = null;
+                this.#finishClose(code, reason, false);
+            }, 1_000);
+            (this.closeFallbackTimer as unknown as { unref?: () => void }).unref?.();
         }
     }
 
@@ -308,6 +323,10 @@ export class IosBackedWebSocket {
 
     #finishClose(code: number, reason: string, wasClean: boolean): void {
         if (this.readyState === READY_STATE_CLOSED) return;
+        if (this.closeFallbackTimer) {
+            clearTimeout(this.closeFallbackTimer);
+            this.closeFallbackTimer = null;
+        }
         this.readyState = READY_STATE_CLOSED;
         sockets.delete(this.id);
         this.#emit('close', {

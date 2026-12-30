@@ -100,6 +100,24 @@ describe('relay hub handshake', () => {
         expect(socket.closed).toBe(false);
         hub.close();
     });
+
+    it('reconnects a socket that opens without the relay\'s acknowledgement', () => {
+        // The WebSocket upgrade succeeded but the first `ok` frame never arrived. Without a bound
+        // this is an open socket with `connected` false forever: the heartbeat only starts once the
+        // acknowledgement has arrived, so nothing else would ever replace it.
+        vi.useFakeTimers();
+        const { hub, socket } = hubWith();
+        socket.readyState = 1;
+        socket.onopen?.();
+        expect(hub.isConnected()).toBe(false);
+
+        vi.advanceTimersByTime(10_000);
+        expect(FakeSocket.last).not.toBe(socket);
+        expect(hub.isConnected()).toBe(false);
+        FakeSocket.last!.accept();
+        expect(hub.isConnected()).toBe(true);
+        hub.close();
+    });
 });
 
 describe('relayHubUrl', () => {
@@ -430,6 +448,75 @@ describe('RelayHub', () => {
             const beforeResume = FakeSocket.last!;
             hub.probeAfterResume();
             expect(FakeSocket.last).not.toBe(beforeResume);
+            FakeSocket.last!.accept();
+            expect(hub.isConnected()).toBe(true);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('forces a fresh connection for a real suspension instead of trusting a queued pong', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            expect(hub.isConnected()).toBe(true);
+
+            hub.probeAfterResume({ force: true });
+
+            expect(socket.closed).toBe(true);
+            expect(FakeSocket.last).not.toBe(socket);
+            FakeSocket.last!.accept();
+            expect(hub.isConnected()).toBe(true);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('forces a reconnect when the resume probe times out even if close emits no event', () => {
+        // The failure this pins: the probe timeout only called `close()` and waited for `onclose`.
+        // A socket whose task the OS already destroyed can accept that call and never report back,
+        // leaving the hub disconnected with no reconnect timer — the stuck blue badge.
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            expect(hub.isConnected()).toBe(true);
+
+            socket.close = () => {
+                socket.closed = true;
+                socket.readyState = 3;
+                // Deliberately no onclose: this is what a silently dead socket looks like here.
+            };
+
+            hub.probeAfterResume();
+            expect(socket.frames()).toEqual([{ t: 'ping' }]);
+            vi.advanceTimersByTime(5_000);
+
+            expect(FakeSocket.last).not.toBe(socket);
+            expect(hub.isConnected()).toBe(false);
+            FakeSocket.last!.accept();
+            expect(hub.isConnected()).toBe(true);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('rebuilds the connection immediately when the network moves', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            expect(hub.isConnected()).toBe(true);
+
+            hub.networkMoved();
+
+            expect(socket.closed).toBe(true);
+            expect(FakeSocket.last).not.toBe(socket);
+            expect(hub.isConnected()).toBe(false);
             FakeSocket.last!.accept();
             expect(hub.isConnected()).toBe(true);
             hub.close();

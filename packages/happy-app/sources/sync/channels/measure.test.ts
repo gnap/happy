@@ -79,6 +79,13 @@ describe('the channel links the header draws', () => {
         expect(linkOf({ daemonSockets: { 'machine-1:lan': socket('lan', 'live') } }, 'lan')).toBe('connected');
     });
 
+    it('keeps drawing the LAN as connecting while a socket is rebuilt after a move', () => {
+        // Clearing the old sightings is part of handling a network move; the fresh sockets are
+        // still opening, and the channel should read as connecting rather than vanish.
+        expect(linkOf({ daemonSockets: { 'machine-1:lan': socket('lan', 'opening') } }, 'lan')).toBe('connecting');
+        expect(linkOf({ daemonSockets: { 'machine-1:lan': socket('lan', 'retrying') } }, 'lan')).toBe('connecting');
+    });
+
     it('draws the relay by the hub, not by the machines it carries', () => {
         // While it is switched on and not yet reached, the App is trying, which is the blue.
         expect(linkOf({ relayHubConnected: false }, 'relay')).toBe('connecting');

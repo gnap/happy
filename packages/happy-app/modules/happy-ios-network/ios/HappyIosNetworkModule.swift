@@ -17,12 +17,29 @@ private final class HappyIosPathMonitor {
   private var constrained = false
   private var route: String?
   private var moves = 0
+  private var lastSignature: String?
+  private var observers: [UUID: ([String: Any]) -> Void] = [:]
 
   private init() {
     monitor.pathUpdateHandler = { [weak self] path in
       self?.update(path)
     }
     monitor.start(queue: queue)
+  }
+
+  /// Watch for path changes. The callback runs on the main queue because it forwards to JS.
+  func addObserver(_ observer: @escaping ([String: Any]) -> Void) -> UUID {
+    let token = UUID()
+    lock.lock()
+    observers[token] = observer
+    lock.unlock()
+    return token
+  }
+
+  func removeObserver(_ token: UUID) {
+    lock.lock()
+    observers.removeValue(forKey: token)
+    lock.unlock()
   }
 
   private func update(_ path: NWPath) {
@@ -53,19 +70,40 @@ private final class HappyIosPathMonitor {
     self.interface = interface
     expensive = path.isExpensive
     constrained = path.isConstrained
+    let snapshot = snapshotLocked()
+    let signature = "\(satisfied)|\(interface)|\(route ?? "")|\(expensive)|\(constrained)|\(moves)"
+    let changed = lastSignature != nil && lastSignature != signature
+    lastSignature = signature
+    let callbacks = changed ? Array(observers.values) : []
     lock.unlock()
+
+    // NWPathMonitor fires an initial snapshot and then on every path change. Only a real change is
+    // forwarded: the receiver treats each one as a TCP-invalidating move, and replaying the same
+    // state would reset every live socket for nothing.
+    if !callbacks.isEmpty {
+      DispatchQueue.main.async {
+        for callback in callbacks {
+          callback(snapshot)
+        }
+      }
+    }
   }
 
-  func snapshot() -> [String: Any] {
-    lock.lock()
-    defer { lock.unlock() }
+  private func snapshotLocked() -> [String: Any] {
     return [
       "satisfied": satisfied,
       "interface": interface,
       "expensive": expensive,
       "constrained": constrained,
       "moves": moves,
+      "route": route ?? "",
     ]
+  }
+
+  func snapshot() -> [String: Any] {
+    lock.lock()
+    defer { lock.unlock() }
+    return snapshotLocked()
   }
 }
 
@@ -123,16 +161,24 @@ public final class HappyIosNetworkModule: Module {
   private var configured = false
   private var appliedEnabled = false
   private let pathMonitor = HappyIosPathMonitor.shared
+  private var pathObserver: UUID?
+
+  deinit {
+    if let token = pathObserver {
+      pathMonitor.removeObserver(token)
+    }
+  }
 
   public func definition() -> ModuleDefinition {
     Name("HappyIosNetwork")
-    Events("onWebSocketEvent")
+    Events("onWebSocketEvent", "onPathChange")
 
     // Called synchronously from the JS bootstrap before the sync engine starts.
     // The RN HTTP handler reads its session configuration lazily, so this must
     // run before the first fetch / XHR. Changing it later requires restart.
     Function("configure") { (enabled: Bool) -> [String: Any] in
-      self.configure(enabled: enabled)
+      self.observePathIfNeeded()
+      return self.configure(enabled: enabled)
     }
 
     Function("getState") { () -> [String: Any] in
@@ -170,6 +216,26 @@ public final class HappyIosNetworkModule: Module {
   }
 
   // MARK: - Global NSURLSession policy
+
+  private func observePathIfNeeded() {
+    lock.lock()
+    let alreadyObserving = pathObserver != nil
+    lock.unlock()
+    if alreadyObserving {
+      return
+    }
+    let token = pathMonitor.addObserver { [weak self] snapshot in
+      self?.sendEvent("onPathChange", snapshot)
+    }
+    lock.lock()
+    if pathObserver == nil {
+      pathObserver = token
+      lock.unlock()
+    } else {
+      lock.unlock()
+      pathMonitor.removeObserver(token)
+    }
+  }
 
   private func configure(enabled: Bool) -> [String: Any] {
     lock.lock()
