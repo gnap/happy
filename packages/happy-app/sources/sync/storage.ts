@@ -26,7 +26,7 @@ import { channelLinks } from './channelLinks';
 import { enabledChannels } from '@/utils/enabledChannels';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { channelDrivers, type ChannelState } from './channels/measure';
-import { candidateFailed as candidateFailedAt, candidateKey, candidateSucceeded, rearmAll, type CandidateHealth } from './channels/health';
+import { candidateFailed as candidateFailedAt, candidateKey, candidateRearmed, candidateSucceeded, rearmAll, type CandidateHealth } from './channels/health';
 import type { ChannelDriver, ChannelLinkState, SessionReach } from './channels/types';
 import { resolveSessionReach } from './channels/resolve';
 import { KeyedStore, shallowEqual, useAllKeyedValues, useKeyedSelector, useKeyedValue, ValueStore, useValueStore } from './live';
@@ -603,6 +603,26 @@ function sameMachines(previous: Record<string, Machine>, next: Record<string, Ma
         if (!nextMachine || !sameMachine(previous[id], nextMachine)) return false;
     }
     return true;
+}
+
+/** Re-arm every LAN address recorded for one machine, when fresh evidence that it is present arrives. */
+function rearmMachineLanCandidates(
+    health: Record<string, CandidateHealth>,
+    machineId: string,
+    now: number,
+): Record<string, CandidateHealth> | null {
+    const prefix = `${machineId}|lan|`;
+    let changed = false;
+    const next = { ...health };
+    for (const [key, value] of Object.entries(health)) {
+        if (!key.startsWith(prefix)) continue;
+        const rearmed = candidateRearmed(value, now);
+        if (rearmed !== value) {
+            next[key] = rearmed;
+            changed = true;
+        }
+    }
+    return changed ? next : null;
 }
 
 /**
@@ -2315,10 +2335,24 @@ export const storage = create<StorageState>()((set, get) => {
                 return state;
             }
 
+            // A machine the server just saw come online is fresh evidence for its published LAN
+            // address too: re-arm a previously demoted candidate so it gets one honest attempt.
+            let candidateHealth = state.candidateHealth;
+            let healthChanged = false;
+            for (const [machineId, machine] of Object.entries(mergedMachines)) {
+                if (machine.active !== true || state.machines[machineId]?.active === true) continue;
+                const nextHealth = rearmMachineLanCandidates(candidateHealth, machineId, Date.now());
+                if (nextHealth) {
+                    candidateHealth = nextHealth;
+                    healthChanged = true;
+                }
+            }
+
             // The derived subscription rebuilds sessionListViewData for this machines change.
             return {
                 ...state,
                 machines: mergedMachines,
+                ...(healthChanged ? { candidateHealth } : {}),
             };
         }),
         setDaemonSocketStatus: (id, status) => set((state) => {
@@ -2414,10 +2448,26 @@ export const storage = create<StorageState>()((set, get) => {
                     next[id] = sighting;
                 }
             }
+            let candidateHealth = state.candidateHealth;
+            let healthChanged = false;
             for (const sighting of sightings) {
+                const prior = state.lanSightings[sighting.machineId];
+                const fresh = prior === undefined
+                    || now - prior.at >= LAN_SIGHTING_TTL_MS
+                    || prior.baseUrl !== sighting.baseUrl;
                 next[sighting.machineId] = sighting;
+                if (!fresh) continue;
+                const nextHealth = rearmMachineLanCandidates(candidateHealth, sighting.machineId, now);
+                if (nextHealth) {
+                    candidateHealth = nextHealth;
+                    healthChanged = true;
+                }
             }
-            return { ...state, lanSightings: next };
+            return {
+                ...state,
+                lanSightings: next,
+                ...(healthChanged ? { candidateHealth } : {}),
+            };
         }),
         applyDaemonVersion: (machineId: string, versions: { running: string; onDisk: string | null; restartRequired: boolean } | null) => set((state) => {
             const at = Date.now();

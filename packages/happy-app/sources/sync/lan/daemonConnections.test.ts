@@ -188,6 +188,28 @@ describe('DaemonConnections', () => {
         expect(manager.current('m1', 'lan')?.baseUrl).toBe('http://10.0.0.9:55673');
     });
 
+    it('ignores a failed open for a target dropped while opening', async () => {
+        const unusable: string[] = [];
+        const logs: string[] = [];
+        const resolvers: ((handle: LanSocketHandle | null) => void)[] = [];
+        const manager = new DaemonConnections({
+            open: () => new Promise<LanSocketHandle | null>((resolve) => resolvers.push(resolve)),
+            onUpdate: () => {},
+            onDelivered: () => {},
+            onAddressUnusable: (t) => { unusable.push(t.baseUrl); },
+            onStateChange: () => {},
+            log: (message) => { logs.push(message); },
+            retryDelayMs: () => 1,
+        });
+        manager.want(target());
+        manager.unwant('m1:lan', 'machine went offline');
+        resolvers[0](null);
+        await tick();
+        expect(unusable).toEqual([]);
+        expect(logs).toEqual([]);
+        expect(manager.current('m1', 'lan')).toBeNull();
+    });
+
     it('closes a connection that arrives after the route stopped being wanted', async () => {
         const { manager, opens } = makeManager();
         manager.want(target());

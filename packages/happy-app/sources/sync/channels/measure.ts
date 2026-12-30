@@ -301,8 +301,16 @@ function lanDriver(state: ChannelState): ChannelDriver {
         // capable-but-quiet, which is what the two together mean.
         endpoints: (machineId, now, options) => asEndpoints(candidatesFor(state, machineId, now, ['lan'], options)),
         // A socket is what turns a claimed address into a proven one, so this is the best address
-        // even when nothing has answered there yet — that is the point of opening it.
-        socketTarget: (machineId, now) => asEndpoints(candidatesFor(state, machineId, now, ['lan']))[0] ?? null,
+        // even when nothing has answered there yet — that is the point of opening it. Once a
+        // published address has been demoted, stop opening sockets at it until fresh evidence
+        // (an mDNS sighting, a new endpoint, a network change) re-arms it: retrying a stale
+        // published LAN address forever is noise, not discovery.
+        socketTarget: (machineId, now) => {
+            const target = candidatesFor(state, machineId, now, ['lan']).find((candidate) =>
+                candidate.source !== 'published'
+                || state.candidateHealth[candidateKey(machineId, 'lan', candidate.baseUrl)]?.phase !== 'down');
+            return target ? asEndpoints([target])[0] ?? null : null;
+        },
         accepts: (operation, machineId, now) =>
             DAEMON_OPERATIONS.has(operation) && candidatesFor(state, machineId, now, ['lan']).length > 0,
         // A machine can serve its own sessions: read them, take a message, restart a process, start
