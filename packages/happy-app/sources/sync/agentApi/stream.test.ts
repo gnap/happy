@@ -152,6 +152,47 @@ describe('AgentApiEventStream', () => {
         stream.close();
     });
 
+    it('closes a live stream without leaving an unhandled AbortError from reader.cancel()', async () => {
+        const abortError = new DOMException('The operation was aborted.', 'AbortError');
+        let onLive!: () => void;
+        const live = new Promise<void>((resolve) => { onLive = resolve; });
+        const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+            let closed = false;
+            const body = new ReadableStream<Uint8Array>({
+                start(controller) {
+                    init?.signal?.addEventListener('abort', () => {
+                        if (closed) return;
+                        closed = true;
+                        try { controller.error(abortError); } catch { /* already closed */ }
+                    }, { once: true });
+                },
+                cancel() {
+                    closed = true;
+                },
+            });
+            return new Response(body, {
+                status: 200,
+                headers: { 'content-type': 'text/event-stream' },
+            });
+        }) as unknown as AgentApiFetch;
+        const rejections: unknown[] = [];
+        const onUnhandled = (reason: unknown) => { rejections.push(reason); };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            const stream = new AgentApiEventStream(options({
+                fetchImpl,
+                onLive: () => onLive(),
+            }));
+            stream.start();
+            await live;
+            stream.close();
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            expect(rejections).toEqual([]);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
     it('does not let an aborted attempt retry over a fresh reconnect', async () => {
         let calls = 0;
         const sockets: Array<ReturnType<typeof streamResponse>> = [];
