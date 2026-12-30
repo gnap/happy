@@ -59,6 +59,12 @@ const mocks = vi.hoisted(() => {
     mockNotifyDaemonSessionStarted: vi.fn(async () => ({ error: null })),
     mockResolveDaemonProfile: vi.fn(async () => null),
     mockStartHappyServer: vi.fn(),
+    mockBridgeConstructor: vi.fn(),
+    mockBridgeStart: vi.fn(),
+    mockBridgeStop: vi.fn(async () => {}),
+    mockBridgeTurnStarted: vi.fn(),
+    mockBridgeTurnCompleted: vi.fn(),
+    mockBridgeTurnFailed: vi.fn(),
     mockProjectPath: vi.fn(() => '/tmp/happy'),
     mockSetBackend: vi.fn(),
     mockKillRegister: vi.fn((_rpc: unknown, handler: () => Promise<void>) => {
@@ -122,6 +128,22 @@ vi.mock('@/claude/registerKillSessionHandler', () => ({
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
   startHappyServer: mocks.mockStartHappyServer,
+}));
+
+vi.mock('@/bridge/adapter', () => ({
+  BridgeSessionAdapter: class MockBridgeSessionAdapter {
+    token: string | null = 'bridge-token';
+
+    constructor(options: any) {
+      mocks.mockBridgeConstructor(options);
+    }
+
+    start = mocks.mockBridgeStart;
+    stop = mocks.mockBridgeStop;
+    turnStarted = mocks.mockBridgeTurnStarted;
+    turnCompleted = mocks.mockBridgeTurnCompleted;
+    turnFailed = mocks.mockBridgeTurnFailed;
+  },
 }));
 
 vi.mock('@/projectPath', () => ({
@@ -447,6 +469,112 @@ describe('runAcp', () => {
     });
 
     mocks.backendState.releasePrompt?.();
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
+  it('registers Antigravity with the bridge and queues inbound turns through ACP', async () => {
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      expect(mocks.mockStartHappyServer).toHaveBeenCalled();
+    });
+
+    const serverOptions = mocks.mockStartHappyServer.mock.calls[0][1] as any;
+    const adapterOptions = mocks.mockBridgeConstructor.mock.calls[0][0];
+    expect(adapterOptions).toMatchObject({
+      peerId: expect.any(String),
+      agent: 'agy',
+      inboundUrl: 'http://127.0.0.1:9876',
+      directory: process.cwd(),
+    });
+    expect(serverOptions.bridge).toMatchObject({ peerId: adapterOptions.peerId });
+    expect(mocks.mockBridgeStart).toHaveBeenCalledTimes(1);
+
+    const turn = {
+      msgId: 'bridge-msg-1',
+      from: { peerId: 'claude-peer', agent: 'claude', directory: '/repo' },
+      text: 'Check the build',
+    };
+    const accepted = await serverOptions.bridge.onTurn(turn);
+    expect(accepted).toEqual({ accepted: true, queued: true });
+    const duplicate = await serverOptions.bridge.onTurn(turn);
+    expect(duplicate).toEqual({ accepted: true, queued: false });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+      expect(mocks.mockBridgeTurnCompleted).toHaveBeenCalledWith('bridge-msg-1');
+    });
+    expect(mocks.backendState.prompts[0].prompt).toContain(
+      '[Happy bridge] message bridge-msg-1 from claude at /repo (peer claude-peer).'
+    );
+    expect(mocks.backendState.prompts[0].prompt).toContain('Check the build');
+    expect(mocks.mockBridgeTurnStarted).toHaveBeenCalledWith('bridge-msg-1');
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.prompts).toHaveLength(1);
+    expect(mocks.mockBridgeStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed bridge turn when its Antigravity turn is cancelled', async () => {
+    mocks.backendState.holdPrompt = true;
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      expect(mocks.mockStartHappyServer).toHaveBeenCalled();
+    });
+    const serverOptions = mocks.mockStartHappyServer.mock.calls[0][1] as any;
+    await serverOptions.bridge.onTurn({
+      msgId: 'bridge-msg-2',
+      from: { peerId: 'claude-peer', agent: 'claude' },
+      text: 'Cancel me',
+    });
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.sessionHandlers.get('abort')!({});
+    mocks.backendState.releasePrompt?.();
+
+    await vi.waitFor(() => {
+      expect(mocks.mockBridgeTurnFailed).toHaveBeenCalledWith('bridge-msg-2', 'agy turn cancelled');
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
+  it('does not attach non-Antigravity ACP runners to the bridge', async () => {
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'opencode',
+      command: 'opencode',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      expect(mocks.mockStartHappyServer).toHaveBeenCalled();
+    });
+    const serverOptions = mocks.mockStartHappyServer.mock.calls[0][1] as any;
+    expect(serverOptions.bridge).toBeUndefined();
+    expect(mocks.mockBridgeConstructor).not.toHaveBeenCalled();
+    expect(mocks.mockBridgeStart).not.toHaveBeenCalled();
+
     await mocks.getKillHandler()!();
     await runPromise;
   });

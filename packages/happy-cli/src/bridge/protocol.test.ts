@@ -43,6 +43,11 @@ describe('parseBridgeInboundTurn', () => {
         expect(parseBridgeInboundTurn(happy)).toEqual(happy);
     });
 
+    it('accepts an Antigravity peer', () => {
+        const agy = { ...TURN, from: { peerId: 'agy-1', agent: 'agy' } };
+        expect(parseBridgeInboundTurn(agy)).toEqual(agy);
+    });
+
     it('rejects a turn without an id, a sender or text', () => {
         expect(parseBridgeInboundTurn({ from: TURN.from, text: 'x' })).toBeNull();
         expect(parseBridgeInboundTurn({ msgId: 'm-1', text: 'x' })).toBeNull();

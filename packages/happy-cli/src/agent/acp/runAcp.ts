@@ -23,6 +23,10 @@ import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
@@ -974,6 +978,23 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let sawModes = false;
   let sawModels = false;
 
+  const bridgeTurns = createBridgeTurnDeduper();
+  let bridgeAdapter: BridgeSessionAdapter | null = null;
+  const enqueueBridgeTurn = (turn: BridgeInboundTurn): boolean => {
+    if (!bridgeTurns.isNew(turn.msgId)) {
+      logger.debug(`[${opts.agentName}] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+      return false;
+    }
+    const mode: AcpSwitchMode = {
+      permissionMode: currentPermissionMode,
+      model: currentModel,
+      effort: currentEffort,
+    };
+    messageQueue.pushIsolated(formatBridgeTurnText(turn), mode, { bridgeTurn: turn });
+    logger.debug(`[${opts.agentName}] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+    return true;
+  };
+
   const happyServer = await startHappyServer(() => session, {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => userMessageHandler?.(message),
@@ -987,7 +1008,23 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       machineId: metadata.machineId,
       host: metadata.host,
     })),
+    ...(isAntigravity ? {
+      bridge: {
+        peerId: sessionTag,
+        getToken: () => bridgeAdapter?.token ?? null,
+        onTurn: async (turn: BridgeInboundTurn) => ({ accepted: true, queued: enqueueBridgeTurn(turn) }),
+      },
+    } : {}),
   });
+  if (isAntigravity) {
+    bridgeAdapter = new BridgeSessionAdapter({
+      peerId: sessionTag,
+      agent: 'agy',
+      inboundUrl: happyServer.url,
+      directory: process.cwd(),
+    });
+    bridgeAdapter.start();
+  }
   const mcpServers = {
     happy: {
       // Launch through the current runtime, not the script's `#!/usr/bin/env node` shebang:
@@ -1771,6 +1808,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         break;
       }
 
+      const bridgeTurn = readBridgeTurnMeta(batch.meta);
+      if (bridgeTurn) {
+        bridgeAdapter?.turnStarted(bridgeTurn.msgId);
+      }
+
       try {
         await applyProfileChangeIfNeeded(batch.mode);
         if (!acpSessionId) {
@@ -1778,6 +1820,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         }
       } catch (error) {
         logAcp('error', `Profile change failed for ${opts.agentName}: ${error instanceof Error ? error.message : String(error)}`);
+        if (bridgeTurn) {
+          bridgeAdapter?.turnFailed(bridgeTurn.msgId, error instanceof Error ? error.message : String(error));
+        }
         sendEnvelopes(sessionManager.startTurn());
         sendEnvelopes(sessionManager.endTurn('failed'));
         await session.flush().catch(() => {});
@@ -1833,6 +1878,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         sendEnvelopes(sessionManager.endTurn('completed'));
         await session.flush();
         session.sendSessionEvent({ type: 'ready' });
+        if (bridgeTurn) {
+          bridgeAdapter?.turnCompleted(bridgeTurn.msgId);
+        }
         if (verbose) {
           logAcp('muted', `Outgoing prompt completion from ${opts.agentName}`);
         }
@@ -1845,6 +1893,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           antigravityBackgroundTasks?.clear();
           sendEnvelopes(sessionManager.endTurn('cancelled'));
           await session.flush().catch(() => {});
+          if (bridgeTurn) {
+            bridgeAdapter?.turnFailed(bridgeTurn.msgId, `${opts.agentName} turn cancelled`);
+          }
           try {
             backend.offMessage?.(onBackendMessage);
             await backend.dispose();
@@ -1861,6 +1912,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         }
         antigravityBackgroundTasks?.clear();
         sendEnvelopes(sessionManager.endTurn('failed'));
+        if (bridgeTurn) {
+          bridgeAdapter?.turnFailed(bridgeTurn.msgId, error instanceof Error ? error.message : String(error));
+        }
         await session.flush();
         session.sendSessionEvent({ type: 'ready' });
         logAcp('error', `Prompt error from ${opts.agentName}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1887,6 +1941,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
     backend.offMessage?.(onBackendMessage);
     await backend.dispose();
+
+    if (bridgeAdapter) {
+      try {
+        await bridgeAdapter.stop();
+      } catch (error) {
+        logger.debug(`[${opts.agentName}] Failed to stop bridge adapter:`, error);
+      }
+      bridgeAdapter = null;
+    }
 
     try {
       happyServer.stop();

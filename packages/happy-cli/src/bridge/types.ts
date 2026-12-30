@@ -7,7 +7,7 @@
  * any pairing record.
  */
 
-export const BRIDGE_AGENTS = ['claude', 'codex', 'cursor', 'gemini', 'happy-agent'] as const;
+export const BRIDGE_AGENTS = ['claude', 'codex', 'cursor', 'gemini', 'agy', 'happy-agent'] as const;
 
 export type BridgeAgent = (typeof BRIDGE_AGENTS)[number];
 
