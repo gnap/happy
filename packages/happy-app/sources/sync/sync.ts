@@ -9075,7 +9075,7 @@ class Sync {
             // local-first row may not have its metadata/key yet — the directory/machine pair is
             // still enough to show it and route LAN reads, and a later roster fills the rest.
             const displayMetadata = metadata
-                ?? ({ path: summary.directory, host: '', machineId: summary.machineId } as unknown as Metadata);
+                ?? ({ path: summary.directory ?? '', host: '', machineId: summary.machineId } as unknown as Metadata);
             created.push({
                 id,
                 ...(uid ? { sessionUid: uid } : {}),
@@ -9301,7 +9301,7 @@ class Sync {
                 // server's record, not a place this machine runs anything. The server's own list
                 // can still name it, and the row appears once that arrives.
                 if (!owner) continue;
-                metadata = { path: summary.directory, host: '', machineId } as any;
+                metadata = { path: summary.directory ?? '', host: '', machineId } as any;
             }
             const at = summary.lastHeartbeat ?? now;
             const active = owner ? summary.isAlive : (existing?.active ?? summary.isAlive);

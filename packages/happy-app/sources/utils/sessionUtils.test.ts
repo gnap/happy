@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/sync/storageTypes';
 import { resolveSessionState } from './sessionDisplayState';
+vi.mock('@/sync/storage', () => ({
+    useResolvedPermissionIds: () => new Set<string>(),
+    useSessionOnline: () => true,
+    useSessionRuntimeEntry: () => undefined,
+}));
+vi.mock('@/text', () => ({
+    t: (key: string) => key,
+}));
+
+import { getSessionName, getSessionSubtitle } from './sessionUtils';
+import { t } from '@/text';
 
 function session(overrides: Partial<Session> = {}): Session {
     const now = Date.now();
@@ -144,5 +155,26 @@ describe('resolveSessionState', () => {
             hasPermissions: false,
             runtimeDisplay: undefined,
         })).toBe('restarting');
+    });
+});
+
+describe('session metadata without a path', () => {
+    it('names and subtitles a daemon roster row without crashing', () => {
+        const sparse = session({
+            metadata: { host: '', machineId: 'machine-1' } as Session['metadata'],
+        });
+        expect(getSessionName(sparse)).toBe(t('status.unknown'));
+        expect(getSessionSubtitle(sparse)).toBe(t('status.unknown'));
+    });
+
+    it('still prefers a summary or branch when present', () => {
+        const summary = session({
+            metadata: { summary: { text: 'Named elsewhere' } } as Session['metadata'],
+        });
+        const branch = session({
+            metadata: { branchName: 'feat/x' } as Session['metadata'],
+        });
+        expect(getSessionName(summary)).toBe('Named elsewhere');
+        expect(getSessionSubtitle(branch)).toBe('⎇ feat/x');
     });
 });
