@@ -215,4 +215,40 @@ describe('listSessionsOverLan', () => {
 
         expect(answers).toEqual([{ machineId: 'm1', via: 'lan', baseUrl: LAN, ...sessions(['lan-after-relay-failure']) }]);
     });
+
+    it('starts relay requests without waiting for LAN discovery to finish', async () => {
+        let resolveDiscovery!: (value: { machineId: string; host: string; port: number; baseUrl: string; at: number }[]) => void;
+        discoverMachines.mockReturnValue(new Promise((resolve) => { resolveDiscovery = resolve; }));
+        authenticate.mockResolvedValue({ token: 't', expiresAt: Date.now() + 90_000 });
+        fetchSessions.mockResolvedValue(sessions(['relay-first']));
+
+        const pending = roster({
+            browseLan: true,
+            relays: [{ machineId: 'm1', baseUrl: RELAY }],
+        });
+
+        await vi.waitFor(() => expect(authenticate).toHaveBeenCalledWith(RELAY, key));
+        resolveDiscovery([]);
+        await expect(pending).resolves.toEqual([
+            { machineId: 'm1', via: 'relay', baseUrl: RELAY, ...sessions(['relay-first']) },
+        ]);
+    });
+
+    it('lets a browsed LAN answer win over a relay that never answers', async () => {
+        discoverMachines.mockResolvedValue([
+            { machineId: 'm1', host: 'spark.local', port: 55673, baseUrl: OTHER, at: Date.now() },
+        ]);
+        authenticate.mockResolvedValue({ token: 't', expiresAt: Date.now() + 90_000 });
+        fetchSessions.mockImplementation(async (baseUrl: string) => {
+            if (baseUrl === RELAY) return await new Promise<never>(() => {});
+            return sessions(['lan-wins']);
+        });
+
+        const answers = await roster({
+            browseLan: true,
+            relays: [{ machineId: 'm1', baseUrl: RELAY }],
+        });
+
+        expect(answers).toEqual([{ machineId: 'm1', via: 'lan', baseUrl: OTHER, ...sessions(['lan-wins']) }]);
+    });
 });
