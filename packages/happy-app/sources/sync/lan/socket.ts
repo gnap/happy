@@ -33,6 +33,11 @@ type LanSocketFrame = {
 /** An upgrade that has not completed by now is not going to be useful this tick. */
 const LAN_SOCKET_OPEN_TIMEOUT_MS = 5_000;
 
+export type LanSnapshotKnownVersions = Record<string, {
+    metadataVersion?: number;
+    agentStateVersion?: number;
+}>;
+
 export type LanSocketHandle = {
     baseUrl: string;
     /**
@@ -138,6 +143,15 @@ export async function openLanSocket(options: {
      */
     onBeat?: () => void;
     /**
+     * Reads the session state versions this device already holds for the target machine.
+     *
+     * Supplying it opts into the deferred/delta snapshot handshake: the daemon waits for the
+     * reader's version map and only sends metadata/agentState whose version moved. An older
+     * daemon ignores the query and still pushes a full snapshot, which this reader handles
+     * unchanged.
+     */
+    snapshotKnown?: () => LanSnapshotKnownVersions;
+    /**
      * How to reach the daemon at this path, when it is not a plain WebSocket to `baseUrl`.
      *
      * The relay is one connection for every machine, so a socket to a machine behind it is a stream
@@ -173,7 +187,8 @@ export async function openLanSocket(options: {
 
     const proof = await lanProofFor(options.machineKey, nonce);
     const path = '/lan/socket';
-    const query = `?nonce=${encodeURIComponent(nonce)}&proof=${encodeURIComponent(proof)}`;
+    const query = `?nonce=${encodeURIComponent(nonce)}&proof=${encodeURIComponent(proof)}`
+        + (options.snapshotKnown ? '&snapshot=deferred' : '');
     // A real WebSocket satisfies the transport this speaks (a cast only because the DOM type's
     // event handlers are narrower than the four lines of the surface used here).
     const socket: SocketLike | null = options.connect
@@ -234,6 +249,25 @@ export async function openLanSocket(options: {
     socket.onerror = () => {
         // An error is followed by a close; reporting both would double-count the same drop.
     };
+    if (options.snapshotKnown) {
+        let known: LanSnapshotKnownVersions = {};
+        try {
+            known = options.snapshotKnown();
+        } catch {
+            /* Fall back to asking for everything rather than leaving a deferred reader waiting. */
+        }
+        try {
+            // Sent after open (and after the relay stream's probe pong), because the deferred
+            // snapshot is a request rather than an initial push. A daemon that predates this
+            // ignores the unknown frame; it already pushed its snapshot at the upgrade.
+            socket.send(JSON.stringify({
+                event: 'snapshot',
+                payload: { known },
+            }));
+        } catch {
+            /* The close/error handlers already report a socket that cannot write. */
+        }
+    }
 
     return {
         baseUrl: options.baseUrl,

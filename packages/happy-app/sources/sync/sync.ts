@@ -587,6 +587,50 @@ class Sync {
     }
 
     /**
+     * The metadata/agentState versions this device already holds for a machine's sessions.
+     *
+     * Sent with a deferred LAN socket snapshot so the daemon skips state the App already has.
+     * Keyed by every address the row can have on the daemon — row id, server id, lineage uid and
+     * daemon tag — because a local-first row is keyed by its uid while server-first rows use the
+     * server id. A session whose metadata has no machine id is left out rather than guessed:
+     * missing it only means the daemon sends that one row's full state.
+     */
+    private knownSessionStateVersionsFor(machineId: string): Record<string, {
+        metadataVersion?: number;
+        agentStateVersion?: number;
+    }> {
+        const known: Record<string, { metadataVersion?: number; agentStateVersion?: number }> = {};
+        const offer = (key: string | undefined, metadataVersion: number | undefined, agentStateVersion: number | undefined): void => {
+            if (!key) return;
+            const entry = known[key] ?? {};
+            if (metadataVersion !== undefined && metadataVersion > (entry.metadataVersion ?? -1)) {
+                entry.metadataVersion = metadataVersion;
+            }
+            if (agentStateVersion !== undefined && agentStateVersion > (entry.agentStateVersion ?? -1)) {
+                entry.agentStateVersion = agentStateVersion;
+            }
+            if (entry.metadataVersion !== undefined || entry.agentStateVersion !== undefined) {
+                known[key] = entry;
+            }
+        };
+        for (const session of Object.values(getSessions())) {
+            if (session.metadata?.machineId !== machineId) {
+                continue;
+            }
+            const metadataVersion = session.metadata ? session.metadataVersion : undefined;
+            const agentStateVersion = session.agentState ? session.agentStateVersion : undefined;
+            if (metadataVersion === undefined && agentStateVersion === undefined) {
+                continue;
+            }
+            offer(session.id, metadataVersion, agentStateVersion);
+            offer(session.serverSessionId, metadataVersion, agentStateVersion);
+            offer(session.sessionUid, metadataVersion, agentStateVersion);
+            offer(session.daemonTag, metadataVersion, agentStateVersion);
+        }
+        return known;
+    }
+
+    /**
      * The one connection per daemon route, and the only thing in the App that opens or closes one.
      * Everything here says what it wants; the manager makes that true (see `daemonConnections`).
      */
@@ -594,6 +638,7 @@ class Sync {
         open: (target, handlers) => openLanSocket({
             baseUrl: target.baseUrl,
             machineKey: target.machineKey,
+            snapshotKnown: () => this.knownSessionStateVersionsFor(target.machineId),
             // A machine behind the relay is reached on the hub's one connection, as a stream the
             // relay routes to that machine. The protocol is identical — same upgrade path, same
             // frames — because the transport is the only thing that differs.
