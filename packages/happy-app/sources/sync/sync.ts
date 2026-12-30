@@ -4279,6 +4279,10 @@ class Sync {
             clearTimeout(this.relayRosterConfirmTimer);
             this.relayRosterConfirmTimer = null;
         }
+        if (this.relaySocketsSettleTimer) {
+            clearTimeout(this.relaySocketsSettleTimer);
+            this.relaySocketsSettleTimer = null;
+        }
         this.reconnectedCleanup?.();
         this.reconnectedCleanup = null;
         this.appStateSubscription?.remove();
@@ -4659,8 +4663,12 @@ class Sync {
     private readonly syncStartedAt = Date.now();
     /** Keep relay roster confirmation off the startup relay load; first paint waits on none of it. */
     private static readonly STARTUP_SETTLE_MS = 10_000;
+    /** Let the per-machine relay sockets settle before the direct roster read shares the relay. */
+    private static readonly RELAY_ROSTER_CONFIRM_DELAY_MS = 15_000;
     /** The delayed direct relay read that confirms revision and tombstones after startup. */
     private relayRosterConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Opens the per-machine relay sockets after startup; first paint uses directory/server/LAN. */
+    private relaySocketsSettleTimer: ReturnType<typeof setTimeout> | null = null;
     /**
      * A roster read queued because a machine said its log moved.
      *
@@ -9436,7 +9444,7 @@ class Sync {
     private scheduleRelayRosterConfirm(): void {
         if (this.relayRosterConfirmTimer) return;
         const elapsed = Date.now() - this.syncStartedAt;
-        const delay = Math.max(1_000, Sync.STARTUP_SETTLE_MS - elapsed);
+        const delay = Math.max(1_000, Sync.RELAY_ROSTER_CONFIRM_DELAY_MS - elapsed);
         this.relayRosterConfirmTimer = setTimeout(() => {
             this.relayRosterConfirmTimer = null;
             void this.confirmRelayRoster().catch((error) => {
@@ -9444,6 +9452,26 @@ class Sync {
             });
         }, delay);
         (this.relayRosterConfirmTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    /**
+     * Opens the per-machine relay sockets after startup settles.
+     *
+     * During startup the relay hub's directory, the server channel and the LAN socket already
+     * carry the state first paint draws. Opening a stream per machine at the same time adds a
+     * challenge each, an `open` frame each and a full daemon snapshot per stream — hundreds of
+     * kilobytes through the hub — before the user has chosen a conversation. The LAN and any
+     * visible session's machine stay immediate; the rest open here.
+     */
+    private scheduleRelaySocketsAfterSettle(): void {
+        if (this.relaySocketsSettleTimer) return;
+        const elapsed = Date.now() - this.syncStartedAt;
+        const delay = Math.max(1_000, Sync.STARTUP_SETTLE_MS - elapsed);
+        this.relaySocketsSettleTimer = setTimeout(() => {
+            this.relaySocketsSettleTimer = null;
+            this.reconcileDaemonSockets();
+        }, delay);
+        (this.relaySocketsSettleTimer as unknown as { unref?: () => void }).unref?.();
     }
 
     private async confirmRelayRoster(): Promise<void> {
@@ -11038,6 +11066,25 @@ class Sync {
                 void this.ensureMachineIdentityFromLan(machineId);
             }
         }
+        // Keep the per-machine relay sockets off the startup relay load when the server channel
+        // is there to carry pushes. A visible conversation, a pending outbox write, a disabled
+        // server channel or an already-open stream keeps its relay socket immediate; the rest
+        // open after the startup settle window.
+        const serverEnabled = channelEnabled(this.channelPriority(), 'server');
+        const visibleMachineId = this.currentVisibleSessionId
+            ? getSession(this.currentVisibleSessionId)?.metadata?.machineId
+            : undefined;
+        const pendingOutboxMachines = new Set<string>();
+        const deferRelaySockets = this.isStartupSettling()
+            && serverEnabled
+            && (state.socketStatus === 'connecting' || state.socketStatus === 'connected');
+        if (deferRelaySockets) {
+            for (const entry of Object.values(state.outbox)) {
+                if (entry.status !== 'sending') continue;
+                const machineId = getSession(entry.sessionId)?.metadata?.machineId;
+                if (machineId) pendingOutboxMachines.add(machineId);
+            }
+        }
         const targets = new Map<string, DaemonTarget>();
         const add = (machineId: string, route: DaemonRoute, baseUrl: string) => {
             // The relay directory is the relay's own answer about what it holds. A machine with a
@@ -11050,6 +11097,13 @@ class Sync {
                     ? machineId in state.relayDirectory
                     : this.relayDirectoryKnownIds.size === 0 || this.relayDirectoryKnownIds.has(machineId);
                 if (!allowed) {
+                    return;
+                }
+                if (deferRelaySockets
+                    && machineId !== visibleMachineId
+                    && !pendingOutboxMachines.has(machineId)
+                    && !state.daemonSockets[`${machineId}:relay`]) {
+                    this.scheduleRelaySocketsAfterSettle();
                     return;
                 }
             }
