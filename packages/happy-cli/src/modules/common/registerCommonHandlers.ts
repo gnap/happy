@@ -131,6 +131,13 @@ export interface SpawnSessionOptions {
     /** Start the session in the user's desktop session (Happy Sidecar), not the daemon's domain. */
     requiresDesktop?: boolean;
     token?: string;
+    /**
+     * The selected profile. The daemon resolves it from its vault before starting the process;
+     * `environmentVariables` below is only the fallback for a vault that cannot answer.
+     */
+    profileId?: string | null;
+    /** True when `environmentVariables` carries the caller's deliberate profile fallback. */
+    profileEnvFallback?: boolean;
     environmentVariables?: {
         // Anthropic Claude API configuration
         ANTHROPIC_BASE_URL?: string;        // Custom API endpoint (overrides default)

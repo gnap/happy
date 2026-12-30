@@ -40,6 +40,7 @@ import { basename, dirname, extname, join, resolve } from 'path';
 import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
+import { normalizeWorkspaceDirectory } from '@/utils/userPath';
 import { stripProfileManagedEnv } from '@/utils/profileEnv';
 import { fetchSessionProfileMeta, recoverProfileWithVault, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
@@ -66,7 +67,7 @@ import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './s
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
 import { BUILD_VERSION } from '../version';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { persistSessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
+import { persistSessionKey, readLegacySessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
 import { detectWorktree } from '@/utils/createSessionMetadata';
 import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
@@ -79,11 +80,12 @@ import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublish
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { getProviderUsage } from '@/usage/providerUsage';
+import { getProviderUsage, observeProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
 import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
 import { directoryRows, type DirectorySession } from './relay/directory';
+import { filterLanSnapshotState, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { buildSessionScopeUnitName, resolveSessionScopeMode, scopeUnitFromProcCgroup, signalSession, spawnHappyCLIInSessionScope } from './linux/sessionScope';
 
 /**
@@ -493,6 +495,20 @@ export async function startDaemon(): Promise<void> {
     const { credentials, machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[DAEMON RUN] Auth and machine setup complete');
 
+    const providerUsageContext = () => {
+      const encryption = credentials.encryption;
+      return {
+        happyHomeDir: configuration.happyHomeDir,
+        relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+        ...(encryption.type === 'dataKey'
+          ? {
+              machineKey: encryption.machineKey,
+              accountSigningPublicKey: encryption.signPublicKey,
+            }
+          : {}),
+      };
+    };
+
     // Machine SSH identity is served by the independent local services process; sessions get
     // its stable socket path while it exists, and daemon restarts do not invalidate it.
     const sshAgentSocketPath = join(configuration.happyHomeDir, 'ssh-agent.sock');
@@ -708,7 +724,7 @@ export async function startDaemon(): Promise<void> {
      * roster or history read.
      */
     const earlyWrappedSessionKeys = new Map<string, string>();
-    const ensureWrappedSessionKey = (tag: string): string | undefined => {
+    const ensureWrappedSessionKey = (tag: string, allowLegacyKey = false, agent?: string): string | undefined => {
       if (credentials.encryption.type !== 'dataKey') {
         return undefined;
       }
@@ -718,6 +734,15 @@ export async function startDaemon(): Promise<void> {
       }
       try {
         let key = readSessionKey(tag);
+        if (!key && allowLegacyKey) {
+          // A session resumed from an older CLI may have its plaintext key only in the legacy
+          // `<agent>-session-key*` files. Reusing it keeps the server's wrapped key and this
+          // process's ciphertext on the same secret instead of minting a second one.
+          key = readLegacySessionKey(tag, agent);
+          if (key) {
+            persistSessionKey(tag, key);
+          }
+        }
         if (!key) {
           key = new Uint8Array(randomBytes(32));
           persistSessionKey(tag, key);
@@ -735,13 +760,13 @@ export async function startDaemon(): Promise<void> {
     };
 
     /** Record the desired state before the process is launched. */
-    const expectSpawn = (spec: PendingSpawnSpec): void => {
+    const expectSpawn = (spec: PendingSpawnSpec, allowLegacyKey = false): void => {
       // Mint the lineage's public name before any process exists. The session process resolves the
       // same write-once file when it starts its metadata, so this is the uid it will use — and it
       // means a scheduled row can be named by something other than the CLI's private tag from the
       // moment it is listed. A failed write still leaves the row keyed the older way.
       const sessionUid = resolveSessionUid(spec.tag);
-      ensureWrappedSessionKey(spec.tag);
+      ensureWrappedSessionKey(spec.tag, allowLegacyKey, spec.agent);
       pendingSpawns.set(spec.tag, { ...spec, sessionUid });
       armPendingSpawnExpiry(spec.tag, PENDING_SPAWN_GRACE_MS);
       persistNow();
@@ -1677,7 +1702,14 @@ export async function startDaemon(): Promise<void> {
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
+      const { sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
+      // The directory may arrive as `~/project` or `$HOME/project` from an App or an older
+      // persisted row. Resolve home prefixes once here so fs, spawn cwd, metadata and later
+      // path joins all use one absolute directory instead of treating `~` as a relative segment.
+      const directory = normalizeWorkspaceDirectory(options.directory ?? '');
+      if (!directory) {
+        return { type: 'error', errorMessage: 'Directory is required' };
+      }
       let directoryCreated = false;
       /** The tag of a spec this call recorded, so a failure after that point can take it back. */
       let pendingTag: string | undefined;
@@ -1751,18 +1783,23 @@ export async function startDaemon(): Promise<void> {
         }
 
         // Layer 2: Profile environment variables
-        // Priority: GUI-provided profile > CLI local active profile > none
+        // Priority: vault by profileId > App-provided fallback env > CLI local active profile > none
         let profileEnv: Record<string, string> = {};
         /** The local profile's relay/direct choice, when that is where the profile came from. */
         let localProfileViaRelay: boolean | undefined;
+        const explicitProfileId = typeof options.profileId === 'string' && options.profileId.trim().length > 0
+          ? options.profileId.trim()
+          : undefined;
+        const explicitNoProfile = options.profileId === null;
 
         if (options.environmentVariables && Object.keys(options.environmentVariables).length > 0) {
-          // GUI provided profile environment variables - highest priority for profile settings
+          // GUI provided profile environment variables - either the profile source (old callers)
+          // or the deliberate fallback when the daemon vault cannot answer.
           profileEnv = options.environmentVariables;
           logger.info(`[DAEMON RUN] Using GUI-provided profile environment variables (${Object.keys(profileEnv).length} vars)`);
           logger.debug(`[DAEMON RUN] GUI profile env var keys: ${Object.keys(profileEnv).join(', ')}`);
-        } else {
-          // Fallback to CLI local active profile
+        } else if (!explicitProfileId && !explicitNoProfile) {
+          // Fallback to CLI local active profile only when the caller did not name a profile.
           try {
             const settings = await readSettings();
             if (settings.activeProfileId) {
@@ -1787,22 +1824,29 @@ export async function startDaemon(): Promise<void> {
           }
         }
 
-        // For happy-agent, the daemon vault is the authoritative profile source when it already
-        // has this spawn's profile. Keep App-provided values as the fallback for old profiles or
-        // before the first vault refresh lands.
-        if (options.agent === 'happy-agent') {
-          const initialProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
-          const vault = initialProfileId ? vaultProfileById(initialProfileId) : null;
+        // Resolve the requested profile from the daemon vault for every runner. The App sends
+        // `profileId` as the primary input; `environmentVariables` is only the fallback when the
+        // vault cannot answer (or when an older caller carries the id inside env).
+        const carriedProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
+        const initialProfileId = explicitProfileId ?? (carriedProfileId || undefined);
+        const preferCallerEnv = options.profileEnvFallback === true;
+        if (initialProfileId) {
+          const vault = preferCallerEnv ? null : vaultProfileById(initialProfileId);
           if (vault) {
             profileEnv = {
               ...stripProfileManagedEnv(profileEnv),
               ...vault.environmentVariables,
-              ...(initialProfileId ? { HAPPY_INITIAL_PROFILE_ID: initialProfileId } : {}),
+              HAPPY_INITIAL_PROFILE_ID: initialProfileId,
             };
             if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
-            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for happy-agent spawn`);
-          } else if (initialProfileId) {
-            logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env`);
+            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for ${options.agent ?? 'agent'} spawn`);
+          } else {
+            profileEnv = { ...profileEnv, HAPPY_INITIAL_PROFILE_ID: initialProfileId };
+            if (options.profileEnvFallback === true || options.environmentVariables !== undefined) {
+              logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env fallback`);
+            } else {
+              logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable and no App profile env fallback for ${options.agent ?? 'agent'} spawn`);
+            }
           }
         }
 
@@ -1931,10 +1975,22 @@ export async function startDaemon(): Promise<void> {
          * identity, checkout grouping, and the profile it was started under. Everything else the
          * child will publish in its encrypted metadata.
          */
+        // A resumed lineage may predate the canonical tag-keyed key store and only have its
+        // plaintext in the legacy `<agent>-session-key*` files. Restore that key rather than
+        // minting a new one the server's wrapped key and existing history cannot match.
+        const restoringSession =
+          options.spawnReason === 'restart'
+          || options.replacesSessionId !== undefined
+          || sessionId !== undefined
+          || explicitResumeSessionTag !== undefined;
         const acceptedAnswer = () => {
           const checkout = detectWorktree(directory);
           const profileId = extraEnv.HAPPY_INITIAL_PROFILE_ID?.trim();
-          const dataEncryptionKey = ensureWrappedSessionKey(sessionTag);
+          const dataEncryptionKey = ensureWrappedSessionKey(
+            sessionTag,
+            restoringSession,
+            options.agent ?? 'claude',
+          );
           return {
             type: 'accepted' as const,
             ref: sessionTag,
@@ -1965,7 +2021,7 @@ export async function startDaemon(): Promise<void> {
           reason: options.spawnReason ?? (sessionId ? 'restart' : 'create'),
           ...(options.replacesSessionId ? { replacesSessionId: options.replacesSessionId } : {}),
           requiresDesktop: options.requiresDesktop === true,
-        });
+        }, restoringSession);
         pendingTag = sessionTag;
 
         if (useTmux && tmuxSessionName !== undefined) {
@@ -3152,6 +3208,7 @@ export async function startDaemon(): Promise<void> {
         directory: target.directory,
         agent: target.agent,
         ...(spec.tag !== undefined ? { resumeSessionTag: spec.tag } : {}),
+        ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -3825,24 +3882,46 @@ export async function startDaemon(): Promise<void> {
       // daemon's baseline env and learns the profile from the next user message -- so giving
       // up early costs nothing that the unbounded wait was buying.
       //
-      // The caller's own copy wins. A restart is asked for after an edit and before any message
-      // exists to carry the new environment; the last message would hand the child the old route
-      // and the old credentials, which is exactly the injection gap this closes.
-      const recoveredProfile = recoverProfileWithVault(
-        profile && (profile.environmentVariables !== undefined || profile.proxyViaRelay !== undefined)
-          ? profile
-          : await Promise.race([
-              fetchSessionProfileMeta(sessionId, machineId, sessionTag),
-              delay(PROFILE_META_DEADLINE_MS).then(() => null),
-            ]),
-        vaultProfileById,
-      );
+      // The caller names the profile first; its vault is authoritative. The caller's env is only
+      // the fallback (old daemon/App or a profile edit not yet published), and older daemons still
+      // recover a profile from the last message when no caller value is present.
+      const callerProfile = profile && (
+        profile.profileId !== undefined
+        || profile.environmentVariables !== undefined
+        || profile.proxyViaRelay !== undefined
+      ) ? profile : null;
+      const profileToRecover = callerProfile ?? await Promise.race([
+        fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+        delay(PROFILE_META_DEADLINE_MS).then(() => null),
+      ]);
+      let recoveredProfile = recoverProfileWithVault(profileToRecover, vaultProfileById);
+      if (callerProfile
+        && recoveredProfile?.environmentVariables == null
+        && callerProfile.profileId !== null
+        && callerProfile.profileId !== undefined) {
+        // The caller named a profile the vault could not resolve (and sent no fallback env). Try
+        // the session's own last-message profile before giving up.
+        const fallback = await Promise.race([
+          fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+          delay(PROFILE_META_DEADLINE_MS).then(() => null),
+        ]);
+        const recoveredFallback = recoverProfileWithVault(fallback, vaultProfileById);
+        if (recoveredFallback?.environmentVariables) {
+          recoveredProfile = {
+            profileId: recoveredProfile?.profileId ?? recoveredFallback.profileId,
+            environmentVariables: recoveredFallback.environmentVariables,
+            proxyViaRelay: recoveredProfile?.proxyViaRelay ?? recoveredFallback.proxyViaRelay,
+          };
+        }
+      }
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
       const result = await spawnSession({
         directory,
         agent,
         resumeSessionTag: sessionTag,
+        ...(recoveredProfile?.profileId !== undefined ? { profileId: recoveredProfile.profileId } : {}),
+        ...(callerProfile?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -4216,7 +4295,7 @@ export async function startDaemon(): Promise<void> {
     // Start Unix Domain Socket server for real-time daemon ↔ session IPC.
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
-    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc } = startUnixSocketServer({
+    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc, requestAgentApi } = startUnixSocketServer({
       onMemoryRequest: async (address, request) => {
         const raw = request.request as { op?: unknown; childAgentId?: unknown } | null | undefined;
         const childAgentId = typeof raw?.childAgentId === 'string' && raw.childAgentId.trim()
@@ -4262,6 +4341,29 @@ export async function startDaemon(): Promise<void> {
           };
         }
         return { ok: false, error: 'invalid profile request' };
+      },
+      onProviderUsage(_sessionId, raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+        const observation = raw as Partial<ProviderUsageObservation>;
+        if (typeof observation.profileId !== 'string' || observation.profileId.length === 0) return;
+        if (observation.harness !== 'claude' && observation.harness !== 'codex') return;
+        const profile = profileVaultClient?.profile(observation.profileId);
+        if (!profile) {
+          logger.debug(`[provider-usage] live observation for profile ${observation.profileId.slice(0, 8)} ignored: not in vault`);
+          return;
+        }
+        const entry = observeProviderUsage(
+          {
+            profileId: observation.profileId,
+            harness: observation.harness,
+            usage: observation.usage as ProviderUsageObservation['usage'],
+          },
+          providerUsageContext(),
+          profile.environmentVariables ?? {},
+        );
+        if (entry) {
+          logger.debug(`[provider-usage] live ${entry.harness}:${(entry.profileId ?? '').slice(0, 8)} windows=${entry.windows.length}`);
+        }
       },
       onSessionEvent(sessionId, event) {
         // The fan-out point for the LAN socket: a session forwarding one of its own server-shaped
@@ -4371,6 +4473,13 @@ export async function startDaemon(): Promise<void> {
         lanServer?.broadcast('delivered', { sessionId, localId, delivered });
         if (!delivered) {
           logger.debug(`[DAEMON RUN] LAN user message ${localId} rejected by ${sessionId}`);
+        }
+      },
+      onAgentApiEvent(sessionId, event) {
+        // Live Happy Harness Agent API events are only produced by happy-agent session processes;
+        // the LAN server resolves the session summary and fans out to `/v0/events/stream`.
+        if (sessionId) {
+          lanServer?.broadcastAgentApiEvent(sessionId, event);
         }
       },
       onSessionHello(_sock, msg) {
@@ -5002,7 +5111,7 @@ export async function startDaemon(): Promise<void> {
               };
             },
             port: configuration.lanPort,
-            getSnapshot: () => {
+            getSnapshot: (known?: LanSnapshotKnownVersions) => {
               // The mirror is keyed by the address readers use, which for a local-first session
               // is the uid even after the server names it. Collecting only `happySessionId`
               // made the snapshot prune exactly those rows, so a connecting reader lost the
@@ -5020,16 +5129,22 @@ export async function startDaemon(): Promise<void> {
                   lanSessionState.delete(id);
                   continue;
                 }
-                const { activity, ...stateOnly } = state;
-                frames.push({
-                  event: 'update',
-                  payload: {
-                    id: `lan-${++lanEventCounter}`,
-                    seq: 0,
-                    body: { t: 'update-session', id, ...stateOnly },
-                    createdAt: Date.now(),
-                  },
-                });
+                const { activity } = state;
+                // A reader that told us which versions it already holds gets only what moved.
+                // Nothing left to send means no update frame at all; its activity, when present,
+                // is still delivered as the tiny ephemeral below.
+                const stateToSend = filterLanSnapshotState(state, known?.[id]);
+                if (stateToSend.metadata || stateToSend.agentState) {
+                  frames.push({
+                    event: 'update',
+                    payload: {
+                      id: `lan-${++lanEventCounter}`,
+                      seq: 0,
+                      body: { t: 'update-session', id, ...stateToSend },
+                      createdAt: Date.now(),
+                    },
+                  });
+                }
                 // The activity is an ephemeral on the live channel, so a late reader gets it in
                 // the same shape and the App's existing handler applies it unchanged.
                 if (activity) {
@@ -5145,6 +5260,13 @@ export async function startDaemon(): Promise<void> {
               }
               return requestSessionRpc(target, method, params);
             },
+            onAgentApiRequest: async ({ sessionId, request }) => {
+              const target = namesOfLiveSession(sessionId).find((name) => isSessionConnected(name));
+              if (!target) {
+                return { ok: false, error: 'no live happy-agent session by that id on this machine', reason: 'absent' };
+              }
+              return requestAgentApi(target, request);
+            },
             onMachineRpc: async ({ method, params }) => {
               const client = apiMachineRef;
               if (!client) {
@@ -5246,6 +5368,7 @@ export async function startDaemon(): Promise<void> {
                 before: query.before,
                 maxEntries: query.maxEntries,
                 subagent: query.subagent,
+                mainThread: query.mainThread,
               });
               return {
                 tag,
@@ -5773,7 +5896,11 @@ export async function startDaemon(): Promise<void> {
 
     // Populate stoppedSessions runtime map from sessions entries with status 'stopped'.
     // pidToTrackedSession is populated later when sessions reconnect via socket/webhook.
+    // Archived rows are tombstones, not stopped sessions: re-adding them here made a deleted
+    // session reappear in `/list` after every daemon restart even though its lifecycle had
+    // already been committed as archived.
     for (const [id, entry] of Object.entries(sessions)) {
+      if (archivedSessionIds[id]) continue;
       if (entry.status === 'stopped' && entry.directory && entry.sessionTag) {
         stoppedSessions.set(id, {
           startedBy: 'daemon',
@@ -5937,6 +6064,7 @@ export async function startDaemon(): Promise<void> {
       httpPort: controlPort,
       startedAt: Date.now(),
       startedWithCliVersion: BUILD_VERSION,
+      profileIdResolution: true,
       restartRequired: versionStateOf(BUILD_VERSION, versionArtifacts(), (path) => {
         try {
           return readFileSync(path, 'utf-8');
@@ -5971,17 +6099,7 @@ export async function startDaemon(): Promise<void> {
       archiveSession,
       restartSession,
       getProviderUsage: async (request) => {
-        const encryption = credentials.encryption;
-        return await getProviderUsage(request, {
-          happyHomeDir: configuration.happyHomeDir,
-          relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
-          ...(encryption.type === 'dataKey'
-            ? {
-                machineKey: encryption.machineKey,
-                accountSigningPublicKey: encryption.signPublicKey,
-              }
-            : {}),
-        });
+        return await getProviderUsage(request, providerUsageContext());
       },
       getUsageActivity: async (request) => {
         return await getUsageActivity(request, {
@@ -6131,6 +6249,7 @@ export async function startDaemon(): Promise<void> {
               agent,
               resumeSessionTag: tag,
               resumeAfterSeq,
+              ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
               environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
               ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
                 ? { proxyViaRelay: recoveredProfile.proxyViaRelay }

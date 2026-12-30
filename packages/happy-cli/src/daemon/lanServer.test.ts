@@ -218,6 +218,7 @@ let archiveHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
 let server: LanServerHandle | null = null;
 /** What a socket reader should be handed on connect; mutable so one test can set it. */
 let snapshot: Array<{ event: 'update' | 'ephemeral'; payload: unknown }> = [];
+let snapshotKnownSeen: unknown;
 let memoryHandler: LanServerOptions['memory'];
 /** The machine record served by `/lan/machine`; unset by default, like a daemon from before the route. */
 let machineInfo: LanServerOptions['getMachine'];
@@ -225,6 +226,8 @@ let machineInfo: LanServerOptions['getMachine'];
 let machineMetadataHandler: LanServerOptions['onMachineMetadataUpdate'];
 /** Forwarded machine-scoped RPCs; unset by default, like a daemon from before the route. */
 let machineRpcHandler: LanServerOptions['onMachineRpc'];
+/** Happy Harness Agent API requests forwarded to the session process; unset by default. */
+let agentApiHandler: LanServerOptions['onAgentApiRequest'];
 
 async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
     server = await startLanServer({
@@ -235,6 +238,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         ...(machineInfo ? { getMachine: machineInfo } : {}),
         ...(machineMetadataHandler ? { onMachineMetadataUpdate: machineMetadataHandler } : {}),
         ...(machineRpcHandler ? { onMachineRpc: machineRpcHandler } : {}),
+        ...(agentApiHandler ? { onAgentApiRequest: (input) => agentApiHandler!(input) } : {}),
         ...(memoryHandler ? { memory: memoryHandler } : {}),
         getHistory: (address, query) => {
             lastQuery = query;
@@ -283,7 +287,10 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
             controlled.push({ sessionId, method, params });
             return true;
         },
-        getSnapshot: () => snapshot,
+        getSnapshot: (known) => {
+            snapshotKnownSeen = known;
+            return snapshot;
+        },
         // A daemon that cannot check a proof refuses the routes that need one rather than accepting
         // them on the machine key alone, so the check is part of the surface these tests exercise.
         accountProof: {
@@ -656,6 +663,8 @@ describe('lanServer read-only API', () => {
                     directory: '/work/new',
                     approvedNewDirectoryCreation: true,
                     agent: 'codex',
+                    profileId: 'profile-1',
+                    profileEnvFallback: true,
                     environmentVariables: { CODEX_HOME: '/tmp/codex-home' },
                     proxyViaRelay: true,
                     spawnRequestId: 'create-1',
@@ -674,6 +683,8 @@ describe('lanServer read-only API', () => {
                 directory: '/work/new',
                 approvedNewDirectoryCreation: true,
                 agent: 'codex',
+                profileId: 'profile-1',
+                profileEnvFallback: true,
                 environmentVariables: { CODEX_HOME: '/tmp/codex-home' },
                 proxyViaRelay: true,
                 spawnRequestId: 'create-1',
@@ -1029,6 +1040,21 @@ describe('lanServer read-only API', () => {
             expect(lastQuery).toEqual({ since: '1:2', before: undefined, maxEntries: undefined, subagent: 'sub-1' });
         });
 
+        it('passes the main-thread filter through, so sub-agent entries do not consume main paging', async () => {
+            await start();
+            const token = await getToken();
+
+            await fetch(url('/lan/sessions/sess-1/history?main_thread=1&since=1:2'), authorized(token));
+
+            expect(lastQuery).toEqual({
+                since: '1:2',
+                before: undefined,
+                maxEntries: undefined,
+                subagent: undefined,
+                mainThread: true,
+            });
+        });
+
         it('passes a bounded repair range through, by the writer\'s own counters', async () => {
             await start();
             const token = await getToken();
@@ -1166,6 +1192,37 @@ describe('lanServer read-only API', () => {
             snapshot = [];
 
             expect(JSON.parse(first)).toEqual({ event: 'update', payload: envelope });
+        });
+
+        it('waits for a deferred reader to say what it already holds before replaying state', async () => {
+            await start();
+            const envelope = { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 1 };
+            snapshot = [{ event: 'update', payload: envelope }];
+            snapshotKnownSeen = undefined;
+            const { nonce } = await (await fetch(url('/lan/challenge'), { method: 'POST' })).json() as { nonce: string };
+            const socket = new WebSocket(
+                `ws://127.0.0.1:${server!.port}/lan/socket?nonce=${encodeURIComponent(nonce)}&proof=${encodeURIComponent(lanProofFor(SECRET, nonce))}&snapshot=deferred`,
+            );
+            const received: string[] = [];
+            socket.addEventListener('message', (event) => received.push(String(event.data)));
+            await new Promise<void>((resolve, reject) => {
+                socket.addEventListener('open', () => resolve());
+                socket.addEventListener('close', () => reject(new Error('socket refused')));
+            });
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            expect(received).toEqual([]);
+            expect(snapshotKnownSeen).toBeUndefined();
+
+            socket.send(JSON.stringify({
+                event: 'snapshot',
+                payload: { known: { 'sess-1': { metadataVersion: 4, agentStateVersion: 2 } } },
+            }));
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            socket.close();
+            snapshot = [];
+
+            expect(received.map((raw) => JSON.parse(raw))).toEqual([{ event: 'update', payload: envelope }]);
+            expect(snapshotKnownSeen).toEqual({ 'sess-1': { metadataVersion: 4, agentStateVersion: 2 } });
         });
 
         it('ignores a frame that is not a send, and a send that is missing fields', async () => {
@@ -2063,6 +2120,835 @@ describe('lanServer machine metadata route', () => {
         ]) {
             const res = await fetch(url('/lan/machine/metadata'), signed('/lan/machine/metadata', { token: freshToken, body }));
             expect(res.status).toBe(400);
+        }
+    });
+});
+
+const HAPPY_SESSION: LanSessionSummary = {
+    happySessionId: 'happy-1',
+    tag: 'happy-tag',
+    sessionUid: 'happy-uid',
+    directory: '/work/happy',
+    agent: 'happy-agent',
+    startedBy: 'daemon',
+    isAlive: true,
+};
+
+type SseEvent = { id?: string; event: string; data: string };
+
+async function openAgentWireSse(
+    path: string,
+    token: string,
+    headers: Record<string, string> = {},
+) {
+    const controller = new AbortController();
+    const res = await fetch(url(path), {
+        headers: { authorization: `Bearer ${token}`, ...headers },
+        signal: controller.signal,
+    });
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const next = async (): Promise<SseEvent> => {
+        for (;;) {
+            const boundary = buffer.indexOf('\n\n');
+            if (boundary !== -1) {
+                const raw = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                const event: SseEvent = { event: 'message', data: '' };
+                const data: string[] = [];
+                let hasField = false;
+                for (const line of raw.split('\n')) {
+                    if (line.startsWith('id:')) { event.id = line.slice(3).trim(); hasField = true; }
+                    else if (line.startsWith('event:')) { event.event = line.slice(6).trim(); hasField = true; }
+                    else if (line.startsWith('data:')) { data.push(line.slice(5).trimStart()); hasField = true; }
+                }
+                if (!hasField) continue; // retry / keepalive comment
+                event.data = data.join('\n');
+                return event;
+            }
+            const { done, value } = await reader.read();
+            if (done) throw new Error('sse ended');
+            buffer += decoder.decode(value, { stream: true });
+        }
+    };
+    return {
+        res,
+        next,
+        close: async () => {
+            controller.abort();
+            try { await reader.cancel(); } catch { /* already closed */ }
+        },
+    };
+}
+
+describe('lanServer agentwire SSE', () => {
+    it('requires a token and restricts the stream to happy-agent sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/agentwire/v1/sessions/happy-1/events'))).status).toBe(401);
+            expect((await fetch(url('/agentwire/v1/sessions/sess-1/events'), authorized(token))).status).toBe(403);
+            expect((await fetch(url('/agentwire/v1/sessions/missing/events'), authorized(token))).status).toBe(404);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('streams matching happy-agent frames with ids and keeps legacy snapshots out', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        snapshot = [
+            { event: 'update', payload: { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 1 } },
+            { event: 'update', payload: { id: 'lan-2', seq: 0, body: { t: 'update-session', id: 'happy-1' }, createdAt: 2 } },
+        ];
+        try {
+            await start();
+            const token = await getToken();
+            const sse = await openAgentWireSse('/agentwire/v1/sessions/happy-tag/events', token);
+            try {
+                expect(sse.res.status).toBe(200);
+                expect(sse.res.headers.get('content-type')).toContain('text/event-stream');
+                expect(sse.res.headers.get('cache-control')).toContain('no-cache');
+                expect(sse.res.headers.get('x-accel-buffering')).toBe('no');
+                expect(sse.res.headers.get('access-control-allow-origin')).toBe('*');
+
+                const ready = await sse.next();
+                expect(ready.event).toBe('ready');
+                expect(JSON.parse(ready.data)).toMatchObject({
+                    v: 1,
+                    protocol: 'agentwire-sse-v1',
+                    sessionId: 'happy-1',
+                    cursor: 0,
+                    resumed: false,
+                });
+
+                const snap = await sse.next();
+                expect(snap.event).toBe('update');
+                expect(snap.id).toBeUndefined();
+                expect(JSON.parse(snap.data).body.id).toBe('happy-1');
+
+                // A legacy session event never reaches a happy-agent subscriber, and the next
+                // matching event proves the filter rather than merely the ordering.
+                server!.broadcast('update', { id: 'lan-3', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 3 });
+                server!.broadcast('update', { id: 'lan-4', seq: 0, body: { t: 'update-session', id: 'happy-1' }, createdAt: 4 });
+                const firstLive = await sse.next();
+                expect(firstLive).toMatchObject({ id: '1', event: 'update' });
+                expect(JSON.parse(firstLive.data).body.id).toBe('happy-1');
+
+                server!.broadcast('update', { id: 'lan-5', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 5 });
+                server!.broadcast('delivered', { sessionId: 'happy-uid', localId: 'local-1', delivered: true });
+                const secondLive = await sse.next();
+                expect(secondLive).toMatchObject({ id: '2', event: 'delivered' });
+                expect(JSON.parse(secondLive.data)).toEqual({ sessionId: 'happy-uid', localId: 'local-1', delivered: true });
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            snapshot = [];
+            SESSIONS.pop();
+        }
+    });
+
+    it('resumes from Last-Event-ID and resyncs when the replay window evicted the cursor', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        snapshot = [];
+        try {
+            await start();
+            const token = await getToken();
+            const first = await openAgentWireSse('/agentwire/v1/sessions/happy-1/events', token);
+            expect((await first.next()).event).toBe('ready');
+            server!.broadcast('update', { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 1 }, createdAt: 1 });
+            expect(await first.next()).toMatchObject({ id: '1', event: 'update' });
+            await first.close();
+
+            server!.broadcast('update', { id: 'lan-2', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 2 }, createdAt: 2 });
+            const resumed = await openAgentWireSse('/agentwire/v1/sessions/happy-1/events', token, { 'last-event-id': '1' });
+            try {
+                const ready = await resumed.next();
+                expect(JSON.parse(ready.data)).toMatchObject({ cursor: 2, resumed: true });
+                expect(await resumed.next()).toMatchObject({ id: '2', event: 'update' });
+                server!.broadcast('update', { id: 'lan-3', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 3 }, createdAt: 3 });
+                expect(await resumed.next()).toMatchObject({ id: '3', event: 'update' });
+            } finally {
+                await resumed.close();
+            }
+
+            for (let rev = 4; rev <= 270; rev++) {
+                server!.broadcast('update', { id: `lan-${rev}`, seq: 0, body: { t: 'update-session', id: 'happy-1', rev }, createdAt: rev });
+            }
+            const resynced = await openAgentWireSse('/agentwire/v1/sessions/happy-1/events', token, { 'last-event-id': '1' });
+            try {
+                const ready = JSON.parse((await resynced.next()).data);
+                expect(ready).toMatchObject({ cursor: 270, resumed: false, reason: 'cursor_expired' });
+                server!.broadcast('update', { id: 'lan-271', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 271 }, createdAt: 271 });
+                expect(await resynced.next()).toMatchObject({ id: '271', event: 'update' });
+            } finally {
+                await resynced.close();
+            }
+        } finally {
+            snapshot = [];
+            SESSIONS.pop();
+        }
+    });
+});
+
+
+describe('lanServer Happy Harness Agent API', () => {
+    it('requires a token and only exposes happy-agent sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        agentApiHandler = async () => ({ ok: true, result: { agent: { id: 'happy-1', workspaceId: '/work/happy', status: 'idle' } } });
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/health'))).status).toBe(401);
+            expect((await fetch(url('/v0/health'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/sess-1/bootstrap'), authorized(token))).status).toBe(403);
+            expect((await fetch(url('/v0/agents/missing/bootstrap'), authorized(token))).status).toBe(404);
+            const ok = await fetch(url('/v0/agents/happy-uid/bootstrap'), authorized(token));
+            expect(ok.status).toBe(200);
+            expect(await ok.json()).toMatchObject({ agent: { id: 'happy-1' } });
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('serves the live Happy Harness model catalog and falls back to a valid empty config', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const config = {
+            config: {
+                defaults: { effort: 'medium', modelId: 'deepseek-flash', permissionMode: 'auto', providerId: 'happy' },
+                models: {
+                    'deepseek-flash': {
+                        autoCompactWindow: 900_000,
+                        contextWindow: 1_000_000,
+                        defaultEffort: 'medium',
+                        efforts: ['low', 'medium', 'high'],
+                        name: 'deepseek-flash[1m]',
+                        serviceTiers: [],
+                        serviceTierOptions: [{ id: null, label: 'Regular' }],
+                    },
+                },
+                providers: {
+                    happy: {
+                        enabled: true,
+                        models: [{ enabled: true, id: 'deepseek-flash' }],
+                        name: 'Happy Agent',
+                        type: 'claude',
+                    },
+                },
+            },
+        };
+        const calls: unknown[] = [];
+        let available = true;
+        agentApiHandler = async ({ request }) => {
+            calls.push(request);
+            if (request.op !== 'config') return { ok: false, error: 'bad op', reason: 'invalid' };
+            return available
+                ? { ok: true, result: config }
+                : { ok: false, error: 'runtime unavailable', reason: 'error' };
+        };
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/config'))).status).toBe(401);
+            expect((await fetch(url('/v0/config?agentId=sess-1'), authorized(token))).status).toBe(403);
+            const live = await fetch(url('/v0/config'), authorized(token));
+            expect(live.status).toBe(200);
+            expect(await live.json()).toEqual(config);
+            expect(calls[0]).toEqual({ op: 'config' });
+
+            const selected = await fetch(url('/v0/config?agentId=happy-uid'), authorized(token));
+            expect(selected.status).toBe(200);
+            expect((calls[1] as { op?: string }).op).toBe('config');
+
+            // An unresponsive runtime keeps serving the last known catalog instead of
+            // flickering the App's model picker while the session process is restarting.
+            available = false;
+            SESSIONS.pop();
+            const cached = await fetch(url('/v0/config'), authorized(token));
+            expect(cached.status).toBe(200);
+            expect(await cached.json()).toEqual(config);
+
+            // A fresh daemon that has never seen a Happy Harness runtime still answers with a
+            // valid disabled catalog.
+            await server!.stop();
+            server = null;
+            await start();
+            const freshToken = await getToken();
+            const empty = await fetch(url('/v0/config'), authorized(freshToken));
+            expect(empty.status).toBe(200);
+            expect(await empty.json()).toMatchObject({
+                config: {
+                    defaults: { providerId: 'happy', modelId: '', permissionMode: 'auto' },
+                    models: {},
+                    providers: { happy: { enabled: false, models: [], type: 'happy' } },
+                },
+            });
+        } finally {
+            if (SESSIONS.at(-1)?.happySessionId === 'happy-1') SESSIONS.pop();
+        }
+    });
+
+    it('forwards the remaining official agent routes and PATCH config', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: any }> = [];
+        const agent = { id: 'happy-1', workspaceId: '/work/happy', status: 'idle', version: 'v1' };
+        const process = {
+            id: 'proc-1',
+            agentId: 'happy-1',
+            command: 'sleep 60',
+            status: 'running',
+            exitCode: null,
+            version: 'p1',
+            startedAt: 10,
+            endedAt: null,
+        };
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            switch (request.op) {
+                case 'getAgent':
+                    return {
+                        ok: true,
+                        result: {
+                            agent: { ...agent, lastCursor: '' },
+                            slashCommands: [{ name: 'compact', hasArguments: false, description: 'Compact', kind: 'compaction' }],
+                            profiles: [],
+                        },
+                    };
+                case 'readAgent':
+                    return { ok: true, result: { agent: { ...agent, unread: null }, slashCommands: [], profiles: [] } };
+                case 'archiveAgent':
+                    return { ok: true, result: { agent: { ...agent, archivedAt: 100 } } };
+                case 'unarchiveAgent':
+                    return { ok: true, result: { agent: { ...agent, archivedAt: null } } };
+                case 'reorderAgent':
+                    return { ok: true, result: { agent: { ...agent, orderKey: '5' } } };
+                case 'reorderSubtask':
+                    return { ok: true, result: { agent: { ...agent, id: sessionId, subtaskOrderKey: '5' } } };
+                case 'getActivity':
+                    return {
+                        ok: true,
+                        result: {
+                            subagents: [{ id: 'child-1', workspaceId: '/work/happy', status: 'working', updatedAt: 12 }],
+                            processes: [process],
+                        },
+                    };
+                case 'getUsage':
+                    return { ok: true, result: { context: { contextWindow: 1_000_000, contextTokens: 10, modelId: 'm', providerId: 'happy', approximate: false }, usage: {} } };
+                case 'stopProcess':
+                    return { ok: true, result: { process: { ...process, status: 'exited', exitCode: 0, endedAt: 20 } } };
+                case 'patchConfig':
+                    return {
+                        ok: true,
+                        result: {
+                            config: {
+                                defaults: { providerId: 'happy', modelId: 'deepseek-flash' },
+                                settings: { showReasoning: false },
+                            },
+                        },
+                    };
+                default:
+                    return { ok: false, error: 'bad op', reason: 'invalid' };
+            }
+        };
+        const jsonHeaders = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        });
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/agents/happy-1'))).status).toBe(401);
+            expect((await fetch(url('/v0/agents/sess-1'), authorized(token))).status).toBe(403);
+
+            const read = await fetch(url('/v0/agents/happy-1'), authorized(token));
+            expect(read.status).toBe(200);
+            expect(await read.json()).toMatchObject({
+                agent: { id: 'happy-1', lastCursor: '0' },
+                slashCommands: [{ name: 'compact' }],
+                profiles: [],
+            });
+
+            for (const [suffix, body] of [
+                ['read', { mutationId: 'm-read' }],
+                ['archive', { mutationId: 'm-archive' }],
+                ['unarchive', {}],
+                ['reorder', { afterId: null, mutationId: 'm-order' }],
+                ['subtask-reorder', { afterId: null, mutationId: 'm-subtask' }],
+            ] as const) {
+                const res = await fetch(url(`/v0/agents/happy-1/${suffix}`), {
+                    ...authorized(token),
+                    method: 'POST',
+                    headers: jsonHeaders(token),
+                    body: JSON.stringify(body),
+                });
+                expect(res.status, suffix).toBe(200);
+                expect(await res.json()).toMatchObject({ agent: { id: 'happy-1', lastCursor: '0' } });
+            }
+
+            const activity = await fetch(url('/v0/agents/happy-1/activity'), authorized(token));
+            expect(activity.status).toBe(200);
+            expect(await activity.json()).toMatchObject({
+                subagents: [{ id: 'child-1', lastCursor: '0' }],
+                processes: [{ id: 'proc-1' }],
+            });
+
+            const usage = await fetch(url('/v0/agents/happy-1/usage'), authorized(token));
+            expect(usage.status).toBe(200);
+            expect(await usage.json()).toMatchObject({
+                context: { contextWindow: 1_000_000, contextTokens: 10 },
+                usage: {},
+            });
+
+            const stopped = await fetch(url('/v0/agents/happy-1/processes/proc-1'), {
+                ...authorized(token),
+                method: 'DELETE',
+            });
+            expect(stopped.status).toBe(200);
+            expect(await stopped.json()).toMatchObject({ process: { id: 'proc-1', status: 'exited' } });
+
+            const patch = await fetch(url('/v0/config'), {
+                ...authorized(token),
+                method: 'PATCH',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ settings: { showReasoning: false }, mutationId: 'm-config' }),
+            });
+            expect(patch.status).toBe(200);
+            expect(await patch.json()).toMatchObject({ config: { settings: { showReasoning: false } } });
+
+            expect(calls.map((call) => call.request.op)).toEqual([
+                'getAgent',
+                'readAgent',
+                'archiveAgent',
+                'unarchiveAgent',
+                'reorderAgent',
+                'reorderSubtask',
+                'getActivity',
+                'getUsage',
+                'stopProcess',
+                'patchConfig',
+            ]);
+            expect(calls[1]!.request).toEqual({ op: 'readAgent', body: { mutationId: 'm-read' } });
+            expect(calls[4]!.request).toEqual({
+                op: 'reorderAgent',
+                body: { afterId: null, mutationId: 'm-order' },
+            });
+            expect(calls[7]!.request).toEqual({ op: 'getUsage' });
+            expect(calls[8]!.request).toEqual({ op: 'stopProcess', processId: 'proc-1' });
+            expect(calls[9]!.request).toEqual({
+                op: 'patchConfig',
+                body: { settings: { showReasoning: false }, mutationId: 'm-config' },
+            });
+        } finally {
+            if (SESSIONS.at(-1)?.happySessionId === 'happy-1') SESSIONS.pop();
+        }
+    });
+
+    it('forwards bootstrap, messages, send and abort to the session process', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: unknown }> = [];
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            if (request.op === 'bootstrap') return { ok: true, result: { agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' } } };
+            if (request.op === 'messages') return { ok: true, result: { runs: [], hasMore: false } };
+            if (request.op === 'send') return { ok: true, result: {} };
+            if (request.op === 'answerQuestion') return { ok: true, result: { question: { id: 'q1', status: 'answered' } } };
+            if (request.op === 'abort') return { ok: true, result: {} };
+            return { ok: false, error: 'bad op', reason: 'invalid' };
+        };
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/messages?limit=10'), authorized(token))).status).toBe(200);
+            const send = await fetch(url('/v0/agents/happy-1/send'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ text: 'hello' }),
+            });
+            expect(send.status).toBe(200);
+            const question = await fetch(url('/v0/agents/happy-1/question'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ questionId: 'q1', answers: { q0: ['Steve'] } }),
+            });
+            expect(question.status).toBe(200);
+            expect(await question.json()).toMatchObject({ question: { id: 'q1', status: 'answered' } });
+            const abort = await fetch(url('/v0/agents/happy-1/abort'), {
+                ...authorized(token),
+                method: 'POST',
+            });
+            expect(abort.status).toBe(200);
+            expect(calls.map((call) => call.request)).toEqual([
+                { op: 'bootstrap' },
+                { op: 'messages', limit: 10 },
+                { op: 'send', body: { text: 'hello' } },
+                { op: 'answerQuestion', body: { questionId: 'q1', answers: { q0: ['Steve'] } } },
+                { op: 'abort' },
+            ]);
+            expect(calls.every((call) => call.sessionId === 'happy-1')).toBe(true);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('forwards direct slash command invocations with encoded names and a 202 cursor response', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: any }> = [];
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            if (request.op !== 'invokeSlashCommand') return { ok: false, error: 'bad op', reason: 'invalid' };
+            if (request.name === 'missing') return { ok: false, error: 'Unknown slash command "missing".', reason: 'absent' };
+            if (request.name === 'busy') return { ok: false, error: 'compaction is already running', reason: 'conflict' };
+            return {
+                ok: true,
+                result: {
+                    agent: { id: sessionId, workspaceId: '/work/happy', status: 'idle' },
+                    profiles: [],
+                    slashCommands: [{ name: request.name, hasArguments: true, description: 'Skill', kind: 'skill' }],
+                    command: { name: request.name, hasArguments: true, description: 'Skill', kind: 'skill' },
+                },
+            };
+        };
+        const jsonHeaders = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        });
+        const mode = {
+            providerId: 'happy',
+            modelId: 'mock-model',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        try {
+            await start();
+            const token = await getToken();
+            const invoked = await fetch(url('/v0/agents/happy-1/slash-commands/review%3Aauth'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ arguments: 'focus on auth', mode, mutationId: 'm1' }),
+            });
+            expect(invoked.status).toBe(202);
+            expect(await invoked.json()).toMatchObject({
+                command: { name: 'review:auth', kind: 'skill' },
+                slashCommands: [{ name: 'review:auth' }],
+                cursor: expect.any(String),
+            });
+            expect(calls[0]).toEqual({
+                sessionId: 'happy-1',
+                request: {
+                    op: 'invokeSlashCommand',
+                    name: 'review:auth',
+                    body: { arguments: 'focus on auth', mode, mutationId: 'm1' },
+                },
+            });
+            expect((await fetch(url('/v0/agents/happy-1/slash-commands/missing'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ mode }),
+            })).status).toBe(404);
+            expect((await fetch(url('/v0/agents/happy-1/slash-commands/busy'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ mode }),
+            })).status).toBe(409);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('forwards draft, mode, official question, retry/switch and sub-agent addressed operations', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: any }> = [];
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            if (request.op === 'bootstrap' && !request.subagent) {
+                return {
+                    ok: true,
+                    result: {
+                        agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' },
+                        draft: { value: null, updatedAt: null },
+                        subagents: [{ id: 'child-1', workspaceId: '/work/happy', status: 'working' }],
+                    },
+                };
+            }
+            if (request.op === 'getDraft' || request.op === 'saveDraft') {
+                return { ok: true, result: { draft: request.op === 'saveDraft' ? (request.body as { draft?: unknown }).draft ?? null : null } };
+            }
+            if (request.op === 'getMode') return { ok: true, result: { mode: request.subagent ? {} : null } };
+            if (request.op === 'getPendingQuestion') return { ok: true, result: { question: null } };
+            if (request.op === 'answerQuestion') return { ok: true, result: { question: { id: 'q1', status: 'answered' } } };
+            if (request.op === 'send' || request.op === 'abort' || request.op === 'retryFailedTurn'
+                || request.op === 'switchAndContinue') {
+                return { ok: true, result: {} };
+            }
+            if (request.op === 'compact') {
+                return {
+                    ok: true,
+                    result: {
+                        agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' },
+                        profiles: [],
+                        run: {
+                            id: 'standalone:compaction:cmp1',
+                            status: 'running',
+                            startedAt: 200,
+                            endedAt: null,
+                            reason: null,
+                            usage: {},
+                            costUsd: null,
+                        },
+                        message: {
+                            id: 'compaction:cmp1',
+                            role: 'service',
+                            createdAt: 200,
+                            metadata: {},
+                            runId: 'standalone:compaction:cmp1',
+                            content: [{ type: 'compaction', status: 'running', trigger: 'manual' }],
+                        },
+                        slashCommands: [],
+                    },
+                };
+            }
+            return { ok: true, result: {} };
+        };
+        const jsonHeaders = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        });
+        try {
+            await start();
+            const token = await getToken();
+            // Reading the parent bootstrap teaches the daemon which process owns the child.
+            expect((await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).status).toBe(200);
+            const directChild = await fetch(url('/v0/agents/child-1/send'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ text: 'follow up', delivery: 'steer' }),
+            });
+            expect(directChild.status).toBe(200);
+            const queriedSend = await fetch(url('/v0/agents/happy-1/send?subagent=child-1'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ text: 'again' }),
+            });
+            expect(queriedSend.status).toBe(200);
+            expect((await fetch(url('/v0/agents/child-1/abort'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ expectedRunId: 'run-1' }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/draft'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/draft'), {
+                ...authorized(token),
+                method: 'PUT',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ draft: null, updatedAt: 10 }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/mode'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/question'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/question/q1/answer'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ answers: { q0: ['Steve'] } }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/messages/msg-1/retry'), {
+                ...authorized(token),
+                method: 'POST',
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/messages/msg-2/switch'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ providerId: 'happy', modelId: 'opus' }),
+            })).status).toBe(200);
+            const compacted = await fetch(url('/v0/agents/happy-1/compact'), {
+                ...authorized(token),
+                method: 'POST',
+            });
+            expect(compacted.status).toBe(200);
+            expect(await compacted.json()).toMatchObject({
+                agent: { id: 'happy-1', status: 'working' },
+                profiles: [],
+                run: { id: 'standalone:compaction:cmp1', status: 'running', reason: null, endedAt: null, usage: {}, costUsd: null },
+                message: { id: 'compaction:cmp1', role: 'service', runId: 'standalone:compaction:cmp1' },
+                slashCommands: [],
+                cursor: expect.any(String),
+            });
+
+            expect(calls[1]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'send', subagent: 'child-1', body: { text: 'follow up', delivery: 'steer' } },
+            });
+            expect(calls[2]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'send', subagent: 'child-1', body: { text: 'again' } },
+            });
+            expect(calls[3]).toMatchObject({
+                sessionId: 'happy-1',
+                request: { op: 'abort', subagent: 'child-1', expectedRunId: 'run-1' },
+            });
+            expect(calls[4]).toEqual({ sessionId: 'happy-1', request: { op: 'getDraft' } });
+            expect(calls[5]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'saveDraft', body: { draft: null, updatedAt: 10 } },
+            });
+            expect(calls[6]).toEqual({ sessionId: 'happy-1', request: { op: 'getMode' } });
+            expect(calls[7]).toEqual({ sessionId: 'happy-1', request: { op: 'getPendingQuestion' } });
+            expect(calls[8]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'answerQuestion', body: { questionId: 'q1', answers: { q0: ['Steve'] } } },
+            });
+            expect(calls[9]).toEqual({ sessionId: 'happy-1', request: { op: 'retryFailedTurn', messageId: 'msg-1', body: undefined } });
+            expect(calls[10]).toMatchObject({
+                sessionId: 'happy-1',
+                request: { op: 'switchAndContinue', messageId: 'msg-2', body: { providerId: 'happy', modelId: 'opus' } },
+            });
+            expect(calls[11]).toEqual({ sessionId: 'happy-1', request: { op: 'compact' } });
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('maps invalid and unsupported Agent API answers to HTTP failures', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        agentApiHandler = async () => ({ ok: false, error: 'send requires text', reason: 'invalid' });
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/agents/happy-1/send'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({}) ,
+            })).status).toBe(400);
+            agentApiHandler = async () => ({ ok: false, error: 'agent-api-unsupported' });
+            expect((await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).status).toBe(501);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+});
+
+
+describe('lanServer Happy Harness Agent API SSE', () => {
+    it('requires a token and filters a session stream to happy-agent sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/v0/events/stream?agentId=happy-1'))).status).toBe(401);
+            expect((await fetch(url('/v0/events/stream?agentId=sess-1'), authorized(token))).status).toBe(403);
+            expect((await fetch(url('/v0/events/stream?agentId=missing'), authorized(token))).status).toBe(404);
+            const sse = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token);
+            try {
+                expect(sse.res.status).toBe(200);
+                expect(sse.res.headers.get('content-type')).toContain('text/event-stream');
+                expect(sse.res.headers.get('x-accel-buffering')).toBe('no');
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('streams official Agent API events with cursors and skips non-happy sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            const sse = await openAgentWireSse('/v0/events/stream?agentId=happy-tag', token);
+            try {
+                server!.broadcastAgentApiEvent('sess-1', {
+                    type: 'message.created',
+                    payload: { agentId: 'sess-1', runId: 'r1', message: { id: 'm1', role: 'agent', createdAt: 1, metadata: {}, content: [] } },
+                });
+                server!.broadcastAgentApiEvent('happy-1', {
+                    type: 'run.started',
+                    payload: { agentId: 'happy-1', run: { id: 'turn:t1', status: 'running', startedAt: 1 }, acceptedMessageIds: null },
+                });
+                const event = await sse.next();
+                expect(event).toMatchObject({ id: '1', event: 'run.started' });
+                expect(JSON.parse(event.data)).toMatchObject({
+                    type: 'run.started',
+                    cursor: '1',
+                    payload: { agentId: 'happy-1', run: { id: 'turn:t1' } },
+                });
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('returns the daemon event cursor on bootstrap/messages and replays from cursor 0', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        agentApiHandler = async () => ({ ok: true, result: { agent: { id: 'happy-1', workspaceId: '/work/happy', status: 'idle' } } });
+        try {
+            await start();
+            const token = await getToken();
+            server!.broadcastAgentApiEvent('happy-1', {
+                type: 'message.created',
+                payload: { agentId: 'happy-1', runId: 'turn:t1', message: { id: 'm1', role: 'agent', createdAt: 1, metadata: {}, content: [] } },
+            });
+            const bootstrap = await (await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).json() as { cursor?: string };
+            expect(bootstrap.cursor).toBe('1');
+            const messages = await (await fetch(url('/v0/agents/happy-1/messages'), authorized(token))).json() as { cursor?: string };
+            expect(messages.cursor).toBe('1');
+
+            const sse = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token, { 'last-event-id': '0' });
+            try {
+                expect(await sse.next()).toMatchObject({ id: '1', event: 'message.created' });
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('replays from Last-Event-ID and keeps the live sequence', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            const first = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token);
+            server!.broadcastAgentApiEvent('happy-1', {
+                type: 'message.delta',
+                payload: { agentId: 'happy-1', runId: 'turn:t1', messageId: 'a1', blockIndex: 0, offset: 0, append: 'a' },
+            });
+            expect(await first.next()).toMatchObject({ id: '1', event: 'message.delta' });
+            await first.close();
+
+            server!.broadcastAgentApiEvent('happy-1', {
+                type: 'message.delta',
+                payload: { agentId: 'happy-1', runId: 'turn:t1', messageId: 'a1', blockIndex: 0, offset: 1, append: 'b' },
+            });
+            const resumed = await openAgentWireSse('/v0/events/stream?agentId=happy-1', token, { 'last-event-id': '1' });
+            try {
+                expect(await resumed.next()).toMatchObject({ id: '2', event: 'message.delta' });
+                server!.broadcastAgentApiEvent('happy-1', {
+                    type: 'run.finished',
+                    payload: { agentId: 'happy-1', run: { id: 'turn:t1', status: 'completed' } },
+                });
+                expect(await resumed.next()).toMatchObject({ id: '3', event: 'run.finished' });
+            } finally {
+                await resumed.close();
+            }
+        } finally {
+            SESSIONS.pop();
         }
     });
 });

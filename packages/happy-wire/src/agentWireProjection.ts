@@ -158,16 +158,16 @@ export function projectLegacySessionToAgentWire(
     const runs: AgentWireRun[] = [];
     const runByKey = new Map<string, AgentWireRun>();
     const assistantByRun = new Map<string, AgentWireMessage>();
+    const assistantSegmentByRun = new Map<string, number>();
     const pendingUserMessages: AgentWireMessage[] = [];
+    // The open turn for this stream. A user prompt that arrives while a turn is running is
+    // accepted by that same turn (steering, or a send consumed before it stops), so it belongs
+    // in that run rather than in a trailing pending row.
+    let activeRun: AgentWireRun | null = null;
     // The same user entry can exist twice in the log (local delivery and its server echo).
     // A duplicate after the turn start would otherwise sit in `standalone:pending` forever and
     // reappear at the end of every later transcript. Message ids identify the one copy.
     const seenUserMessageIds = new Set<string>();
-    const pushPendingUserMessage = (message: AgentWireMessage): void => {
-        if (seenUserMessageIds.has(message.id)) return;
-        seenUserMessageIds.add(message.id);
-        pendingUserMessages.push(message);
-    };
 
     const ensureRun = (key: string, createdAt: number, init?: Partial<AgentWireRun>): AgentWireRun => {
         const existing = runByKey.get(key);
@@ -194,8 +194,12 @@ export function projectLegacySessionToAgentWire(
     const ensureAssistant = (run: AgentWireRun, createdAt: number): AgentWireMessage => {
         const existing = assistantByRun.get(run.id);
         if (existing) return existing;
+        const segment = (assistantSegmentByRun.get(run.id) ?? 0) + 1;
+        assistantSegmentByRun.set(run.id, segment);
         const message = {
-            id: `turn:${run.id}:assistant`,
+            id: segment === 1
+                ? `turn:${run.id}:assistant`
+                : `turn:${run.id}:assistant:${segment}`,
             role: 'agent',
             createdAt,
             metadata: {},
@@ -205,6 +209,31 @@ export function projectLegacySessionToAgentWire(
         run.messages!.push(message);
         assistantByRun.set(run.id, message);
         return message;
+    };
+
+    const placeUserMessage = (message: AgentWireMessage): void => {
+        if (seenUserMessageIds.has(message.id)) return;
+        seenUserMessageIds.add(message.id);
+        if (activeRun) {
+            message.runId = activeRun.id;
+            appendMessage(activeRun, message);
+            // Later responses in the same turn must be a separate assistant message so the
+            // steering prompt stays between the output before and after it.
+            assistantByRun.delete(activeRun.id);
+        } else {
+            pendingUserMessages.push(message);
+        }
+    };
+
+    const findToolCallBlock = (run: AgentWireRun, callId: string): Record<string, unknown> | undefined => {
+        for (const message of run.messages ?? []) {
+            if (message.role !== 'agent') continue;
+            const block = message.content.find((candidate) =>
+                candidate.type === 'tool_call' && candidate.id === callId,
+            );
+            if (block) return block as unknown as Record<string, unknown>;
+        }
+        return undefined;
     };
 
     for (const entry of entries) {
@@ -219,14 +248,15 @@ export function projectLegacySessionToAgentWire(
             }
             const blocks = userMessageBlocks(body);
             if (blocks.length === 0) continue;
-            pushPendingUserMessage({
+            const meta = asRecord(body.meta);
+            placeUserMessage({
                 id: entry.id,
                 role: 'user',
                 createdAt: entry.at,
                 metadata: {},
                 content: blocks,
                 status: 'accepted',
-                delivery: 'queue',
+                delivery: meta?.steering === true ? 'steer' : 'queue',
                 mode: null,
                 runId: null,
                 profile: null,
@@ -252,6 +282,7 @@ export function projectLegacySessionToAgentWire(
                 startedAt: envelope.time,
                 messages: [],
             });
+            activeRun = run;
             for (const message of pendingUserMessages) {
                 message.runId = run.id;
                 appendMessage(run, message);
@@ -297,16 +328,14 @@ export function projectLegacySessionToAgentWire(
         if (ev.t === 'tool-call-end') {
             if (!turnKey) continue;
             const run = ensureRun(turnKey, envelope.time);
-            const assistant = ensureAssistant(run, envelope.time);
             const call = typeof ev.call === 'string' ? ev.call : '';
-            const block = assistant.content.find((candidate): candidate is Extract<AgentWireBlock, { type: 'tool_call' }> =>
-                candidate.type === 'tool_call' && candidate.id === call,
-            ) as (Record<string, unknown> | undefined);
+            const block = findToolCallBlock(run, call);
             if (block) {
                 const failed = resultIsError(ev.result);
                 block.status = failed ? 'failed' : 'completed';
                 block.result = resultValue(ev.result);
             } else {
+                const assistant = ensureAssistant(run, envelope.time);
                 assistant.content.push(buildToolCallBlock(ev, resultIsError(ev.result) ? 'failed' : 'completed', resultValue(ev.result)));
             }
             continue;
@@ -374,6 +403,7 @@ export function projectLegacySessionToAgentWire(
 
         if (ev.t === 'turn-end' && turnKey) {
             const run = ensureRun(turnKey, envelope.time);
+            if (activeRun?.id === run.id) activeRun = null;
             run.status = ev.status === 'failed' ? 'failed' : ev.status === 'cancelled' ? 'settled' : 'completed';
             run.endedAt = envelope.time;
             if (typeof ev.reason === 'string') run.reason = ev.reason;
@@ -408,7 +438,7 @@ export function projectLegacySessionToAgentWire(
                 ...(image && typeof image.height === 'number' ? { height: image.height } : {}),
                 ...(image && typeof image.thumbhash === 'string' ? { thumbhash: image.thumbhash } : {}),
             };
-            pushPendingUserMessage({
+            placeUserMessage({
                 id: entry.id,
                 role: 'user',
                 createdAt: envelope.time,

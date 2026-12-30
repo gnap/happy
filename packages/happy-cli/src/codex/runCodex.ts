@@ -34,7 +34,7 @@ import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { CodexDisplay } from "@/ui/ink/CodexDisplay";
 import { CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from "@/daemon/controlClient";
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from "@/claude/registerKillSessionHandler";
 import { stopCaffeinate } from "@/utils/caffeinate";
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -233,6 +233,8 @@ export async function runCodex(opts: {
         ].join('\0');
     let pendingProfileEnv: Record<string, string> | undefined;
     let pendingProxyViaRelay: boolean | undefined;
+    /** Resolves a profileId-first message from the daemon vault before a turn consumes it. */
+    let pendingProfileResolution: Promise<void> | null = null;
     let appliedProfileKeys: string[] = [];
     let appliedProfileSignature = profileEnvSignature(process.env, process.env.HAPPY_PROXY_VIA_RELAY === '1');
 
@@ -584,10 +586,28 @@ export async function runCodex(opts: {
             const messageProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
             if (messageProfileId !== currentProfileId) {
                 currentProfileId = messageProfileId;
+                metadata.profileId = currentProfileId;
+                if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                else delete process.env.HAPPY_INITIAL_PROFILE_ID;
                 void session.updateMetadata((metadata) => ({
                     ...metadata,
                     profileId: currentProfileId ?? null,
                 })).catch((error) => logger.debug('[Codex] Failed to persist profileId to session metadata', error));
+                reportToDaemon();
+            }
+            if (messageProfileId && message.meta?.profileEnvFallback !== true) {
+                const meta = message.meta;
+                pendingProfileResolution = (pendingProfileResolution ?? Promise.resolve())
+                    .then(async () => {
+                        const resolved = await resolveDaemonProfile(messageProfileId);
+                        if (resolved) {
+                            pendingProfileEnv = resolved.environmentVariables;
+                            if (typeof meta?.proxyViaRelay !== 'boolean' && resolved.proxyViaRelay !== undefined) {
+                                pendingProxyViaRelay = resolved.proxyViaRelay;
+                            }
+                        }
+                    })
+                    .catch((error) => logger.debug('[Codex] Failed to resolve profile from daemon vault:', error));
             }
         }
         // Resolve permission mode (accept all modes, will be mapped in switch statement)
@@ -1828,6 +1848,11 @@ export async function runCodex(opts: {
                     sandboxManagedByHappy,
                 );
 
+                if (pendingProfileResolution) {
+                    const resolution = pendingProfileResolution;
+                    pendingProfileResolution = null;
+                    await resolution;
+                }
                 if (pendingProfileEnv || pendingProxyViaRelay !== undefined) {
                     const desiredSignature = profileEnvSignature(
                         { ...process.env, ...(pendingProfileEnv ?? {}) },

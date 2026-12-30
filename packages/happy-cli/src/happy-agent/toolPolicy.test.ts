@@ -18,11 +18,34 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('Edit')).toBe('write');
         expect(happyToolAccess('Write')).toBe('write');
         expect(happyToolAccess('Bash')).toBe('shell');
+        expect(happyToolAccess('exec_command')).toBe('shell');
+        expect(happyToolAccess('apply_patch')).toBe('write');
+        expect(happyToolAccess('view_image')).toBe('read');
+        expect(happyToolAccess('TaskOutput')).toBe('read');
+        expect(happyToolAccess('bash_output')).toBe('read');
+        expect(happyToolAccess('TaskStop')).toBe('shell');
+        expect(happyToolAccess('kill_bash')).toBe('shell');
+        expect(happyToolAccess('write_stdin')).toBe('shell');
+        expect(happyToolAccess('kill_session')).toBe('shell');
         expect(happyToolAccess('unknown_tool')).toBe('shell');
         expect(happyToolAccess('memory_context')).toBe('read');
         expect(happyToolAccess('memory_search')).toBe('read');
         expect(happyToolAccess('memory_remember')).toBe('write');
         expect(happyToolAccess('memory_retract')).toBe('write');
+        expect(happyToolAccess('web_search')).toBe('read');
+        expect(happyToolAccess('web_fetch')).toBe('read');
+        expect(happyToolAccess('load_skill')).toBe('read');
+        expect(happyToolAccess('read_skill')).toBe('read');
+        expect(happyToolAccess('present_files')).toBe('read');
+        expect(happyToolAccess('show_page')).toBe('read');
+        expect(happyToolAccess('gen_ui')).toBe('read');
+        expect(happyToolAccess('get_goal')).toBe('read');
+        expect(happyToolAccess('set_goal')).toBe('read');
+        expect(happyToolAccess('complete_goal')).toBe('read');
+        expect(happyToolAccess('clear_goal')).toBe('read');
+        expect(happyToolAccess('TodoWrite')).toBe('read');
+        expect(happyToolAccess('create_artifact')).toBe('write');
+        expect(happyToolAccess('mcp__echo__echo')).toBe('shell');
     });
 
     it('keeps memory reads available in read_only and gates memory writes like other writes', async () => {
@@ -154,6 +177,7 @@ describe('authorizeHappyToolCall', () => {
         expect(allowlist.allows('write_file', { path: 'b.txt', content: 'y' })).toBe(true);
         expect(happyToolPermissionKey('bash', { command: 'ls' })).toBe('bash(ls)');
         expect(happyToolPermissionKey('Bash', { command: 'ls' })).toBe('Bash(ls)');
+        expect(happyToolPermissionKey('exec_command', { cmd: 'ls' })).toBe('exec_command(ls)');
         expect(happyToolPermissionKey('write_file', { path: 'a.txt' })).toBe('write_file');
         expect(happyToolPermissionKey('Write', { file_path: 'a.txt' })).toBe('Write');
 

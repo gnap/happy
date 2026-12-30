@@ -225,6 +225,34 @@ describe('ApiSessionClient local message log', () => {
         expect(loggedEntries('in')).toHaveLength(1);
     });
 
+    it('routes and logs an echoed Agent API message once when the echo omits localId', () => {
+        mockAxiosPost.mockResolvedValue({ data: { messages: [] } });
+        const client = new ApiSessionClient('fake-token', makeSession());
+        const received: unknown[] = [];
+        client.onUserMessage((message) => { received.push(message); });
+        const body = { role: 'user', localKey: 'api-echo-1', content: { type: 'text', text: 'hello' } };
+        const ct = encodeBase64(encrypt(SESSION_KEY, 'legacy', body));
+
+        (client as unknown as { routeIncomingMessage: (m: unknown) => void }).routeIncomingMessage({
+            body,
+            seq: undefined,
+            ct,
+            id: 'api-echo-1',
+            localId: 'api-echo-1',
+        });
+        (client as unknown as { routeIncomingMessage: (m: unknown) => void }).routeIncomingMessage({
+            body,
+            seq: 9,
+            ct,
+            id: 'server-echo-9',
+            localId: null,
+        });
+
+        expect(received).toHaveLength(1);
+        expect(loggedEntries('in')).toHaveLength(1);
+        expect(loggedEntries('in')[0]?.localId).toBe('api-echo-1');
+    });
+
     it('mirrors an incoming message to the daemon as a log-entry frame', () => {
         // The `in` entry is the only record a LAN reader has of a user message sent by another
         // App. The hint alone is not enough: the reader's cursor can already be at the head
@@ -383,6 +411,33 @@ describe('ApiSessionClient outbox durability', () => {
         await waitFor(() => expect(postedLocalIds()).toEqual(['app-1']));
         const posted = mockAxiosPost.mock.calls.flatMap((call: any[]) => call[1]?.messages ?? []);
         expect(posted[0].content).toBe(content);
+    });
+
+    it('routes an Agent API user message into the session log and server outbox once', async () => {
+        mockAxiosPost.mockResolvedValue({ data: { messages: [{ id: 'm1', seq: 1, localId: 'api-1', createdAt: 1, updatedAt: 1 }] } });
+        const client = new ApiSessionClient('fake-token', makeSession());
+        const received: unknown[] = [];
+        client.onUserMessage((message) => { received.push(message); });
+
+        expect(client.deliverApiUserMessage({
+            role: 'user',
+            content: { type: 'text', text: 'hello' },
+        }, 'api-1')).toBe(true);
+        expect(client.deliverApiUserMessage({
+            role: 'user',
+            content: { type: 'text', text: 'hello' },
+        }, 'api-1')).toBe(true);
+
+        expect(received).toHaveLength(1);
+        expect(received[0]).toMatchObject({ role: 'user', localKey: 'api-1', content: { type: 'text', text: 'hello' } });
+        await waitFor(() => expect(postedLocalIds()).toEqual(['api-1']));
+        const posted = mockAxiosPost.mock.calls.flatMap((call: any[]) => call[1]?.messages ?? []);
+        expect(posted).toHaveLength(1);
+        expect(decrypt(SESSION_KEY, 'legacy', decodeBase64(posted[0].content))).toMatchObject({
+            role: 'user',
+            localKey: 'api-1',
+            content: { type: 'text', text: 'hello' },
+        });
     });
 
     it('does not queue a LAN message that fails to decrypt', async () => {

@@ -24,6 +24,12 @@
  *
  * An older relay that does not narrow yet is unaffected: it republishes what it is given, and every
  * App that reads the directory reads these fields (and only these) from it.
+ *
+ * `observedAt` is deliberately not published. It is a timestamp of when a fact was observed — and
+ * for rows with no durable record it is simply `now` — so it moves on every publish without any
+ * state changing. Including it made the encoded list differ every few seconds, forcing a relay
+ * directory broadcast and an App `/machines` read each time; readers that need the timestamp get
+ * it from the full LAN roster or a live update instead.
  */
 import type { LanSessionSummary } from '../lanServer';
 
@@ -43,7 +49,6 @@ export type DirectorySession = Pick<
   | 'phase'
   | 'generation'
   | 'observedGeneration'
-  | 'observedAt'
   | 'reason'
   // The want beside the observation: whether the machine is still working on the row, and why it
   // stopped if it did. Small, and exactly what a directory reader needs to draw a stuck row.
@@ -76,7 +81,6 @@ export function directoryRows(summaries: readonly LanSessionSummary[]): Director
       ...(summary.phase === undefined ? {} : { phase: summary.phase }),
       ...(summary.generation === undefined ? {} : { generation: summary.generation }),
       ...(summary.observedGeneration === undefined ? {} : { observedGeneration: summary.observedGeneration }),
-      ...(summary.observedAt === undefined ? {} : { observedAt: summary.observedAt }),
       ...(summary.reason === undefined ? {} : { reason: summary.reason }),
       ...(summary.desiredLifecycle === undefined ? {} : { desiredLifecycle: summary.desiredLifecycle }),
       ...(summary.divergence === undefined ? {} : { divergence: summary.divergence }),

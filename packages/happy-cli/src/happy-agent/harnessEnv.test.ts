@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,6 +7,7 @@ import {
     CodexProvider,
     GrokProvider,
     OpenAICompatibleProvider,
+    type ProviderUsage,
 } from '@slopus/happy-providers';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -14,6 +15,18 @@ import { HAPPY_AGENT_PROVIDER_ID, resolveHappyHarnessRuntime } from './harnessEn
 import { resolveHappyHarnessModel } from './modelTiers';
 
 const roots: string[] = [];
+
+function tempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'happy-harness-env-'));
+    roots.push(dir);
+    return dir;
+}
+
+function claudeSettingsDir(env: Record<string, string>): string {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ env }));
+    return dir;
+}
 
 afterEach(() => {
     for (const root of roots.splice(0)) {
@@ -169,6 +182,9 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(resolveHappyHarnessModel(runtime, 'default')).toBe('deepseek-reasoner');
         expect(resolveHappyHarnessModel(runtime, 'sonnet')).toBe('deepseek-flash');
         expect(resolveHappyHarnessModel(runtime, 'opus')).toBe('deepseek-flash');
+        expect(runtime.contextModelFor?.('default')).toBe('deepseek-reasoner');
+        expect(runtime.contextModelFor?.('sonnet')).toBe('deepseek-flash[1m]');
+        expect(runtime.contextModelFor?.('opus')).toBe('deepseek-flash[1m]');
 
         const selected = runtime.providerForModel?.('deepseek-flash');
         expect(selected).toBeInstanceOf(OpenAICompatibleProvider);
@@ -187,6 +203,14 @@ describe('resolveHappyHarnessRuntime', () => {
         expect((runtime.provider as any).options.endpoint).toBe('https://api.deepseek.com/v1');
         expect((runtime.provider as any).options.reasoningField).toBe('reasoning_content');
         expect(runtime.model).toBe('deepseek-chat');
+        expect(runtime.contextModelFor?.('default')).toBe('deepseek-chat');
+
+        const optIn = await resolveHappyHarnessRuntime({
+            DEEPSEEK_API_KEY: 'deepseek-key',
+            DEEPSEEK_MODEL: 'deepseek-flash[1m]',
+        });
+        expect(optIn.model).toBe('deepseek-flash');
+        expect(optIn.contextModelFor?.('default')).toBe('deepseek-flash[1m]');
     });
 
     it('sets DeepSeek reasoning replay on an explicit OpenAI-compatible DeepSeek endpoint', async () => {
@@ -210,8 +234,103 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(runtime.model).toBe('deepseek-v4.1-flash-mb[1m]');
     });
 
+    it('forwards account usage reports from Claude and Codex providers', async () => {
+        const onAccountUsage = (_usage: ProviderUsage) => {};
+        const claude = await resolveHappyHarnessRuntime({
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_MODEL: 'claude-opus-4-6',
+        }, { onAccountUsage });
+        expect(claude.provider).toBeInstanceOf(AnthropicProvider);
+
+        const codex = await resolveHappyHarnessRuntime({
+            OPENAI_API_KEY: 'key',
+            OPENAI_MODEL: 'gpt-6.2-sol',
+        }, { onAccountUsage });
+        expect((codex.provider as CodexProvider).onAccountUsage).toBe(onAccountUsage);
+        const astra = codex.providerForModel?.('gpt-6.2-astra') as CodexProvider;
+        expect(astra).toBeInstanceOf(CodexProvider);
+        expect(astra.onAccountUsage).toBe(onAccountUsage);
+    });
+
+    it('falls back to Claude Code settings env for a native Claude gateway', async () => {
+        const dir = claudeSettingsDir({
+            ANTHROPIC_BASE_URL: 'https://settings.example/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'settings-token',
+            ANTHROPIC_MODEL: 'settings-model',
+        });
+        const runtime = await resolveHappyHarnessRuntime({
+            CLAUDE_CONFIG_DIR: dir,
+            HAPPY_PROFILE_ENV_KEYS: '',
+        });
+        expect(runtime.kind).toBe('claude');
+        expect(runtime.provider).toBeInstanceOf(AnthropicProvider);
+        expect(runtime.model).toBe('settings-model');
+        expect(runtime.env.ANTHROPIC_BASE_URL).toBe('https://settings.example/anthropic');
+        expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('settings-token');
+    });
+
+    it('keeps profile Claude env above Claude Code settings env', async () => {
+        const dir = claudeSettingsDir({
+            ANTHROPIC_BASE_URL: 'https://settings.example/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'settings-token',
+            ANTHROPIC_MODEL: 'settings-model',
+            ANTHROPIC_SMALL_FAST_MODEL: 'settings-small',
+        });
+        const runtime = await resolveHappyHarnessRuntime({
+            CLAUDE_CONFIG_DIR: dir,
+            HAPPY_PROFILE_ENV_KEYS: 'ANTHROPIC_AUTH_TOKEN,ANTHROPIC_MODEL',
+            ANTHROPIC_AUTH_TOKEN: 'profile-token',
+            ANTHROPIC_MODEL: 'profile-model',
+        });
+        expect(runtime.kind).toBe('claude');
+        expect(runtime.model).toBe('profile-model');
+        expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('profile-token');
+        expect(runtime.env.ANTHROPIC_MODEL).toBe('profile-model');
+        expect(runtime.env.ANTHROPIC_BASE_URL).toBe('https://settings.example/anthropic');
+        expect(runtime.env.ANTHROPIC_SMALL_FAST_MODEL).toBe('settings-small');
+    });
+
+    it('honors explicit profileEnvKeys for a profile-backed child runtime', async () => {
+        const dir = claudeSettingsDir({
+            ANTHROPIC_BASE_URL: 'https://settings.example/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'settings-token',
+            ANTHROPIC_MODEL: 'settings-model',
+        });
+        const runtime = await resolveHappyHarnessRuntime({
+            CLAUDE_CONFIG_DIR: dir,
+            ANTHROPIC_AUTH_TOKEN: 'child-profile-token',
+            ANTHROPIC_MODEL: 'child-profile-model',
+        }, {
+            profileEnvKeys: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL'],
+        });
+        expect(runtime.kind).toBe('claude');
+        expect(runtime.model).toBe('child-profile-model');
+        expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('child-profile-token');
+        expect(runtime.env.ANTHROPIC_MODEL).toBe('child-profile-model');
+        expect(runtime.env.ANTHROPIC_BASE_URL).toBe('https://settings.example/anthropic');
+    });
+
+    it('does not apply Claude settings env to a non-Claude profile', async () => {
+        const dir = claudeSettingsDir({
+            ANTHROPIC_BASE_URL: 'https://settings.example/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'settings-token',
+        });
+        const runtime = await resolveHappyHarnessRuntime({
+            CLAUDE_CONFIG_DIR: dir,
+            HAPPY_PROFILE_ENV_KEYS: 'OPENAI_API_KEY,OPENAI_MODEL',
+            OPENAI_API_KEY: 'key',
+            OPENAI_MODEL: 'gpt-6.2-sol',
+        });
+        expect(runtime.kind).toBe('codex');
+        expect(runtime.model).toBe('gpt-6.2-sol');
+        expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+        expect(runtime.env.ANTHROPIC_BASE_URL).toBeUndefined();
+    });
+
     it('fails clearly when the profile carries no provider credentials', async () => {
-        await expect(resolveHappyHarnessRuntime({})).rejects.toThrow(/needs an App profile/);
+        const dir = tempDir();
+        await expect(resolveHappyHarnessRuntime({ CLAUDE_CONFIG_DIR: dir }))
+            .rejects.toThrow(/needs an App profile/);
     });
 
     it('names the supported families when a Gemini-only profile cannot run inline', async () => {

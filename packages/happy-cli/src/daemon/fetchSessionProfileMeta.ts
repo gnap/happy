@@ -31,12 +31,27 @@ export interface SessionProfileMeta {
  * that supplied an environment directly has no profileId and keeps its own values.
  */
 export function recoverProfileWithVault(
-    profile: SessionProfileMeta | { environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
+    profile: SessionProfileMeta | { profileId?: string | null; profileEnvFallback?: boolean; environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
     lookupVaultProfile: (profileId: string) => VaultProfile | null,
 ): SessionProfileMeta | null {
     if (!profile) return null;
-    const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
-    const vault = profileId ? lookupVaultProfile(profileId) : null;
+    const hasExplicitProfileId = 'profileId' in profile && profile.profileId !== undefined;
+    const hasFallbackFlag = 'profileEnvFallback' in profile && profile.profileEnvFallback === true;
+    const carriedProfileId = profile.environmentVariables?.HAPPY_INITIAL_PROFILE_ID?.trim();
+    const profileId = hasExplicitProfileId
+        ? (profile.profileId ?? null)
+        : (carriedProfileId ? carriedProfileId : null);
+    // An explicit null (the App's "No Profile") clears the selection; do not recover a profile
+    // from an older message or environment.
+    if (hasExplicitProfileId && profileId === null && !hasFallbackFlag) {
+        return {
+            profileId: null,
+            environmentVariables: profile.environmentVariables ?? null,
+            proxyViaRelay: profile.proxyViaRelay ?? null,
+        };
+    }
+    const preferCallerEnv = hasFallbackFlag && profile.environmentVariables !== undefined;
+    const vault = profileId && !preferCallerEnv ? lookupVaultProfile(profileId) : null;
     if (!vault) {
         return {
             profileId,

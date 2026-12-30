@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 
 import type { AgentProviders } from '@slopus/happy-agent-base';
+import type { ProviderUsage } from '@slopus/happy-providers';
 
 import { isProfileManagedEnvKey } from '@/utils/profileEnv';
 
@@ -77,6 +78,8 @@ export interface HappyProfileSwitchContext {
     machineKey?: Uint8Array;
     accountSigningPublicKey?: Uint8Array;
     relayUrl?: string | null;
+    /** Receives account rate-limit readings from the rebuilt providers. */
+    onAccountUsage?: (usage: ProviderUsage) => void;
 }
 
 export type HappyProfileSwitchResult =
@@ -120,6 +123,7 @@ export async function switchHappyHarnessProfile(
             ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
             ...(context.accountSigningPublicKey !== undefined ? { accountSigningPublicKey: context.accountSigningPublicKey } : {}),
             ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
+            ...(context.onAccountUsage !== undefined ? { onAccountUsage: context.onAccountUsage } : {}),
         });
         registerHappyProvider(context.providers, runtime, true);
         const refreshedHarnesses = createForeignHarnesses(
@@ -132,6 +136,7 @@ export async function switchHappyHarnessProfile(
                 ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
                 ...(context.accountSigningPublicKey !== undefined ? { accountSigningPublicKey: context.accountSigningPublicKey } : {}),
                 ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
+                ...(context.onAccountUsage !== undefined ? { onAccountUsage: context.onAccountUsage } : {}),
             },
         );
         registerForeignHarnessProviders(

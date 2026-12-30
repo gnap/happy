@@ -72,3 +72,22 @@ describe('happyAttachmentBlocks', () => {
         expect((blocks[0] as { type: string }).type).toBe('text');
     });
 });
+
+describe('happyUserInputBlocks with a tool request', () => {
+    it('keeps the text and forwards the tool_call_request to Agent Base', () => {
+        const blocks = happyUserInputBlocks({
+            role: 'user',
+            content: {
+                type: 'content',
+                blocks: [
+                    { type: 'text', text: '/code-review' },
+                    { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+                ],
+            },
+        });
+        expect(blocks).toEqual([
+            { type: 'text', text: '/code-review' },
+            { type: 'tool_call_request', name: 'read_skill', arguments: { name: 'code-review' } },
+        ]);
+    });
+});

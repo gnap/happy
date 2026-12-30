@@ -66,6 +66,49 @@ describe('projectLegacySessionToAgentWire', () => {
     });
 
 
+    it('places a steering prompt inside the open turn and splits assistant output around it', () => {
+        const runs = projectLegacySessionToAgentWire([
+            {
+                id: 'u1', at: 99,
+                body: { role: 'user', content: { type: 'text', text: 'Start' } },
+            },
+            {
+                id: 'e1', at: 100,
+                body: { role: 'session', content: envelope('e1', 100, 'agent', { t: 'turn-start' }, 't1') },
+            },
+            {
+                id: 'e2', at: 101,
+                body: { role: 'session', content: envelope('e2', 101, 'agent', { t: 'text', text: 'Before' }, 't1') },
+            },
+            {
+                id: 'u2', at: 102,
+                body: { role: 'user', meta: { steering: true }, content: { type: 'text', text: 'Turn left' } },
+            },
+            {
+                id: 'e3', at: 103,
+                body: { role: 'session', content: envelope('e3', 103, 'agent', { t: 'text', text: 'After' }, 't1') },
+            },
+            {
+                id: 'e4', at: 104,
+                body: { role: 'session', content: envelope('e4', 104, 'agent', { t: 'turn-end', status: 'completed' }, 't1') },
+            },
+            {
+                id: 'u2', at: 105,
+                body: { role: 'user', meta: { steering: true }, content: { type: 'text', text: 'Turn left' } },
+            },
+        ]);
+
+        expect(runs.map((run) => run.id)).toEqual(['turn:t1']);
+        const messages = runs[0]!.messages!;
+        expect(messages.map((message) => message.role)).toEqual(['user', 'agent', 'user', 'agent']);
+        expect(messages[0]).toMatchObject({ id: 'u1', runId: 'turn:t1' });
+        expect(messages[1]).toMatchObject({ id: 'turn:turn:t1:assistant', runId: 'turn:t1' });
+        expect(messages[1]!.content[0]).toEqual({ type: 'text', text: 'Before' });
+        expect(messages[2]).toMatchObject({ id: 'u2', runId: 'turn:t1', delivery: 'steer' });
+        expect(messages[3]).toMatchObject({ id: 'turn:turn:t1:assistant:2', runId: 'turn:t1' });
+        expect(messages[3]!.content[0]).toEqual({ type: 'text', text: 'After' });
+    });
+
     it('drops a duplicate user entry instead of leaving it in standalone pending', () => {
         const runs = projectLegacySessionToAgentWire([
             {

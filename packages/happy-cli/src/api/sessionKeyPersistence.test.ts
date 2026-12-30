@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -20,7 +20,7 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 import { ApiClient } from './api';
-import { persistSessionKey, readSessionKey } from './sessionKeyPersistence';
+import { persistSessionKey, readLegacySessionKey, readSessionKey } from './sessionKeyPersistence';
 
 describe('session content key persistence', () => {
     let home: string;
@@ -67,5 +67,19 @@ describe('session content key persistence', () => {
 
         expect(resolved.encryptionKey).toEqual(restored);
         expect(readSessionKey('tag-2')).toEqual(restored);
+    });
+
+    it('reads the legacy agent key for a tag, preferring the tag file over the shared one', () => {
+        const tag = 'legacy-tag';
+        const shared = new Uint8Array(32).fill(1);
+        const perTag = new Uint8Array(32).fill(2);
+        writeFileSync(join(home, 'claude-session-key'), Buffer.from(shared).toString('base64'));
+        expect(readLegacySessionKey(tag, 'claude')).toEqual(shared);
+
+        writeFileSync(join(home, `claude-session-key-${tag}`), Buffer.from(perTag).toString('base64'));
+        expect(readLegacySessionKey(tag, 'claude')).toEqual(perTag);
+        expect(readLegacySessionKey('another-tag', 'claude')).toEqual(shared);
+        expect(readLegacySessionKey(tag, 'cursor')).toBeNull();
+        expect(readLegacySessionKey(tag, 'codex')).toEqual(perTag);
     });
 });

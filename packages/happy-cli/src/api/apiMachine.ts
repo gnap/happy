@@ -226,17 +226,20 @@ export class ApiMachineClient {
     }: MachineRpcHandlers) {
         // Register spawn session handler
         this.rpcHandlerManager.registerHandler('spawn-happy-session', async (params: any) => {
-            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
+            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, profileId, profileEnvFallback, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
             // Keys only: the values carry provider tokens, and a profile can name its SOCKS5 hop
             // there too — a URL with credentials this log has no business holding.
-            logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
+            logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} profile=${typeof profileId === 'string' ? profileId : '(none)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} envFallback=${profileEnvFallback === true} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
 
             if (!directory) {
                 throw new Error('Directory is required');
             }
 
             const result = await spawnSession({
-                directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, environmentVariables, sandboxConfig,
+                directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token,
+                ...(typeof profileId === 'string' || profileId === null ? { profileId } : {}),
+                ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
+                environmentVariables, sandboxConfig,
                 ...(requiresDesktop === true ? { requiresDesktop: true } : {}),
                 ...(expect === 'accepted' ? { expectAccepted: true } : {}),
                 ...(typeof generation === 'number' ? { generation } : {}),
@@ -415,13 +418,19 @@ export class ApiMachineClient {
                 )
                 : undefined;
             const proxyViaRelay = typeof params?.proxyViaRelay === 'boolean' ? params.proxyViaRelay : undefined;
-            const profile: RestartProfileAsk | undefined = environmentVariables !== undefined || proxyViaRelay !== undefined
+            const profileId = typeof params?.profileId === 'string' || params?.profileId === null
+                ? params.profileId as string | null
+                : undefined;
+            const profileEnvFallback = params?.profileEnvFallback === true;
+            const profile: RestartProfileAsk | undefined = profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
                 ? {
+                    ...(profileId !== undefined ? { profileId } : {}),
                     ...(environmentVariables !== undefined ? { environmentVariables } : {}),
+                    ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
                     ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
                 }
                 : undefined;
-            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profile ? 'carried' : 'recovered'}`);
+            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
 
             if (expect === 'accepted' || typeof generation === 'number') {
                 // The acceptance answer is synchronous work (the generation checks and recording
@@ -792,7 +801,11 @@ export class ApiMachineClient {
                 status: 'running',
                 pid: process.pid,
                 httpPort: this.machine.daemonState?.httpPort,
-                startedAt: Date.now()
+                startedAt: Date.now(),
+                // Capability, not runtime state: an existing machine record created by an older
+                // CLI does not have it, and without it Apps fall back to sending full profile
+                // env on every message instead of resolving the profile from this daemon's vault.
+                profileIdResolution: true,
             }));
 
 

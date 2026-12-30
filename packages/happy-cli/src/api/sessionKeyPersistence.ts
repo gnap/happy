@@ -75,3 +75,36 @@ export function readSessionKey(tag: string): Uint8Array | null {
     return null;
   }
 }
+
+/**
+ * The key an older CLI wrote before the tag-keyed store existed: `<agent>-session-key-<tag>`
+ * first, then the single shared `<agent>-session-key` the oldest sessions used.
+ *
+ * Only for restoring a known session. Minting a fresh key for one whose plaintext lives in a
+ * legacy file would diverge from the wrapped `dataEncryptionKey` already on the server, so the
+ * App would unwrap one key while the session encrypted with another — metadata that never
+ * decrypts and messages it cannot read.
+ */
+export function readLegacySessionKey(tag: string, agent?: string): Uint8Array | null {
+  const prefixes = agent === 'claude'
+    ? ['claude']
+    : agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor'
+      ? ['cursor']
+      : ['cursor', 'claude'];
+  const paths = [
+    ...prefixes.map((prefix) => join(configuration.happyHomeDir, `${prefix}-session-key-${tag}`)),
+    ...prefixes.map((prefix) => join(configuration.happyHomeDir, `${prefix}-session-key`)),
+  ];
+  for (const path of paths) {
+    try {
+      if (!existsSync(path)) continue;
+      const raw = readFileSync(path, 'utf8').trim();
+      if (!raw) continue;
+      const key = new Uint8Array(Buffer.from(raw, 'base64'));
+      if (key.length > 0) return key;
+    } catch (error) {
+      logKeyWarning('failed to read legacy session key', { tag, path, error: String(error) });
+    }
+  }
+  return null;
+}

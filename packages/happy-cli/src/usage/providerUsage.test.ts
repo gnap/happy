@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ProviderUsageProbeCache, __providerUsageTest, type ProviderUsageEntry } from './providerUsage';
+import { ProviderUsageProbeCache, __providerUsageTest, getProviderUsage, observeProviderUsage, type ProviderUsageEntry } from './providerUsage';
 
 describe('providerUsage normalizers', () => {
     it('classifies Codex windows by duration and converts reset seconds to ms', () => {
@@ -210,6 +210,85 @@ describe('ProviderUsageProbeCache', () => {
         await expect(cache.read('missing', load)).resolves.toBeNull();
         expect(calls).toBe(2);
     });
+
+    it('honors a provider retryAt instead of retrying at the normal failure window', async () => {
+        let now = 1_000;
+        const cache = new ProviderUsageProbeCache({
+            ttlMs: 50,
+            failureRetryMs: 20,
+            staleMaxAgeMs: 10_000,
+            now: () => now,
+        });
+        let calls = 0;
+        await cache.read('refused', async () => {
+            calls += 1;
+            return entry(1);
+        });
+        now += 51;
+        const stale = await cache.read('refused', async () => {
+            calls += 1;
+            const error = new Error('usage throttled') as Error & { retryAt: number };
+            error.retryAt = now + 500;
+            throw error;
+        });
+        expect(stale?.refreshedAt).toBe(1);
+        expect(calls).toBe(2);
+
+        now += 400;
+        await expect(cache.read('refused', async () => {
+            calls += 1;
+            return entry(2);
+        })).resolves.toMatchObject({ refreshedAt: 1 });
+        expect(calls).toBe(2);
+
+        now += 101;
+        await expect(cache.read('refused', async () => {
+            calls += 1;
+            return entry(2);
+        })).resolves.toMatchObject({ refreshedAt: 2 });
+        expect(calls).toBe(3);
+    });
+
+    it('merges a partial live reading over the cached plan and other windows', async () => {
+        let now = 1_000;
+        const cache = new ProviderUsageProbeCache({
+            ttlMs: 50,
+            failureRetryMs: 20,
+            staleMaxAgeMs: 1_000,
+            now: () => now,
+        });
+        cache.observe('live', {
+            ...entry(1),
+            planName: 'Max',
+            credits: { hasCredits: true, unlimited: false, balance: '12.34' },
+            windows: [
+                { id: 'weekly', kind: 'week', usedPercent: 60, capturedAt: 1 },
+                { id: 'five-hour', kind: 'session', usedPercent: 35, capturedAt: 1 },
+            ],
+        });
+        cache.observe('live', {
+            providerId: 'codex:profile',
+            profileId: 'profile',
+            harness: 'codex',
+            windows: [{ id: 'five-hour', kind: 'session', usedPercent: 42, capturedAt: 2 }],
+            refreshedAt: 2,
+        });
+        let calls = 0;
+        const reading = await cache.read('live', async () => {
+            calls += 1;
+            return null;
+        });
+        expect(calls).toBe(0);
+        expect(reading).toMatchObject({
+            planName: 'Max',
+            credits: { hasCredits: true, unlimited: false, balance: '12.34' },
+            refreshedAt: 2,
+        });
+        expect(reading?.windows).toMatchObject([
+            { id: 'weekly', usedPercent: 60, capturedAt: 1 },
+            { id: 'five-hour', usedPercent: 42, capturedAt: 2 },
+        ]);
+    });
 });
 
 describe('buildProviderChildEnv', () => {
@@ -279,6 +358,114 @@ describe('claudeWindows', () => {
             { id: 'five-hour', kind: 'session', usedPercent: 35, windowDurationMins: 300 },
             { id: 'weekly', kind: 'week', usedPercent: 60, windowDurationMins: 10080 },
             { id: 'fable-weekly', kind: 'week', label: 'Fable', usedPercent: 10, windowDurationMins: 10080 },
+        ]);
+    });
+
+    it('maps Claude credits and exhaustion into the App usage entry', () => {
+        const entry = __providerUsageTest.providerUsageEntryFromHappyUsage(
+            { profileId: 'claude-profile', harness: 'claude' },
+            {
+                providerId: 'claude',
+                vendor: 'claude',
+                capturedAt: 1_700_000_000_000,
+                planName: 'Max',
+                exhausted: true,
+                windows: {
+                    fiveHour: { usedPercent: 100, resetsAt: null, startsAt: null, durationMs: 5 * 60 * 60 * 1000 },
+                    weekly: { usedPercent: 60, resetsAt: 1_700_002_000_000, startsAt: null, durationMs: 7 * 24 * 60 * 60 * 1000 },
+                    monthly: null,
+                    fableWeekly: null,
+                },
+                credits: { available: true, remainingCents: 1234, unlimited: false, usedPercent: 50 },
+            },
+        );
+        expect(entry).toMatchObject({
+            providerId: 'claude:claude-profile',
+            profileId: 'claude-profile',
+            harness: 'claude',
+            planName: 'Max',
+            exhausted: true,
+            credits: { hasCredits: true, unlimited: false, balance: '12.34' },
+        });
+        expect(entry?.windows).toHaveLength(2);
+    });
+
+    it('skips API-key and custom-endpoint Claude profiles but probes OAuth/native logins', () => {
+        expect(__providerUsageTest.shouldProbeClaudeSubscription({})).toBe(true);
+        expect(__providerUsageTest.shouldProbeClaudeSubscription({
+            CLAUDE_CODE_OAUTH_TOKEN: 'token',
+        })).toBe(true);
+        expect(__providerUsageTest.shouldProbeClaudeSubscription({
+            CLAUDE_CODE_OAUTH_TOKEN: 'token',
+            ANTHROPIC_BASE_URL: 'https://gateway.example',
+        })).toBe(false);
+        expect(__providerUsageTest.shouldProbeClaudeSubscription({
+            ANTHROPIC_API_KEY: 'key',
+        })).toBe(false);
+        expect(__providerUsageTest.shouldProbeClaudeSubscription({
+            ANTHROPIC_AUTH_TOKEN: 'token',
+        })).toBe(false);
+        expect(__providerUsageTest.shouldProbeClaudeSubscription({
+            ANTHROPIC_BASE_URL: 'https://gateway.example',
+        })).toBe(false);
+    });
+
+    it('backs off the usage endpoint for retryAt and refused grants', () => {
+        const key = 'test-refusal-key';
+        __providerUsageTest.resetClaudeUsageEndpointRefusals();
+        const now = 1_000_000;
+        __providerUsageTest.rememberClaudeUsageEndpointRefusal(
+            key,
+            { status: 429, retryAt: now + 5_000 },
+            now,
+        );
+        expect(__providerUsageTest.claudeUsageEndpointBlocked(key, now + 4_999)).toBe(true);
+        expect(__providerUsageTest.claudeUsageEndpointBlocked(key, now + 5_000)).toBe(false);
+
+        __providerUsageTest.rememberClaudeUsageEndpointRefusal(key, { status: 403 }, now);
+        expect(__providerUsageTest.claudeUsageEndpointBlocked(key, now + 1)).toBe(true);
+        expect(__providerUsageTest.claudeUsageEndpointBlocked(key, now + 10 * 60_000 - 1)).toBe(true);
+        expect(__providerUsageTest.claudeUsageEndpointBlocked(key, now + 10 * 60_000)).toBe(false);
+        __providerUsageTest.resetClaudeUsageEndpointRefusals();
+    });
+});
+
+describe('live provider usage observations', () => {
+    it('stores a live reading under the same profile key the daemon RPC reads', async () => {
+        const profileId = `live-${process.pid}-${Date.now()}`;
+        const env = { ANTHROPIC_API_KEY: 'test-key' };
+        const context = {
+            happyHomeDir: '/tmp/happy-usage-test',
+            accountSigningPublicKey: new Uint8Array([7, 8, 9]),
+        };
+        const observed = observeProviderUsage({
+            profileId,
+            harness: 'claude',
+            usage: {
+                providerId: 'claude',
+                vendor: 'claude',
+                capturedAt: 1_700_000_000_000,
+                planName: null,
+                exhausted: false,
+                windows: {
+                    fiveHour: { usedPercent: 20, resetsAt: null, startsAt: null, durationMs: 5 * 60 * 60 * 1000 },
+                    weekly: null,
+                    monthly: null,
+                    fableWeekly: null,
+                },
+                credits: null,
+            },
+        }, context, env);
+        expect(observed).toMatchObject({ providerId: `claude:${profileId}`, harness: 'claude' });
+        const response = await getProviderUsage({
+            profiles: [{ profileId, harness: 'claude', environmentVariables: env }],
+        }, context);
+        expect(response.providers).toEqual([
+            expect.objectContaining({
+                providerId: `claude:${profileId}`,
+                profileId,
+                windows: [expect.objectContaining({ id: 'five-hour', usedPercent: 20 })],
+            }),
         ]);
     });
 });

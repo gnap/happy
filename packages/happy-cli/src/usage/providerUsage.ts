@@ -71,10 +71,22 @@ export type ProviderUsageEntry = {
     harness: ProviderHarness;
     accountName?: string;
     planName?: string;
+    /** The vendor is refusing further work on this account right now. */
+    exhausted?: boolean;
     windows: ProviderUsageWindow[];
     credits?: ProviderUsageCredits;
     dailyUsage?: ProviderDailyUsage[];
     refreshedAt: number;
+};
+
+/**
+ * A live rate-limit reading reported by a running provider session (`onAccountUsage`). Only the
+ * account's usage shape travels over the local socket: no profile env, token or prompt.
+ */
+export type ProviderUsageObservation = {
+    profileId: string;
+    harness: ProviderHarness;
+    usage: HappyProviderUsage;
 };
 
 export type ProviderUsageProfile = {
@@ -116,6 +128,9 @@ const PROVIDER_USAGE_TTL_MS = 55_000;
 const PROVIDER_USAGE_FAILURE_RETRY_MS = 15_000;
 const PROVIDER_USAGE_STALE_MS = 10 * 60_000;
 const PROVIDER_USAGE_MAX_CACHE_ENTRIES = 128;
+/** A 403/404 from Claude's usage endpoint is not retried on every App refresh. */
+const CLAUDE_USAGE_ENDPOINT_REFUSAL_BACKOFF_MS = 10 * 60_000;
+const PROVIDER_USAGE_MAX_ENDPOINT_REFUSALS = 128;
 
 const PROXY_ENV_KEYS = [
     'ALL_PROXY', 'all_proxy', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy',
@@ -129,6 +144,12 @@ type ProbeCacheRecord = {
     staleUntil: number;
     updatedAt: number;
 };
+
+function providerUsageRetryAt(error: unknown): number | undefined {
+    if (!error || typeof error !== 'object') return undefined;
+    const value = (error as { retryAt?: unknown }).retryAt;
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
 
 export type ProviderUsageProbeCacheOptions = {
     ttlMs?: number;
@@ -192,16 +213,20 @@ export class ProviderUsageProbeCache {
                     updatedAt: at,
                 });
                 return null;
-            } catch {
+            } catch (error) {
                 const at = this.now();
+                const retryAt = providerUsageRetryAt(error);
+                const retryDelay = retryAt !== undefined && retryAt > at
+                    ? Math.max(this.failureRetryMs, retryAt - at)
+                    : this.failureRetryMs;
                 if (held?.entry && at < held.staleUntil) {
-                    this.remember(key, { ...held, retryAfter: at + this.failureRetryMs, updatedAt: at });
+                    this.remember(key, { ...held, retryAfter: at + retryDelay, updatedAt: at });
                     return held.entry;
                 }
                 this.remember(key, {
                     entry: null,
                     freshUntil: 0,
-                    retryAfter: at + this.failureRetryMs,
+                    retryAfter: at + retryDelay,
                     staleUntil: 0,
                     updatedAt: at,
                 });
@@ -212,6 +237,24 @@ export class ProviderUsageProbeCache {
         })();
         this.inFlight.set(key, task);
         return task;
+    }
+
+    /**
+     * Records a reading reported live by a running session. The endpoint probe and the live
+     * `rate_limit_event` streams observe the same account; merging keeps a partial live report
+     * (for example only the five-hour window) from erasing plan/credits or the other window.
+     */
+    observe(key: string, entry: ProviderUsageEntry): void {
+        const at = this.now();
+        const held = this.records.get(key);
+        const merged = held?.entry ? mergeProviderUsageEntries(held.entry, entry) : entry;
+        this.remember(key, {
+            entry: merged,
+            freshUntil: at + this.ttlMs,
+            retryAfter: 0,
+            staleUntil: at + this.staleMaxAgeMs,
+            updatedAt: at,
+        });
     }
 
     clear(): void {
@@ -231,6 +274,63 @@ export class ProviderUsageProbeCache {
 }
 
 const providerUsageCache = new ProviderUsageProbeCache();
+
+type ClaudeUsageEndpointRefusalState = {
+    status: number;
+    until: number;
+};
+const claudeUsageEndpointRefusals = new Map<string, ClaudeUsageEndpointRefusalState>();
+
+function rememberClaudeUsageEndpointRefusal(
+    key: string,
+    refusal: { status: number; retryAt?: number },
+    now = Date.now(),
+): void {
+    const until = refusal.status === 429 && typeof refusal.retryAt === 'number' && refusal.retryAt > now
+        ? refusal.retryAt
+        : now + CLAUDE_USAGE_ENDPOINT_REFUSAL_BACKOFF_MS;
+    claudeUsageEndpointRefusals.delete(key);
+    claudeUsageEndpointRefusals.set(key, { status: refusal.status, until });
+    if (claudeUsageEndpointRefusals.size <= PROVIDER_USAGE_MAX_ENDPOINT_REFUSALS) return;
+    const oldest = [...claudeUsageEndpointRefusals.entries()]
+        .sort((a, b) => a[1].until - b[1].until)
+        .slice(0, claudeUsageEndpointRefusals.size - PROVIDER_USAGE_MAX_ENDPOINT_REFUSALS);
+    for (const [oldKey] of oldest) claudeUsageEndpointRefusals.delete(oldKey);
+}
+
+function claudeUsageEndpointBlocked(key: string, now = Date.now()): boolean {
+    const refusal = claudeUsageEndpointRefusals.get(key);
+    if (!refusal) return false;
+    if (now < refusal.until) return true;
+    claudeUsageEndpointRefusals.delete(key);
+    return false;
+}
+
+function mergeProviderUsageEntries(
+    existing: ProviderUsageEntry,
+    incoming: ProviderUsageEntry,
+): ProviderUsageEntry {
+    const windows = new Map<string, ProviderUsageWindow>();
+    for (const window of existing.windows) windows.set(window.id, window);
+    for (const window of incoming.windows) {
+        const previous = windows.get(window.id);
+        const previousCapturedAt = previous?.capturedAt ?? existing.refreshedAt;
+        const nextCapturedAt = window.capturedAt ?? incoming.refreshedAt;
+        if (!previous || nextCapturedAt >= previousCapturedAt) {
+            windows.set(window.id, window);
+        }
+    }
+    return {
+        ...existing,
+        ...incoming,
+        ...(incoming.planName === undefined && existing.planName !== undefined ? { planName: existing.planName } : {}),
+        ...(incoming.accountName === undefined && existing.accountName !== undefined ? { accountName: existing.accountName } : {}),
+        ...(incoming.exhausted === undefined && existing.exhausted !== undefined ? { exhausted: existing.exhausted } : {}),
+        ...(incoming.credits === undefined && existing.credits !== undefined ? { credits: existing.credits } : {}),
+        ...(incoming.dailyUsage === undefined && existing.dailyUsage !== undefined ? { dailyUsage: existing.dailyUsage } : {}),
+        windows: [...windows.values()],
+    };
+}
 
 function providerUsageCacheKey(profile: ProviderUsageProfile, context: ProviderUsageContext): string {
     const entries = Object.entries(profile.environmentVariables).sort(([a], [b]) => a.localeCompare(b));
@@ -1068,6 +1168,9 @@ function claudeWindows(usage: HappyProviderUsage, refreshedAt: number): Provider
     const windows: ProviderUsageWindow[] = [];
     const add = (id: string, kind: ProviderUsageWindowKind, window: HappyProviderUsage['windows']['fiveHour'] | undefined, label?: string) => {
         if (!window) return;
+        const capturedAt = typeof window.capturedAt === 'number' && Number.isFinite(window.capturedAt)
+            ? window.capturedAt
+            : refreshedAt;
         windows.push({
             id,
             kind,
@@ -1079,13 +1182,171 @@ function claudeWindows(usage: HappyProviderUsage, refreshedAt: number): Provider
             ...(typeof window.durationMs === 'number' && window.durationMs > 0
                 ? { windowDurationMins: Math.round(window.durationMs / 60_000) }
                 : {}),
-            capturedAt: refreshedAt,
+            capturedAt,
         });
     };
     add('five-hour', 'session', usage.windows.fiveHour);
     add('weekly', 'week', usage.windows.weekly);
     add('fable-weekly', 'week', usage.windows.fableWeekly, 'Fable');
     return windows;
+}
+
+function numericOrNull(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function sanitizeHappyUsageWindow(value: unknown): HappyProviderUsage['windows']['fiveHour'] {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (typeof record.usedPercent !== 'number' || !Number.isFinite(record.usedPercent)) return null;
+    const capturedAt = numericOrNull(record.capturedAt);
+    return {
+        usedPercent: record.usedPercent,
+        resetsAt: numericOrNull(record.resetsAt),
+        startsAt: numericOrNull(record.startsAt),
+        durationMs: numericOrNull(record.durationMs),
+        ...(capturedAt !== null ? { capturedAt } : {}),
+    };
+}
+
+/** Validates a usage object received over IPC; a malformed live report is ignored, never trusted. */
+function sanitizeHappyProviderUsage(raw: unknown): HappyProviderUsage | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    if (record.vendor !== 'claude' && record.vendor !== 'codex' && record.vendor !== 'grok') return null;
+    if (typeof record.capturedAt !== 'number' || !Number.isFinite(record.capturedAt)) return null;
+    if (!record.windows || typeof record.windows !== 'object' || Array.isArray(record.windows)) return null;
+    const windows = record.windows as Record<string, unknown>;
+    const creditsRaw = record.credits && typeof record.credits === 'object' && !Array.isArray(record.credits)
+        ? record.credits as Record<string, unknown>
+        : null;
+    return {
+        providerId: typeof record.providerId === 'string' ? record.providerId.slice(0, 128) : 'unknown',
+        vendor: record.vendor,
+        capturedAt: record.capturedAt,
+        planName: typeof record.planName === 'string' ? record.planName.slice(0, 128) : null,
+        exhausted: record.exhausted === true,
+        windows: {
+            fiveHour: sanitizeHappyUsageWindow(windows.fiveHour),
+            weekly: sanitizeHappyUsageWindow(windows.weekly),
+            monthly: sanitizeHappyUsageWindow(windows.monthly),
+            fableWeekly: sanitizeHappyUsageWindow(windows.fableWeekly),
+        },
+        credits: creditsRaw
+            ? {
+                available: creditsRaw.available === true,
+                remainingCents: numericOrNull(creditsRaw.remainingCents),
+                unlimited: creditsRaw.unlimited === true,
+                usedPercent: numericOrNull(creditsRaw.usedPercent),
+            }
+            : null,
+    };
+}
+
+function creditsFromHappyUsage(credits: HappyProviderUsage['credits']): ProviderUsageCredits | undefined {
+    if (!credits) return undefined;
+    return {
+        hasCredits: credits.available === true,
+        unlimited: credits.unlimited === true,
+        balance: typeof credits.remainingCents === 'number' && Number.isFinite(credits.remainingCents)
+            ? (credits.remainingCents / 100).toFixed(2)
+            : null,
+    };
+}
+
+function codexLiveWindows(usage: HappyProviderUsage, refreshedAt: number): ProviderUsageWindow[] {
+    const windows: ProviderUsageWindow[] = [];
+    const add = (
+        id: string,
+        kind: ProviderUsageWindowKind,
+        window: HappyProviderUsage['windows']['fiveHour'] | undefined,
+        label?: string,
+    ) => {
+        if (!window) return;
+        const capturedAt = typeof window.capturedAt === 'number' && Number.isFinite(window.capturedAt)
+            ? window.capturedAt
+            : refreshedAt;
+        windows.push({
+            id,
+            kind,
+            ...(label ? { label } : {}),
+            usedPercent: clampPercent(window.usedPercent),
+            ...(typeof window.resetsAt === 'number' && Number.isFinite(window.resetsAt)
+                ? { resetsAt: Math.round(window.resetsAt) }
+                : {}),
+            ...(typeof window.durationMs === 'number' && window.durationMs > 0
+                ? { windowDurationMins: Math.round(window.durationMs / 60_000) }
+                : {}),
+            capturedAt,
+        });
+    };
+    // Match the probe's ids: Codex's primary window is weekly and its secondary is five-hour.
+    add('primary', 'week', usage.windows.weekly);
+    add('secondary', 'session', usage.windows.fiveHour);
+    add('monthly', 'month', usage.windows.monthly);
+    add('fable-weekly', 'week', usage.windows.fableWeekly, 'Fable');
+    return windows;
+}
+
+function providerUsageEntryFromHappyUsage(
+    profile: Pick<ProviderUsageProfile, 'profileId' | 'harness'>,
+    rawUsage: unknown,
+): ProviderUsageEntry | null {
+    if (profile.harness !== 'claude' && profile.harness !== 'codex') return null;
+    const usage = sanitizeHappyProviderUsage(rawUsage);
+    if (!usage) return null;
+    if (profile.harness === 'claude' && usage.vendor !== 'claude') return null;
+    if (profile.harness === 'codex' && usage.vendor !== 'codex') return null;
+    const refreshedAt = usage.capturedAt;
+    const windows = profile.harness === 'claude'
+        ? claudeWindows(usage, refreshedAt)
+        : codexLiveWindows(usage, refreshedAt);
+    if (windows.length === 0) return null;
+    const credits = creditsFromHappyUsage(usage.credits);
+    return {
+        providerId: `${profile.harness}:${profile.profileId}`,
+        profileId: profile.profileId,
+        harness: profile.harness,
+        ...(usage.planName ? { planName: usage.planName } : {}),
+        ...(credits ? { credits } : {}),
+        exhausted: usage.exhausted,
+        windows,
+        refreshedAt,
+    };
+}
+
+/**
+ * Stores a live account-usage reading from a session process. The daemon is the owner of the
+ * usage cache, so sessions report the rate-limit events they already receive instead of making
+ * the App wait for (or spend tokens on) a separate probe.
+ */
+export function observeProviderUsage(
+    observation: ProviderUsageObservation,
+    context: ProviderUsageContext,
+    profileEnvironmentVariables?: Record<string, string>,
+): ProviderUsageEntry | null {
+    if (!observation || typeof observation !== 'object') return null;
+    const profileId = typeof observation.profileId === 'string' ? observation.profileId.trim() : '';
+    if (profileId.length === 0 || profileId.length > 128) return null;
+    if (observation.harness !== 'claude' && observation.harness !== 'codex') return null;
+    const profile: ProviderUsageProfile = {
+        profileId,
+        harness: observation.harness,
+        environmentVariables: profileEnvironmentVariables ?? {},
+    };
+    const entry = providerUsageEntryFromHappyUsage(profile, observation.usage);
+    if (!entry) return null;
+    providerUsageCache.observe(providerUsageCacheKey(profile, context), entry);
+    return entry;
+}
+
+function shouldProbeClaudeSubscription(expanded: Record<string, string>): boolean {
+    const oauthToken = (expanded.CLAUDE_CODE_OAUTH_TOKEN ?? '').trim();
+    const hasApiKey = !!((expanded.ANTHROPIC_API_KEY ?? '').trim() || (expanded.ANTHROPIC_AUTH_TOKEN ?? '').trim());
+    const customBaseUrl = (expanded.ANTHROPIC_BASE_URL ?? '').trim();
+    if (!oauthToken && (hasApiKey || customBaseUrl)) return false;
+    if (oauthToken && customBaseUrl) return false;
+    return true;
 }
 
 async function fetchClaudeSubscriptionUsage(
@@ -1095,10 +1356,7 @@ async function fetchClaudeSubscriptionUsage(
     const sourceEnv = context.env ?? process.env;
     const expanded = expandedProfileEnv(profile.environmentVariables, sourceEnv);
     const oauthToken = (expanded.CLAUDE_CODE_OAUTH_TOKEN ?? '').trim();
-    const hasApiKey = !!((expanded.ANTHROPIC_API_KEY ?? '').trim() || (expanded.ANTHROPIC_AUTH_TOKEN ?? '').trim());
-    const customBaseUrl = (expanded.ANTHROPIC_BASE_URL ?? '').trim();
-    if (!oauthToken && (hasApiKey || customBaseUrl)) return null;
-    if (oauthToken && customBaseUrl) return null;
+    if (!shouldProbeClaudeSubscription(expanded)) return null;
 
     const childEnv = buildProviderChildEnv(expanded, baseProcessEnv(), context.happyHomeDir);
     if (!oauthToken) {
@@ -1109,6 +1367,8 @@ async function fetchClaudeSubscriptionUsage(
         delete childEnv.ANTHROPIC_BASE_URL;
         delete childEnv.CLAUDE_CODE_OAUTH_TOKEN;
     }
+    const cacheKey = providerUsageCacheKey(profile, context);
+    const endpointBlocked = claudeUsageEndpointBlocked(cacheKey);
     const proxyFetch = proxyFetchForEnv(childEnv);
     const usage = await fetchClaudeProviderUsage({
         // Leave the token in `env` rather than passing `oauthToken`: the provider helper then
@@ -1118,22 +1378,17 @@ async function fetchClaudeSubscriptionUsage(
         providerId: `claude:${profile.profileId}`,
         timeoutMs: PROBE_TIMEOUT_MS,
         ...(proxyFetch ? { fetch: proxyFetch } : {}),
+        ...(endpointBlocked ? { usageEndpoint: false } : {}),
         onUsageEndpointRefused: (refusal) => {
-            logger.debug(`[provider-usage] Claude usage endpoint refused status=${refusal.status}`);
+            rememberClaudeUsageEndpointRefusal(cacheKey, refusal);
+            logger.debug(
+                `[provider-usage] Claude usage endpoint refused status=${refusal.status}`
+                + (refusal.retryAt !== undefined ? ` retryAt=${new Date(refusal.retryAt).toISOString()}` : ''),
+            );
         },
     });
     if (!usage) return null;
-    const refreshedAt = typeof usage.capturedAt === 'number' ? usage.capturedAt : Date.now();
-    const windows = claudeWindows(usage, refreshedAt);
-    if (windows.length === 0) return null;
-    return {
-        providerId: `claude:${profile.profileId}`,
-        profileId: profile.profileId,
-        harness: 'claude',
-        ...(usage.planName ? { planName: usage.planName } : {}),
-        windows,
-        refreshedAt,
-    };
+    return providerUsageEntryFromHappyUsage(profile, usage);
 }
 
 async function fetchOneProviderUsage(
@@ -1152,6 +1407,8 @@ async function fetchOneProviderUsage(
         }
         return null;
     } catch (error) {
+        // Preserve a provider retry boundary so the cache does not ask again before `retryAt`.
+        if (providerUsageRetryAt(error) !== undefined) throw error;
         logger.debug(
             `[provider-usage] ${profile.harness} profile=${profile.profileId.slice(0, 8)} failed:`,
             error instanceof Error ? error.message : String(error),
@@ -1208,5 +1465,12 @@ export const __providerUsageTest = {
     agyTokenMetadata,
     buildProviderChildEnv,
     claudeWindows,
+    creditsFromHappyUsage,
+    providerUsageEntryFromHappyUsage,
+    shouldProbeClaudeSubscription,
+    mergeProviderUsageEntries,
+    rememberClaudeUsageEndpointRefusal,
+    claudeUsageEndpointBlocked,
+    resetClaudeUsageEndpointRefusals: () => claudeUsageEndpointRefusals.clear(),
     providerUsageCacheKey,
 };

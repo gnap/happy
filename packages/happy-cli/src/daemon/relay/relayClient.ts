@@ -169,6 +169,64 @@ type EgressLane = {
 const STRIP_REQUEST_HEADERS = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
 const STRIP_RESPONSE_HEADERS = new Set(['content-length', 'content-encoding', 'transfer-encoding', 'connection']);
 
+/** Versioned streaming path for Happy Harness SSE; keeps legacy `/lan/...` on the buffered `http` frame. */
+const AGENTWIRE_PATH_PREFIX = '/agentwire/';
+const AGENTWIRE_SSE_FEATURE = 'agentwire-sse';
+const AGENT_API_SSE_FEATURE = 'agent-api-sse';
+const AGENT_API_STREAM_PATH = '/v0/events/stream';
+/** Must match the relay's window so credit is returned against the same bound. */
+const AGENTWIRE_STREAM_WINDOW_BYTES = 256 * 1024;
+const AGENTWIRE_STREAM_MAX_CHUNK_BYTES = 64 * 1024;
+
+type AgentStreamKind = 'agentwire' | 'agent-api';
+
+function agentStreamKind(path: unknown): AgentStreamKind | null {
+  if (typeof path !== 'string') return null;
+  const pathname = path.split('?')[0];
+  if (pathname === '/agentwire' || pathname.startsWith(AGENTWIRE_PATH_PREFIX)) return 'agentwire';
+  if (pathname === AGENT_API_STREAM_PATH) return 'agent-api';
+  return null;
+}
+
+function agentStreamFeature(kind: AgentStreamKind): string {
+  return kind === 'agentwire' ? AGENTWIRE_SSE_FEATURE : AGENT_API_SSE_FEATURE;
+}
+
+function agentWireUnsupportedResponse(id: number, kind: AgentStreamKind = 'agentwire'): unknown {
+  const feature = agentStreamFeature(kind);
+  return {
+    t: 'http-res',
+    id,
+    status: 501,
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({
+      error: `${feature}-unsupported`,
+      requiredFeature: feature,
+    })).toString('base64'),
+  };
+}
+
+function agentWireErrorFrame(id: number, status: number, body: unknown): unknown {
+  return {
+    t: 'shttp-error',
+    id,
+    status,
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify(body)).toString('base64'),
+  };
+}
+
+type StreamingHttpEntry = {
+  readonly key: string;
+  readonly id: number;
+  readonly connectionId: number;
+  readonly controller: AbortController;
+  credit: number;
+  aborted: boolean;
+  wake: (() => void) | null;
+  abort: (reason: string) => void;
+};
+
 export function startRelayClient(options: RelayClientOptions): RelayClientHandle {
   const identity = deriveRelayIdentity(options.machineKey);
   const minBackoff = options.minBackoffMs ?? 1_000;
@@ -385,10 +443,150 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
     }
   };
 
+  /** Relay connection generation; keeps stream ids from colliding across a reconnect. */
+  let nextConnectionId = 0;
+  /** Whether the registered relay advertised the independent AgentWire streaming path. */
+  let relayAgentWireSse = false;
+  /** Whether the registered relay advertised the official Agent API event-stream path. */
+  let relayAgentApiSse = false;
+  const streamingHttp = new Map<string, StreamingHttpEntry>();
+
+  /**
+   * Replays one streamed AgentWire response against the local LAN server.
+   *
+   * Chunks go out as independent `shttp-data` frames rather than one buffered body, and the
+   * relay's byte credit applies backpressure so a slow App cannot grow either side's queue.
+   * Aborting the controller cancels the local SSE fetch when the App disconnects.
+   */
+  const forwardStreamingHttp = async (
+    msg: any,
+    connectionId: number,
+    send: (frame: unknown) => void,
+  ): Promise<void> => {
+    const id = Number(msg.id);
+    const path = typeof msg.path === 'string' ? msg.path : '';
+    const pathKind = agentStreamKind(path);
+    if (!Number.isInteger(id) || id < 0 || !pathKind) {
+      if (Number.isInteger(id) && id >= 0) {
+        send(agentWireErrorFrame(id, 400, { error: 'bad agentwire request' }));
+      }
+      return;
+    }
+    const key = `${connectionId}:${id}`;
+    if (streamingHttp.has(key)) return;
+    const initialCredit = Number(msg.credit);
+    const controller = new AbortController();
+    const entry: StreamingHttpEntry = {
+      key,
+      id,
+      connectionId,
+      controller,
+      credit: Number.isFinite(initialCredit) && initialCredit > 0
+        ? Math.min(initialCredit, AGENTWIRE_STREAM_WINDOW_BYTES)
+        : AGENTWIRE_STREAM_WINDOW_BYTES,
+      aborted: false,
+      wake: null,
+      abort: () => { /* replaced below */ },
+    };
+    const abort = (reason: string): void => {
+      if (entry.aborted) return;
+      entry.aborted = true;
+      const wake = entry.wake;
+      entry.wake = null;
+      streamingHttp.delete(key);
+      wake?.();
+      try { entry.controller.abort(new Error(reason)); } catch { /* already closed */ }
+    };
+    entry.abort = abort;
+    streamingHttp.set(key, entry);
+
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(msg.headers ?? {})) {
+      if (!STRIP_REQUEST_HEADERS.has(k.toLowerCase())) headers[k] = String(v);
+    }
+    if (msg.ip) headers['x-happy-client-ip'] = String(msg.ip);
+    const method = typeof msg.method === 'string' && msg.method.length > 0 ? msg.method : 'GET';
+    const body = method === 'GET' || method === 'HEAD' || !msg.body
+      ? undefined
+      : Buffer.from(String(msg.body), 'base64');
+
+    let res: Response;
+    try {
+      res = await fetch(`http://127.0.0.1:${options.lanPort}${path}`, {
+        method,
+        headers,
+        ...(body ? { body } : {}),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      streamingHttp.delete(key);
+      if (!entry.aborted) send(agentWireErrorFrame(id, 502, { error: String(error) }));
+      return;
+    }
+    if (entry.aborted) {
+      streamingHttp.delete(key);
+      return;
+    }
+
+    const outHeaders: Record<string, string> = {};
+    res.headers.forEach((v, k) => { if (!STRIP_RESPONSE_HEADERS.has(k)) outHeaders[k] = v; });
+    send({ t: 'shttp-head', id, status: res.status, headers: outHeaders });
+    if (!res.body) {
+      streamingHttp.delete(key);
+      send({ t: 'shttp-end', id });
+      return;
+    }
+
+    const reader = res.body.getReader();
+    try {
+      while (!entry.aborted) {
+        if (entry.credit <= 0) {
+          await new Promise<void>((resolve) => { entry.wake = resolve; });
+          entry.wake = null;
+          continue;
+        }
+        const { done, value } = await reader.read();
+        if (entry.aborted) break;
+        if (done) {
+          streamingHttp.delete(key);
+          send({ t: 'shttp-end', id });
+          return;
+        }
+        if (!value || value.byteLength === 0) continue;
+        let offset = 0;
+        while (offset < value.byteLength && !entry.aborted) {
+          if (entry.credit <= 0) {
+            await new Promise<void>((resolve) => { entry.wake = resolve; });
+            entry.wake = null;
+            continue;
+          }
+          const take = Math.min(value.byteLength - offset, entry.credit, AGENTWIRE_STREAM_MAX_CHUNK_BYTES);
+          if (take <= 0) break;
+          send({
+            t: 'shttp-data',
+            id,
+            d: Buffer.from(value.subarray(offset, offset + take)).toString('base64'),
+          });
+          entry.credit -= take;
+          offset += take;
+        }
+      }
+    } catch (error) {
+      if (!entry.aborted) {
+        streamingHttp.delete(key);
+        send({ t: 'shttp-error', id, message: String(error) });
+      }
+    } finally {
+      try { await reader.cancel(); } catch { /* gone */ }
+      if (!entry.aborted) streamingHttp.delete(key);
+    }
+  };
+
   const connect = () => {
     if (stopped) return;
     const ws = new WebSocket(control);
     socket = ws;
+    const connectionId = ++nextConnectionId;
     const locals = new Map<number, { ws: WebSocket; queue: string[]; open: boolean; keepAlive: ReturnType<typeof setInterval> }>();
     let opened = false;
 
@@ -412,6 +610,7 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
           pub: Buffer.from(identity.publicKey).toString('base64'),
           sig: signRegistration(identity, msg.nonce),
           ...(vaultKey ? { vaultKey: vaultKey.publicKey, vaultKeyProof: vaultKey.proof } : {}),
+          capabilities: [AGENTWIRE_SSE_FEATURE, AGENT_API_SSE_FEATURE],
         });
       } else if (msg.t === 'vault-updated') {
         try { options.onVaultUpdated?.(); } catch { /* vault refresh is best-effort */ }
@@ -419,7 +618,12 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
         opened = true;
         backoff = minBackoff;
         setConnected(true);
-        logger.debug(`[relay] registered as ${identity.tag} via ${control}`);
+        // Only when the relay says it answers: an older relay would let every ping go unanswered
+        // and this client would reconnect on a schedule for nothing.
+        const features: unknown = (msg as { features?: unknown }).features;
+        relayAgentWireSse = Array.isArray(features) && features.includes(AGENTWIRE_SSE_FEATURE);
+        relayAgentApiSse = Array.isArray(features) && features.includes(AGENT_API_SSE_FEATURE);
+        logger.debug(`[relay] registered as ${identity.tag} via ${control} agentwire-sse=${relayAgentWireSse} agent-api-sse=${relayAgentApiSse}`);
         // The directory the relay answers with is built from what daemons publish, so it is sent on
         // registration and again whenever it changes — a session starting or ending is exactly the
         // change an App wants to hear about.
@@ -427,9 +631,6 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
         publishedSessions = null;
         publishedReachable = null;
         publishDirectory();
-        // Only when the relay says it answers: an older relay would let every ping go unanswered
-        // and this client would reconnect on a schedule for nothing.
-        const features: unknown = (msg as { features?: unknown }).features;
         if (Array.isArray(features) && features.includes('ping') && pingTimer === null) {
           pingTimer = setInterval(() => {
             if (stopped || ws.readyState !== WebSocket.OPEN) return;
@@ -457,6 +658,15 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
       } else if (msg.t === 'eg-ok' || msg.t === 'eg-err' || msg.t === 'eg-data' || msg.t === 'eg-credit' || msg.t === 'eg-half' || msg.t === 'eg-close') {
         handleEgressFrame(msg);
       } else if (msg.t === 'http') {
+        const bufferedKind = agentStreamKind(msg.path);
+        if (bufferedKind) {
+          // An older relay forwards every `/r/<tag>/...` request through its buffered HTTP
+          // frame. Agent SSE routes cannot be delivered that way, so answer immediately with a
+          // structured unsupported response instead of hitting the legacy 12s timeout.
+          logger.debug(`[relay] ${bufferedKind} request on legacy relay: ${msg.method} ${msg.path}`);
+          send(agentWireUnsupportedResponse(msg.id, bufferedKind));
+          return;
+        }
         // The query is part of the picture for a history read: `since` is what says whether the
         // reader is taking pages or re-reading the log from the start every time. The client
         // address is what says *who*: every relayed request arrives from the relay's loopback, so
@@ -476,6 +686,30 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
           }
           send(res);
         });
+      } else if (msg.t === 'shttp-open') {
+        const kind = agentStreamKind(msg.path);
+        const negotiated = kind === 'agentwire' ? relayAgentWireSse : kind === 'agent-api' ? relayAgentApiSse : false;
+        if (!kind || !negotiated) {
+          const id = Number(msg.id);
+          if (Number.isInteger(id) && id >= 0) {
+            send(agentWireErrorFrame(id, 501, {
+              error: kind === 'agent-api' ? 'agent-api-sse-not-negotiated' : 'agentwire-sse-not-negotiated',
+            }));
+          }
+          return;
+        }
+        logger.debug(`[relay] shttp-open ${String(msg.path).split('?')[0]} from=${msg.ip ?? '-'}`);
+        void forwardStreamingHttp(msg, connectionId, send);
+      } else if (msg.t === 'shttp-credit') {
+        const entry = streamingHttp.get(`${connectionId}:${Number(msg.id)}`);
+        const amount = Number(msg.n);
+        if (!entry || entry.aborted || !Number.isFinite(amount) || amount <= 0) return;
+        entry.credit = Math.min(entry.credit + amount, AGENTWIRE_STREAM_WINDOW_BYTES);
+        const wake = entry.wake;
+        entry.wake = null;
+        wake?.();
+      } else if (msg.t === 'shttp-abort') {
+        streamingHttp.get(`${connectionId}:${Number(msg.id)}`)?.abort(`relay:${String(msg.reason ?? 'abort')}`);
       } else if (msg.t === 'ws-open') {
         logger.debug(`[relay] ws-open ${String(msg.path).split('?')[0]} from=${msg.ip ?? '-'}`);
         const local = new WebSocket(`ws://127.0.0.1:${options.lanPort}${msg.path}`);
@@ -519,9 +753,13 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
 
     const onGone = (event: any) => {
       logger.debug(`[relay] control closed code=${event?.code} reason=${event?.reason ?? ''} opened=${opened} wasCurrent=${socket === ws}`);
+      for (const entry of [...streamingHttp.values()]) {
+        if (entry.connectionId === connectionId) entry.abort('relay connection closed');
+      }
       if (socket !== ws) return;
       socket = null;
       publishFrame = null;
+      relayAgentWireSse = false;
       for (const entry of locals.values()) {
         clearInterval(entry.keepAlive);
         try { entry.ws.close(); } catch { /* gone */ }
@@ -642,6 +880,7 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
     openEgress,
     stop: () => {
       stopped = true;
+      for (const entry of [...streamingHttp.values()]) entry.abort('relay client stopped');
       if (retryTimer) clearTimeout(retryTimer);
       if (directoryTimer) { clearInterval(directoryTimer); directoryTimer = null; }
       try { socket?.close(); } catch { /* gone */ }

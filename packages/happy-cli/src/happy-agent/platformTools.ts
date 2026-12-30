@@ -21,7 +21,13 @@ export interface HappyPlatformToolsOptions {
     getA2aMessageUri: () => Promise<string>;
     getWorkspacePath: () => string;
     isInboxTurnActive: () => boolean;
-    requestPermission?: (callId: string, toolName: string, input: unknown) => Promise<PermissionResult>;
+    requestPermission?: (
+        callId: string,
+        toolName: string,
+        input: unknown,
+        /** Set only for an internal child agent; the main agent has no owner tag. */
+        ownerAgentId?: string,
+    ) => Promise<PermissionResult>;
     /** Daemon-backed shared project memory, exposed natively because Happy Harness does not use MCP tools directly. */
     memory?: MemoryToolBridge;
     /** ID of the main session agent. Other agent contexts are internal child agents and do not inherit the session anchor. */
@@ -230,6 +236,7 @@ export function createHappyPlatformTools(options: HappyPlatformToolsOptions): An
             'AskUserQuestion',
             'Ask the person a multiple-choice question when you need a decision, missing requirement, or clarification before proceeding. Each question needs short options; the person answers in the Happy App.',
             Type.Object({
+                context: Type.Optional(Type.String({ description: 'Shared background shown above all questions' })),
                 questions: Type.Array(Type.Object({
                     question: Type.String({ description: 'The full question to ask' }),
                     header: Type.Optional(Type.String({ description: 'Short label for the question' })),
@@ -240,12 +247,19 @@ export function createHappyPlatformTools(options: HappyPlatformToolsOptions): An
                     multiSelect: Type.Optional(Type.Boolean({ description: 'Allow selecting multiple options' })),
                 })),
             }),
-            async (args, callId) => {
+            async (args, callId, ctx) => {
                 const requestPermission = options.requestPermission;
                 if (!requestPermission) return result('Questions are not available in this session.', true);
+                let ownerAgentId: string | undefined;
+                try {
+                    const current = agentId(ctx);
+                    ownerAgentId = current !== options.getMainAgentId?.() ? current : undefined;
+                } catch {
+                    // Contexts without an agent identity belong to the main conversation.
+                }
                 let answer: PermissionResult;
                 try {
-                    answer = await requestPermission(callId, 'AskUserQuestion', args);
+                    answer = await requestPermission(callId, 'AskUserQuestion', args, ownerAgentId);
                 } catch (error) {
                     return result(`Question was cancelled: ${error instanceof Error ? error.message : String(error)}`, true);
                 }

@@ -159,6 +159,65 @@ describe('WorktreeStatusWatcher', () => {
         watcher.stop();
     });
 
+    it('keeps one queued follow-up when a trigger arrives during a slow read', async () => {
+        vi.useFakeTimers();
+        let reads = 0;
+        let release: (() => void) | null = null;
+        const watcher = new WorktreeStatusWatcher({
+            read: async () => {
+                reads += 1;
+                if (reads === 1) {
+                    await new Promise<void>((resolve) => { release = resolve; });
+                }
+                return { ...STATUS, modifiedCount: reads };
+            },
+            publish: () => {},
+            debounceMs: 100,
+            minIntervalMs: 0,
+        });
+
+        watcher.trigger();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(reads).toBe(1);
+
+        // Two more results while git is still running must collapse into one follow-up, not stack.
+        watcher.trigger();
+        watcher.trigger();
+        release!();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(reads).toBe(1);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(reads).toBe(2);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(reads).toBe(2);
+        watcher.stop();
+    });
+
+    it('starts with one read and refreshes periodically without a tool edit', async () => {
+        vi.useFakeTimers();
+        let reads = 0;
+        const watcher = new WorktreeStatusWatcher({
+            read: async () => { reads += 1; return { ...STATUS, modifiedCount: reads }; },
+            publish: () => {},
+            debounceMs: 100,
+            minIntervalMs: 0,
+            refreshMs: 1_000,
+        });
+
+        watcher.start();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(reads).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(reads).toBeGreaterThanOrEqual(2);
+
+        watcher.stop();
+        const afterStop = reads;
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(reads).toBe(afterStop);
+    });
+
     it('flushes on demand, and stops asking after stop', async () => {
         vi.useFakeTimers();
         let reads = 0;

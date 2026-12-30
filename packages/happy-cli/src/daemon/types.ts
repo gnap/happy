@@ -93,7 +93,12 @@ export type RestartSessionResult = SessionControlResult & {
  * holds the current profile therefore says what it is. Absent fields fall back to that recovery.
  */
 export type RestartProfileAsk = {
+    /** The profile to boot with; the daemon resolves its environment from the vault. */
+    profileId?: string | null;
+    /** Caller-provided environment to use when the vault cannot resolve the profile (fallback). */
     environmentVariables?: Record<string, string>;
+    /** True when `environmentVariables` is an intentional fallback rather than a legacy duplicate. */
+    profileEnvFallback?: boolean;
     proxyViaRelay?: boolean;
 };
 

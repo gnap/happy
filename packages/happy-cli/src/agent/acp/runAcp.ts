@@ -20,7 +20,7 @@ import { initialMachineMetadata } from '@/daemon/run';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -304,6 +304,7 @@ type AcpSwitchMode = {
   profileId?: string | null;
   profileIdProvided?: boolean;
   profileEnvironmentVariables?: Record<string, string>;
+  profileEnvFallback?: boolean;
   profileProxyViaRelay?: boolean;
 };
 
@@ -766,9 +767,19 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     hostPid: process.pid,
     sessionTag,
   };
+  let session: ApiSessionClient;
   let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
+  const currentDaemonMetadata = (): Metadata => ({
+    ...daemonMetadata,
+    ...(session?.getMetadata?.() ?? {}),
+    ...(Object.prototype.hasOwnProperty.call(metadata, 'profileId')
+      ? { profileId: metadata.profileId }
+      : {}),
+    hostPid: process.pid,
+    sessionTag,
+  });
   const reportSessionToDaemon = (sessionId: string) => {
-    notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
+    notifyDaemonSessionStarted(sessionId, currentDaemonMetadata(), reportIdentity).catch((err) =>
       logger.debug('[acp] Failed to report session to daemon:', err)
     );
   };
@@ -816,7 +827,6 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     localFirst: response?.localFirst === true,
   };
 
-  let session: ApiSessionClient;
   let permissionHandler: GenericAcpPermissionHandler;
   /** Re-seeds Antigravity activity state after local-first adoption (see below). */
   let resetAntigravityState: ((target: ApiSessionClient) => void) | null = null;
@@ -1461,6 +1471,17 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     const messageProfileId = profileIdProvided ? (mode.profileId ?? null) : undefined;
     let targetProfileId = profileIdProvided ? messageProfileId! : currentProfileId;
     let targetEnv: Record<string, string> | undefined = mode.profileEnvironmentVariables;
+    if (profileIdProvided && targetProfileId !== null && mode.profileEnvFallback !== true) {
+      // profileId is the primary input: let the daemon vault resolve it first. The env carried by
+      // the message is used when it was an explicit fallback, or when the vault cannot answer.
+      const resolved = await resolveDaemonProfile(targetProfileId);
+      if (resolved) {
+        targetEnv = resolved.environmentVariables;
+        if (mode.profileProxyViaRelay === undefined && resolved.proxyViaRelay !== undefined) {
+          mode.profileProxyViaRelay = resolved.proxyViaRelay;
+        }
+      }
+    }
     if (profileIdProvided && targetProfileId !== null && (!targetEnv || Object.keys(targetEnv).length === 0)) {
       try {
         const currentSettings = await readSettings();
@@ -1518,10 +1539,24 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
     if (profileIdProvided && messageProfileId !== currentProfileId) {
       currentProfileId = messageProfileId ?? null;
+      // Keep the live metadata snapshot and the child environment in step with the switch:
+      // the periodic daemon report, socket hello and any backend process must see the new
+      // profile instead of the one the process happened to start with.
+      metadata.profileId = currentProfileId;
+      daemonMetadata.profileId = currentProfileId;
+      if (currentProfileId) {
+        process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+        currentProfileEnv.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+      } else {
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        delete currentProfileEnv.HAPPY_INITIAL_PROFILE_ID;
+      }
+      process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
       session.updateMetadata((currentMetadata) => ({
         ...currentMetadata,
         profileId: currentProfileId,
       })).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist profileId to session metadata`, error));
+      reportSessionToDaemon(session.sessionId);
     }
 
     if (envChanged || viaRelayChanged) {
@@ -1587,6 +1622,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       effort: currentEffort,
       ...(metaProfileIdProvided ? { profileId: metaProfileId ?? null, profileIdProvided: true } : {}),
       ...(metaProfileEnv ? { profileEnvironmentVariables: metaProfileEnv } : {}),
+      ...(message.meta?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(metaProxyViaRelay !== undefined ? { profileProxyViaRelay: metaProxyViaRelay } : {}),
     };
     const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';

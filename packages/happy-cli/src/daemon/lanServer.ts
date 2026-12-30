@@ -26,10 +26,13 @@ import { hostname, platform } from 'node:os';
 import fastify, { type FastifyInstance } from 'fastify';
 import websocket, { type WebSocket } from '@fastify/websocket';
 import { logger } from '@/ui/logger';
+import type { AgentApiRequest, AgentApiResponse } from './agentApiTypes';
 import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import { legacyLifecycleEnabled } from './legacySurface';
+import { parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
+import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
 import {
   handleMemoryV0Assertion,
   handleMemoryV0Entity,
@@ -74,6 +77,8 @@ const CONTROL_BODY_LIMIT_BYTES = 256 * 1024;
  * about size. The caller treats a 413 as this machine refusing the restart, which it is not.
  */
 const RESTART_BODY_LIMIT_BYTES = 256 * 1024;
+/** Happy Harness Agent API sends may carry inline images. */
+const AGENT_API_BODY_LIMIT_BYTES = 20 * 1024 * 1024;
 
 const PROOF_CONTEXT = 'v1.proof';
 const TOKEN_CONTEXT = 'v1.token';
@@ -362,6 +367,8 @@ export type LanServerOptions = {
     before?: string;
     maxEntries?: number;
     subagent?: string;
+    /** Main conversation only; sub-agent streams are read with `subagent=` independently. */
+    mainThread?: boolean;
     /**
      * A bounded repair by the log's own coordinates: the writer's stream, counters `[fromN, toN]`.
      *
@@ -492,6 +499,14 @@ export type LanServerOptions = {
     params: string;
   }) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>;
   /**
+   * A Happy Harness Agent API operation forwarded to the happy-agent session process.
+   * The daemon only routes by session id; the session process owns the plaintext store.
+   */
+  onAgentApiRequest?: (request: {
+    sessionId: string;
+    request: AgentApiRequest;
+  }) => Promise<AgentApiResponse>;
+  /**
    * A machine-scoped RPC forwarded to the daemon's handler table (bash, stop-daemon, …).
    *
    * `params` is ciphertext the daemon's handler manager opens with the machine key and the answer
@@ -569,7 +584,7 @@ export type LanServerOptions = {
    * A reader that joins after a session changed its state would otherwise never see that change:
    * the live mirror only carries what happens while it is listening.
    */
-  getSnapshot?: () => Array<{ event: 'update' | 'ephemeral'; payload: unknown }>;
+  getSnapshot?: (known?: LanSnapshotKnownVersions) => Array<{ event: 'update' | 'ephemeral'; payload: unknown }>;
   /** Defaults to all interfaces. See the binding caveat in the module docs. */
   host?: string;
   /** Defaults to 0 — the OS assigns one, and mDNS advertises it. */
@@ -594,8 +609,109 @@ export type LanServerHandle = {
    * the App's existing update handler.
    */
   broadcast: (event: string, payload: unknown) => void;
+  /** Fan out one Happy Harness Agent API event to `/v0/events/stream` subscribers. */
+  broadcastAgentApiEvent: (sessionId: string, event: Record<string, unknown>) => void;
   stop: () => Promise<void>;
 };
+
+/** Version of the Happy Harness-only SSE path; additive beside the legacy LAN protocol. */
+export const AGENTWIRE_SSE_PROTOCOL = 'agentwire-sse-v1';
+
+/** Bounded replay window per happy-agent session, used by Last-Event-ID reconnects. */
+const AGENTWIRE_HISTORY_MAX_EVENTS = 256;
+const AGENTWIRE_HISTORY_MAX_BYTES = 1024 * 1024;
+/** Bound the Node response buffer for a slow SSE reader; it reconnects and resumes from cursor. */
+const AGENTWIRE_MAX_BUFFERED_BYTES = 1024 * 1024;
+const AGENTWIRE_MAX_SUBSCRIBERS = 64;
+const AGENTWIRE_KEEPALIVE_MS = 15_000;
+
+/** Bounded replay window for the official `/v0/events/stream` Agent API SSE path. */
+const AGENT_API_STREAM_MAX_EVENTS = 512;
+const AGENT_API_STREAM_MAX_BYTES = 1024 * 1024;
+const AGENT_API_MAX_BUFFERED_BYTES = 1024 * 1024;
+const AGENT_API_MAX_SUBSCRIBERS = 64;
+const AGENT_API_KEEPALIVE_MS = 15_000;
+
+type AgentApiBufferedEvent = {
+  readonly seq: number;
+  readonly sessionId: string;
+  readonly type: string;
+  readonly data: string;
+};
+
+type AgentApiSseSubscriber = {
+  readonly sessionKey: string | null;
+  readonly aliases: Set<string>;
+  readonly write: (chunk: string) => void;
+  closed: boolean;
+  readonly close: () => void;
+  readonly heartbeat: ReturnType<typeof setInterval>;
+};
+
+type AgentWireBufferedEvent = {
+  readonly seq: number;
+  readonly event: string;
+  readonly data: string;
+};
+
+type AgentWireStreamState = {
+  /** Last sequence number allocated for this session; 0 when nothing has been emitted yet. */
+  seq: number;
+  readonly history: AgentWireBufferedEvent[];
+  bytes: number;
+  /** Earliest sequence number that may still be replayed; larger than 1 after eviction. */
+  droppedBefore: number;
+};
+
+type AgentWireSubscriber = {
+  readonly sessionKey: string;
+  readonly aliases: Set<string>;
+  readonly write: (chunk: string) => void;
+  closed: boolean;
+  readonly close: () => void;
+  readonly heartbeat: ReturnType<typeof setInterval>;
+};
+
+function agentWireSessionAliases(summary: LanSessionSummary): string[] {
+  return [
+    summary.happySessionId,
+    summary.serverSessionId,
+    summary.sessionUid,
+    summary.tag,
+  ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+}
+
+/**
+ * The stable key for one happy-agent session across server id assignments. The CLI tag is
+ * owned by this machine for the session's whole life; the uid is the stable lineage name.
+ */
+function agentWireSessionKey(summary: LanSessionSummary, fallback: string): string {
+  return summary.tag ?? summary.sessionUid ?? summary.happySessionId ?? summary.serverSessionId ?? fallback;
+}
+
+function findAgentWireSummary(sessions: LanSessionSummary[], sessionId: string): LanSessionSummary | undefined {
+  return sessions.find((candidate) => (
+    candidate.agent === 'happy-agent'
+    && (
+      candidate.happySessionId === sessionId
+      || candidate.serverSessionId === sessionId
+      || candidate.sessionUid === sessionId
+      || candidate.tag === sessionId
+    )
+  ));
+}
+
+function agentWireEventSessionId(event: string, payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  if (typeof record.sessionId === 'string' && record.sessionId.length > 0) return record.sessionId;
+  if (event === 'update' && record.body && typeof record.body === 'object') {
+    const body = record.body as Record<string, unknown>;
+    if (typeof body.id === 'string' && body.id.length > 0) return body.id;
+  }
+  if (typeof record.id === 'string' && record.id.length > 0) return record.id;
+  return null;
+}
 
 type NonceRecord = { issuedAt: number; expiresAt: number };
 type RateRecord = { count: number; windowStart: number };
@@ -635,7 +751,7 @@ const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
   'access-control-allow-headers':
-    'authorization, content-type, x-happy-client-version, x-happy-proof-nonce, x-happy-proof-at, x-happy-proof-signature',
+    'authorization, content-type, last-event-id, x-happy-client-version, x-happy-proof-nonce, x-happy-proof-at, x-happy-proof-signature',
   'access-control-max-age': '600',
 };
 
@@ -653,6 +769,76 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
    * authenticated channel, so there is no short-lived credential to sniff or expire.
    */
   const subscribers = new Set<WebSocket>();
+  /**
+   * Happy Harness-only SSE readers. Separate from the LAN websocket subscribers so the new
+   * AgentWire path cannot change the legacy event shape, and every frame is filtered to a single
+   * happy-agent session.
+   */
+  const agentWireSubscribers = new Set<AgentWireSubscriber>();
+  /** Per-session event sequence and bounded replay buffer, kept across SSE reconnects. */
+  const agentWireStreams = new Map<string, AgentWireStreamState>();
+
+  /** Official Agent API SSE readers (`/v0/events/stream`) and its bounded replay buffer. */
+  const agentApiSseSubscribers = new Set<AgentApiSseSubscriber>();
+  const agentApiEventHistory: AgentApiBufferedEvent[] = [];
+  const agentApiLastSeq = new Map<string, number>();
+  /** Child agent id -> the Happy Harness session process that owns it (learned from reads/events). */
+  const agentChildOwners = new Map<string, string>();
+  /** Last model catalog served by a live Happy Harness runtime, for `/v0/config` fallback. */
+  let lastAgentApiConfig: unknown;
+  let agentApiEventSeq = 0;
+  let agentApiEventBytes = 0;
+  let agentApiDroppedBefore = 1;
+
+  const agentWireStreamFor = (sessionKey: string): AgentWireStreamState => {
+    let state = agentWireStreams.get(sessionKey);
+    if (!state) {
+      state = { seq: 0, history: [], bytes: 0, droppedBefore: 1 };
+      agentWireStreams.set(sessionKey, state);
+    }
+    return state;
+  };
+
+  const sendAgentWireData = (
+    subscriber: AgentWireSubscriber,
+    event: string,
+    data: string,
+    id?: number,
+  ): void => {
+    if (subscriber.closed) return;
+    subscriber.write(`${id === undefined ? '' : `id: ${String(id)}\n`}event: ${event}\ndata: ${data}\n\n`);
+  };
+
+  const sendAgentWireEvent = (
+    subscriber: AgentWireSubscriber,
+    event: string,
+    payload: unknown,
+    id?: number,
+  ): void => {
+    sendAgentWireData(subscriber, event, JSON.stringify(payload), id);
+  };
+
+  const rememberAgentWireEvent = (
+    state: AgentWireStreamState,
+    seq: number,
+    event: string,
+    data: string,
+  ): void => {
+    // A single frame too large to replay is still delivered live, but a later reconnect cannot
+    // claim a contiguous cursor across it. Recording the gap makes the next reconnect resync.
+    if (data.length > AGENTWIRE_HISTORY_MAX_BYTES) {
+      state.droppedBefore = Math.max(state.droppedBefore, seq + 1);
+      return;
+    }
+    state.history.push({ seq, event, data });
+    state.bytes += data.length;
+    while (state.history.length > AGENTWIRE_HISTORY_MAX_EVENTS || state.bytes > AGENTWIRE_HISTORY_MAX_BYTES) {
+      const evicted = state.history.shift();
+      if (!evicted) break;
+      state.bytes -= evicted.data.length;
+      state.droppedBefore = Math.max(state.droppedBefore, evicted.seq + 1);
+    }
+  };
 
   /**
    * Pushes one event to every live reader, in the same envelope shape the server's socket uses.
@@ -660,16 +846,44 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
    * what let the App route this to the same handler the server channel feeds.
    */
   const broadcast = (event: string, payload: unknown): void => {
-    if (subscribers.size === 0) {
-      return;
-    }
-    const frame = JSON.stringify({ event, payload });
-    for (const socket of subscribers) {
-      // 1 = OPEN. A socket mid-close is skipped rather than throwing out of the daemon's
-      // session-event handler, which is on a session's forwarding path.
-      if (socket.readyState === 1) {
-        socket.send(frame);
+    if (subscribers.size > 0) {
+      const frame = JSON.stringify({ event, payload });
+      for (const socket of subscribers) {
+        // 1 = OPEN. A socket mid-close is skipped rather than throwing out of the daemon's
+        // session-event handler, which is on a session's forwarding path.
+        if (socket.readyState === 1) {
+          socket.send(frame);
+        }
       }
+    }
+    // Until a Happy Harness SSE reader has connected even once, do not scan the session list on
+    // every legacy broadcast: this path must cost nothing when AgentWire is unused.
+    if (agentWireSubscribers.size === 0 && agentWireStreams.size === 0) return;
+    const sessionId = agentWireEventSessionId(event, payload);
+    if (sessionId === null) return;
+
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, sessionId);
+    // A session that is gone from the list can still have a removal/update event, as long as a
+    // subscriber already proved it is a happy-agent session by alias. Otherwise only the current
+    // happy-agent summaries are eligible for this path.
+    const fallbackSubscriber = summary
+      ? undefined
+      : [...agentWireSubscribers].find((candidate) => candidate.aliases.has(sessionId));
+    if (!summary && !fallbackSubscriber) return;
+
+    const sessionKey = summary
+      ? agentWireSessionKey(summary, sessionId)
+      : fallbackSubscriber!.sessionKey;
+    const state = agentWireStreamFor(sessionKey);
+    const seq = ++state.seq;
+    const data = JSON.stringify(payload);
+    rememberAgentWireEvent(state, seq, event, data);
+
+    for (const subscriber of agentWireSubscribers) {
+      if (subscriber.sessionKey !== sessionKey && !subscriber.aliases.has(sessionId)) continue;
+      if (summary) subscriber.aliases.add(sessionId);
+      sendAgentWireData(subscriber, event, data, seq);
     }
   };
 
@@ -856,6 +1070,807 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     // separates "handshaking too often" from "minting nonces nobody redeems".
     logger.debug(`[lan] session issued from=${clientAddress(request)}`);
     return reply.send({ token: issueToken(nonce, record.expiresAt), expiresAt: record.expiresAt });
+  });
+
+  const resolveAgentApiSession = (
+    agentId: string,
+  ): { sessionId: string; subagent?: string } | { status: number; error: string } => {
+    const sessions = opts.getSessions();
+    const childOwner = agentChildOwners.get(agentId);
+    const directSummary = findAgentWireSummary(sessions, agentId);
+    const summary = directSummary ?? (childOwner ? findAgentWireSummary(sessions, childOwner) : undefined);
+    if (!summary) {
+      const exists = sessions.some((candidate) => (
+        candidate.happySessionId === agentId
+        || candidate.serverSessionId === agentId
+        || candidate.sessionUid === agentId
+        || candidate.tag === agentId
+      ));
+      return exists
+        ? { status: 403, error: 'agent api is only available for happy-agent sessions' }
+        : { status: 404, error: 'no such session' };
+    }
+    const sessionId = summary.happySessionId ?? summary.serverSessionId ?? summary.sessionUid ?? summary.tag ?? agentId;
+    return {
+      sessionId,
+      ...(directSummary === undefined && childOwner !== undefined ? { subagent: agentId } : {}),
+    };
+  };
+
+  const rememberAgentApiChildren = (owner: string, result: unknown): void => {
+    if (!result || typeof result !== 'object') return;
+    const subagents = (result as { subagents?: unknown }).subagents;
+    if (!Array.isArray(subagents)) return;
+    for (const raw of subagents) {
+      const id = raw && typeof raw === 'object' && typeof (raw as { id?: unknown }).id === 'string'
+        ? (raw as { id: string }).id
+        : null;
+      if (id) agentChildOwners.set(id, owner);
+    }
+  };
+
+  const withSubagentQuery = (request: { query: unknown }): { subagent?: string } => {
+    const query = request.query as { subagent?: string };
+    return typeof query.subagent === 'string' && query.subagent.length > 0
+      ? { subagent: query.subagent }
+      : {};
+  };
+
+  const callAgentApi = async (agentId: string, request: AgentApiRequest): Promise<AgentApiResponse> => {
+    if (!opts.onAgentApiRequest) {
+      return { ok: false, error: 'agent-api-unsupported', reason: 'invalid' };
+    }
+    const resolved = resolveAgentApiSession(agentId);
+    if ('error' in resolved) {
+      return { ok: false, error: resolved.error, reason: resolved.status === 403 ? 'forbidden' : 'absent' };
+    }
+    const targeted = resolved.subagent !== undefined
+      ? { ...request, subagent: (request as { subagent?: string }).subagent ?? resolved.subagent }
+      : request;
+    const answer = await opts.onAgentApiRequest({ sessionId: resolved.sessionId, request: targeted });
+    if (answer.ok && (request.op === 'bootstrap' || request.op === 'messages' || request.op === 'getActivity')) {
+      rememberAgentApiChildren(resolved.sessionId, answer.result);
+    }
+    return answer;
+  };
+
+  const agentApiCursorFor = (agentId: string): string => {
+    const summary = findAgentWireSummary(opts.getSessions(), agentId);
+    const sessionKey = summary ? agentWireSessionKey(summary, agentId) : agentId;
+    return String(agentApiLastSeq.get(sessionKey) ?? 0);
+  };
+
+  const withAgentApiCursor = (result: unknown, cursor: string): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result ?? {};
+    return { ...(result as Record<string, unknown>), cursor };
+  };
+
+  const withAgentLastCursor = (result: unknown, cursor: string): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const record = result as Record<string, unknown>;
+    const agent = record.agent;
+    if (!agent || typeof agent !== 'object' || Array.isArray(agent)) return result;
+    return { ...record, agent: { ...(agent as Record<string, unknown>), lastCursor: cursor } };
+  };
+
+  const withActivityCursor = (result: unknown, cursor: string): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const record = result as Record<string, unknown>;
+    const subagents = Array.isArray(record.subagents)
+      ? record.subagents.map((agent) => (
+        agent && typeof agent === 'object' && !Array.isArray(agent)
+          ? { ...(agent as Record<string, unknown>), lastCursor: cursor }
+          : agent
+      ))
+      : record.subagents;
+    return { ...record, subagents };
+  };
+
+  const resolveConfigAgent = (
+    queryAgentId: unknown,
+  ): { agentId?: string } | { status: number; error: string } => {
+    if (typeof queryAgentId === 'string' && queryAgentId.length > 0) {
+      const resolved = resolveAgentApiSession(queryAgentId);
+      if ('error' in resolved) return { status: resolved.status, error: resolved.error };
+      return { agentId: queryAgentId };
+    }
+    const live = opts.getSessions().find((candidate) => (
+      candidate.agent === 'happy-agent' && candidate.isAlive
+    ));
+    const agentId = live
+      ? (live.happySessionId ?? live.serverSessionId ?? live.sessionUid ?? live.tag)
+      : undefined;
+    return agentId ? { agentId } : {};
+  };
+
+  const sendAgentApiFailure = (reply: any, answer: Extract<AgentApiResponse, { ok: false }>) => {
+    const status = answer.error === 'agent-api-unsupported'
+      ? 501
+      : answer.reason === 'forbidden'
+        ? 403
+        : answer.reason === 'conflict'
+          ? 409
+        : answer.reason === 'invalid'
+          ? 400
+        : answer.reason === 'absent'
+          ? 404
+          : answer.reason === 'timeout'
+            ? 504
+            : 502;
+    return reply.code(status).send({ error: answer.error });
+  };
+
+  // Official Happy Harness Agent API health/capability probe. Non-happy sessions never reach the
+  // agent routes; the daemon stays a transport for the session process's own store.
+  app.get('/v0/health', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    return reply.send({ ready: true, capabilities: { messagePartials: true } });
+  });
+
+  // Official daemon model catalog. The CLI daemon derives it from a live Happy Harness runtime's
+  // current profile, so it can answer with the context/auto-compact windows that runtime serves.
+  // Explicit `agentId` selects one session's profile; without it the first live happy-agent is used.
+  app.get('/v0/config', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const query = request.query as { agentId?: unknown };
+    const target = resolveConfigAgent(query.agentId);
+    if ('error' in target) return reply.code(target.status).send({ error: target.error });
+    if (target.agentId) {
+      const answer = await callAgentApi(target.agentId, { op: 'config' });
+      if (answer.ok && answer.result && typeof answer.result === 'object') {
+        lastAgentApiConfig = answer.result;
+        return reply.send(answer.result);
+      }
+    }
+    return reply.send(lastAgentApiConfig ?? emptyHappyHarnessDaemonConfig());
+  });
+
+  app.patch('/v0/config', { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const query = request.query as { agentId?: unknown };
+    const target = resolveConfigAgent(query.agentId);
+    if ('error' in target) return reply.code(target.status).send({ error: target.error });
+    if (!target.agentId) {
+      return reply.code(409).send({ error: 'no live Happy Harness runtime to configure' });
+    }
+    const answer = await callAgentApi(target.agentId, { op: 'patchConfig', body: request.body });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    if (answer.result && typeof answer.result === 'object') {
+      lastAgentApiConfig = answer.result;
+    }
+    return reply.send(answer.result ?? {});
+  });
+
+  app.get('/v0/agents/:agentId', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'getAgent',
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentLastCursor(answer.result, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/read', { bodyLimit: 16 * 1024 }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'readAgent',
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentLastCursor(answer.result ?? {}, cursor));
+  });
+
+  for (const [suffix, op] of [
+    ['archive', 'archiveAgent'],
+    ['unarchive', 'unarchiveAgent'],
+  ] as const) {
+    app.post(`/v0/agents/:agentId/${suffix}`, { bodyLimit: 16 * 1024 }, async (request, reply) => {
+      if (!requireToken(request)) {
+        return reply.code(401).send({ error: 'unauthorized' });
+      }
+      const { agentId } = request.params as { agentId: string };
+      const cursor = agentApiCursorFor(agentId);
+      const answer = await callAgentApi(agentId, {
+        op,
+        body: request.body,
+        ...withSubagentQuery(request),
+      });
+      if (!answer.ok) return sendAgentApiFailure(reply, answer);
+      return reply.send(withAgentLastCursor(answer.result ?? {}, cursor));
+    });
+  }
+
+  for (const [suffix, op] of [
+    ['reorder', 'reorderAgent'],
+    ['subtask-reorder', 'reorderSubtask'],
+  ] as const) {
+    app.post(`/v0/agents/:agentId/${suffix}`, { bodyLimit: 16 * 1024 }, async (request, reply) => {
+      if (!requireToken(request)) {
+        return reply.code(401).send({ error: 'unauthorized' });
+      }
+      const { agentId } = request.params as { agentId: string };
+      const cursor = agentApiCursorFor(agentId);
+      const answer = await callAgentApi(agentId, {
+        op,
+        body: request.body,
+        ...withSubagentQuery(request),
+      });
+      if (!answer.ok) return sendAgentApiFailure(reply, answer);
+      return reply.send(withAgentLastCursor(answer.result ?? {}, cursor));
+    });
+  }
+
+  app.get('/v0/agents/:agentId/activity', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'getActivity',
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withActivityCursor(answer.result ?? { subagents: [], processes: [] }, cursor));
+  });
+
+  app.get('/v0/agents/:agentId/usage', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'getUsage',
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { context: null, usage: {} });
+  });
+
+  app.delete('/v0/agents/:agentId/processes/:processId', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, processId } = request.params as { agentId: string; processId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'stopProcess',
+      processId,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.get('/v0/agents/:agentId/bootstrap', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const { subagent } = request.query as { subagent?: string };
+    // Snapshot the event cursor before reading: events emitted while the history is being
+    // projected keep a larger cursor and replay on the new stream, closing the read/open gap.
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'bootstrap',
+      ...(typeof subagent === 'string' && subagent.length > 0 ? { subagent } : {}),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(withAgentLastCursor(answer.result, cursor), cursor));
+  });
+
+  app.get('/v0/agents/:agentId/messages', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const query = request.query as { before?: string; after?: string; limit?: string; omitToolData?: string; subagent?: string };
+    const limit = query.limit !== undefined ? Number.parseInt(query.limit, 10) : undefined;
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'messages',
+      ...(query.before ? { before: query.before } : {}),
+      ...(query.after ? { after: query.after } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+      ...(query.omitToolData === 'true' || query.omitToolData === '1' ? { omitToolData: true } : {}),
+      ...(typeof query.subagent === 'string' && query.subagent.length > 0 ? { subagent: query.subagent } : {}),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(answer.result ?? { runs: [], hasMore: false }, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/send', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, { op: 'send', body: request.body, ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/slash-commands/:name', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, name } = request.params as { agentId: string; name: string };
+    let commandName: string;
+    try {
+      commandName = decodeURIComponent(name);
+    } catch {
+      return reply.code(400).send({ error: 'invalid slash command name' });
+    }
+    if (!commandName) {
+      return reply.code(400).send({ error: 'invalid slash command name' });
+    }
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, {
+      op: 'invokeSlashCommand',
+      name: commandName,
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.code(202).send(withAgentApiCursor(withAgentLastCursor(answer.result ?? {}, cursor), cursor));
+  });
+
+  app.post('/v0/agents/:agentId/abort', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const body = request.body && typeof request.body === 'object'
+      ? request.body as { expectedRunId?: unknown }
+      : {};
+    const answer = await callAgentApi(agentId, {
+      op: 'abort',
+      ...withSubagentQuery(request),
+      ...(typeof body.expectedRunId === 'string' ? { expectedRunId: body.expectedRunId } : {}),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.get('/v0/agents/:agentId/question', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'getPendingQuestion', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { question: null });
+  });
+
+  // Agent API question answering. The older flat `/question` route stays for existing App
+  // builds; the nested path matches the official client contract and is what new clients use.
+  app.post('/v0/agents/:agentId/question', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, { op: 'answerQuestion', body: request.body, ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/question/:questionId/answer', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, questionId } = request.params as { agentId: string; questionId: string };
+    const body = request.body && typeof request.body === 'object'
+      ? request.body as { answers?: unknown }
+      : {};
+    const answer = await callAgentApi(agentId, {
+      op: 'answerQuestion',
+      body: { questionId, answers: body.answers },
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.get('/v0/agents/:agentId/draft', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'getDraft', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { draft: null });
+  });
+
+  app.put('/v0/agents/:agentId/draft', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'saveDraft', body: request.body, ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { draft: null });
+  });
+
+  app.get('/v0/agents/:agentId/mode', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'getMode', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { mode: null });
+  });
+
+  app.post('/v0/agents/:agentId/messages/:messageId/retry', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, messageId } = request.params as { agentId: string; messageId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'retryFailedTurn',
+      messageId: decodeURIComponent(messageId),
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.post('/v0/agents/:agentId/messages/:messageId/switch', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, messageId } = request.params as { agentId: string; messageId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'switchAndContinue',
+      messageId: decodeURIComponent(messageId),
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.post('/v0/agents/:agentId/compact', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, { op: 'compact', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(withAgentLastCursor(answer.result ?? {}, cursor), cursor));
+  });
+
+  const sendAgentApiEventToSubscriber = (
+    subscriber: AgentApiSseSubscriber,
+    event: AgentApiBufferedEvent,
+  ): void => {
+    if (subscriber.closed) return;
+    subscriber.write(`id: ${String(event.seq)}\nevent: ${event.type}\ndata: ${event.data}\n\n`);
+  };
+
+  /**
+   * Official Happy Harness Agent API event stream (`/v0/events/stream`).
+   *
+   * SSE frames carry the shared AgentWire event envelopes with `type`/`cursor`/`payload`; the
+   * `id:` is the same cursor and accepts `Last-Event-ID` for a bounded replay. Optional `agentId`
+   * restricts the stream to one happy-agent session (the App's per-session store uses it), while
+   * an unfiltered stream serves every happy-agent session on the machine like the official API.
+   */
+  app.get('/v0/events/stream', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (agentApiSseSubscribers.size >= AGENT_API_MAX_SUBSCRIBERS) {
+      return reply.code(429).send({ error: 'too many agent api streams' });
+    }
+    const query = request.query as { agentId?: string };
+    const sessions = opts.getSessions();
+    let sessionKey: string | null = null;
+    let aliases = new Set<string>();
+    if (typeof query.agentId === 'string' && query.agentId.length > 0) {
+      const childOwner = agentChildOwners.get(query.agentId);
+      const summary = findAgentWireSummary(sessions, query.agentId)
+        ?? (childOwner ? findAgentWireSummary(sessions, childOwner) : undefined);
+      if (!summary) {
+        const exists = sessions.some((candidate) => (
+          candidate.happySessionId === query.agentId
+          || candidate.serverSessionId === query.agentId
+          || candidate.sessionUid === query.agentId
+          || candidate.tag === query.agentId
+        ));
+        return reply.code(exists ? 403 : 404).send({
+          error: exists ? 'agent api is only available for happy-agent sessions' : 'no such session',
+        });
+      }
+      sessionKey = agentWireSessionKey(summary, childOwner ?? query.agentId);
+      aliases = new Set(agentWireSessionAliases(summary));
+    }
+
+    const lastEventHeader = request.headers['last-event-id'];
+    const lastEventId = typeof lastEventHeader === 'string'
+      && /^\d{1,15}$/.test(lastEventHeader)
+      && Number.isSafeInteger(Number(lastEventHeader))
+      ? Number(lastEventHeader)
+      : null;
+
+    reply.hijack();
+    const raw = reply.raw;
+    const socket = request.raw.socket;
+    raw.writeHead(200, {
+      ...CORS_HEADERS,
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      'connection': 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+
+    let cleaned = false;
+    let subscriber: AgentApiSseSubscriber | undefined;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      if (subscriber) {
+        subscriber.closed = true;
+        clearInterval(subscriber.heartbeat);
+        agentApiSseSubscribers.delete(subscriber);
+      }
+      raw.off('close', cleanup);
+      raw.off('error', cleanup);
+      request.raw.off('aborted', cleanup);
+      socket?.off('close', cleanup);
+      try {
+        if (!raw.destroyed) raw.end();
+      } catch {
+        // The peer is already gone.
+      }
+    };
+    const write = (chunk: string): void => {
+      if (!subscriber || subscriber.closed || cleaned || raw.destroyed) return;
+      if (raw.writableLength > AGENT_API_MAX_BUFFERED_BYTES) {
+        logger.warn('[agent-api] slow sse reader disconnected');
+        cleanup();
+        return;
+      }
+      try {
+        raw.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+    const heartbeat = setInterval(() => write(': keepalive\n\n'), AGENT_API_KEEPALIVE_MS);
+    (heartbeat as unknown as { unref?: () => void }).unref?.();
+    subscriber = { sessionKey, aliases, write, closed: false, close: cleanup, heartbeat };
+    agentApiSseSubscribers.add(subscriber);
+
+    raw.on('close', cleanup);
+    raw.on('error', cleanup);
+    request.raw.on('aborted', cleanup);
+    socket?.once('close', cleanup);
+
+    write('retry: 2000\n\n');
+
+    if (lastEventId !== null && lastEventId >= 0 && lastEventId >= agentApiDroppedBefore - 1) {
+      for (const event of agentApiEventHistory) {
+        if (event.seq <= lastEventId) continue;
+        if (sessionKey !== null && event.sessionId !== sessionKey && !aliases.has(event.sessionId)) continue;
+        sendAgentApiEventToSubscriber(subscriber, event);
+      }
+    }
+    logger.debug(
+      `[agent-api] sse open agent=${query.agentId ?? '*'} resumed=${lastEventId !== null} from=${clientAddress(request)}`,
+    );
+  });
+
+  const broadcastAgentApiEvent = (sessionId: string, event: Record<string, unknown>): void => {
+    const type = typeof event.type === 'string' && event.type.length > 0 && !/[\r\n]/.test(event.type)
+      ? event.type
+      : null;
+    if (!type) return;
+    const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+      ? event.payload as Record<string, unknown>
+      : null;
+    if (payload && typeof payload.agentId === 'string' && payload.agentId.length > 0 && payload.agentId !== sessionId) {
+      agentChildOwners.set(payload.agentId, sessionId);
+    }
+    if (event.type === 'question.created' && payload?.question && typeof payload.question === 'object') {
+      const questionAgentId = (payload.question as { agentId?: unknown }).agentId;
+      if (typeof questionAgentId === 'string' && questionAgentId.length > 0 && questionAgentId !== sessionId) {
+        agentChildOwners.set(questionAgentId, sessionId);
+      }
+    }
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, sessionId);
+    if (!summary) {
+      // The daemon learns the happy-agent flavor from its session summary; events from a process
+      // that is not registered as happy-agent are never exposed on this path.
+      const known = sessions.find((candidate) => (
+        candidate.happySessionId === sessionId
+        || candidate.serverSessionId === sessionId
+        || candidate.sessionUid === sessionId
+        || candidate.tag === sessionId
+      ));
+      if (known) return;
+    }
+    const sessionKey = summary ? agentWireSessionKey(summary, sessionId) : sessionId;
+    const seq = ++agentApiEventSeq;
+    agentApiLastSeq.set(sessionKey, seq);
+    const data = JSON.stringify({ ...event, cursor: String(seq) });
+    const buffered: AgentApiBufferedEvent = { seq, sessionId: sessionKey, type, data };
+    agentApiEventHistory.push(buffered);
+    agentApiEventBytes += data.length;
+    while (
+      agentApiEventHistory.length > AGENT_API_STREAM_MAX_EVENTS
+      || agentApiEventBytes > AGENT_API_STREAM_MAX_BYTES
+    ) {
+      const evicted = agentApiEventHistory.shift();
+      if (!evicted) break;
+      agentApiEventBytes -= evicted.data.length;
+      agentApiDroppedBefore = Math.max(agentApiDroppedBefore, evicted.seq + 1);
+    }
+    for (const subscriber of agentApiSseSubscribers) {
+      if (
+        subscriber.sessionKey !== null
+        && subscriber.sessionKey !== sessionKey
+        && !subscriber.aliases.has(sessionId)
+      ) {
+        continue;
+      }
+      sendAgentApiEventToSubscriber(subscriber, buffered);
+    }
+  };
+
+  /**
+   * Happy Harness-only AgentWire event stream over SSE.
+   *
+   * This is a separate path and framing from `/lan/socket`: the legacy socket continues to carry
+   * the old envelope stream unchanged, while this route exposes only happy-agent sessions and
+   * uses `text/event-stream`. Relay clients reach it through the independent
+   * `/r/<tag>/agentwire/...` streaming path.
+   */
+  app.get('/agentwire/v1/sessions/:sessionId/events', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (agentWireSubscribers.size >= AGENTWIRE_MAX_SUBSCRIBERS) {
+      return reply.code(429).send({ error: 'too many agentwire streams' });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, sessionId);
+    if (!summary) {
+      const exists = sessions.some((candidate) => (
+        candidate.happySessionId === sessionId
+        || candidate.serverSessionId === sessionId
+        || candidate.sessionUid === sessionId
+        || candidate.tag === sessionId
+      ));
+      return reply.code(exists ? 403 : 404).send({
+        error: exists ? 'agentwire is only available for happy-agent sessions' : 'no such session',
+      });
+    }
+
+    const sessionKey = agentWireSessionKey(summary, sessionId);
+    const aliases = new Set([sessionId, ...agentWireSessionAliases(summary)]);
+    const state = agentWireStreamFor(sessionKey);
+    const lastEventHeader = request.headers['last-event-id'];
+    const lastEventId = typeof lastEventHeader === 'string'
+      && /^\d{1,15}$/.test(lastEventHeader)
+      && Number.isSafeInteger(Number(lastEventHeader))
+      ? Number(lastEventHeader)
+      : null;
+    const resumable = lastEventId !== null
+      && lastEventId > 0
+      && lastEventId <= state.seq
+      && lastEventId + 1 >= state.droppedBefore;
+
+    reply.hijack();
+    const raw = reply.raw;
+    const socket = request.raw.socket;
+    raw.writeHead(200, {
+      ...CORS_HEADERS,
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      'connection': 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+
+    let cleaned = false;
+    let subscriber: AgentWireSubscriber | undefined;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      if (subscriber) {
+        subscriber.closed = true;
+        clearInterval(subscriber.heartbeat);
+        agentWireSubscribers.delete(subscriber);
+      }
+      raw.off('close', cleanup);
+      raw.off('error', cleanup);
+      request.raw.off('aborted', cleanup);
+      socket?.off('close', cleanup);
+      try {
+        if (!raw.destroyed) raw.end();
+      } catch {
+        // The peer is already gone.
+      }
+    };
+    const write = (chunk: string): void => {
+      if (!subscriber || subscriber.closed || cleaned || raw.destroyed) return;
+      if (raw.writableLength > AGENTWIRE_MAX_BUFFERED_BYTES) {
+        // A slow reader is disconnected rather than allowed to grow the daemon's memory. It
+        // reconnects with Last-Event-ID and either replays from the bounded window or resyncs.
+        logger.warn(`[agentwire] slow sse reader disconnected session=${sessionKey}`);
+        cleanup();
+        return;
+      }
+      try {
+        raw.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+    const heartbeat = setInterval(() => write(': keepalive\n\n'), AGENTWIRE_KEEPALIVE_MS);
+    (heartbeat as unknown as { unref?: () => void }).unref?.();
+    subscriber = {
+      sessionKey,
+      aliases,
+      write,
+      closed: false,
+      close: cleanup,
+      heartbeat,
+    };
+    agentWireSubscribers.add(subscriber);
+
+    raw.on('close', cleanup);
+    raw.on('error', cleanup);
+    request.raw.on('aborted', cleanup);
+    socket?.once('close', cleanup);
+
+    write('retry: 2000\n\n');
+    write(`event: ready\ndata: ${JSON.stringify({
+      v: 1,
+      protocol: AGENTWIRE_SSE_PROTOCOL,
+      sessionId: summary.happySessionId ?? sessionId,
+      cursor: state.seq,
+      resumed: resumable,
+      ...(lastEventId !== null && !resumable ? { reason: 'cursor_expired' } : {}),
+    })}\n\n`);
+
+    if (resumable && lastEventId !== null) {
+      for (const event of state.history) {
+        if (event.seq <= lastEventId) continue;
+        sendAgentWireData(subscriber, event.event, event.data, event.seq);
+      }
+    } else {
+      for (const frame of opts.getSnapshot?.() ?? []) {
+        const frameSession = agentWireEventSessionId(frame.event, frame.payload);
+        if (frameSession === null) continue;
+        const frameSummary = findAgentWireSummary(sessions, frameSession);
+        const frameKey = frameSummary ? agentWireSessionKey(frameSummary, frameSession) : null;
+        if ((frameKey !== null && frameKey === sessionKey) || aliases.has(frameSession)) {
+          sendAgentWireEvent(subscriber, frame.event, frame.payload);
+        }
+      }
+    }
+    logger.debug(`[agentwire] sse open session=${summary.happySessionId ?? sessionId} resumed=${resumable} from=${clientAddress(request)}`);
   });
 
   app.get('/lan/identity', async (request, reply) => {
@@ -1164,14 +2179,20 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { tag } = request.params as { tag: string };
-    const { since, before, subagent, site, from_n, to_n } = request.query as {
+    const { since, before, subagent, main_thread, mainThread, site, from_n, to_n } = request.query as {
       since?: string;
       before?: string;
       subagent?: string;
+      main_thread?: string;
+      mainThread?: string;
       site?: string;
       from_n?: string;
       to_n?: string;
     };
+    const mainThreadFlag = main_thread === '1' || main_thread === 'true'
+      || mainThread === '1' || mainThread === 'true'
+      ? true
+      : undefined;
     const { limit } = request.query as { limit?: string };
     const maxEntries = limit !== undefined
       ? Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 0)) || undefined
@@ -1180,13 +2201,20 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     if (range === null) {
       return reply.code(400).send({ error: 'site, from_n and to_n must name one writer range' });
     }
-    const history = opts.getHistory({ tag }, { since, before, maxEntries, subagent, ...range });
+    const history = opts.getHistory({ tag }, {
+      since,
+      before,
+      maxEntries,
+      subagent,
+      ...(mainThreadFlag ? { mainThread: true } : {}),
+      ...range,
+    });
     if (!history) {
-      logger.debug(`[lan] history 404 tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'}`);
+      logger.debug(`[lan] history 404 tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'}`);
       return reply.code(404).send({ error: 'no local history for that tag' });
     }
     logger.debug(
-      `[lan] history tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} ` +
+      `[lan] history tag=${tag} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'} ` +
       `entries=${history.entries.length} hasNewer=${history.hasNewer} hasOlder=${history.hasOlder} reset=${history.reset}`,
     );
     return reply.send({ v: LAN_PROTOCOL_VERSION, ...history });
@@ -1247,6 +2275,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       requiresDesktop?: unknown;
       expect?: unknown;
       generation?: unknown;
+      profileId?: unknown;
+      profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
     } | null;
@@ -1258,22 +2288,31 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const generation = typeof body?.generation === 'number' && Number.isInteger(body.generation) && body.generation >= 0
       ? body.generation
       : undefined;
+    const profileId = typeof body?.profileId === 'string' || body?.profileId === null
+      ? body.profileId as string | null
+      : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
           Object.entries(body.environmentVariables as Record<string, unknown>)
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
         )
       : undefined;
+    const profileEnvFallback = body?.profileEnvFallback === true;
     const proxyViaRelay = typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : undefined;
-    logger.debug(`[lan] restart ${sessionId} from=${clientAddress(request)} desktop=${requested ?? 'keep'} expect=${expectAccepted ? 'accepted' : 'wait'} generation=${generation ?? '-'} profile=${environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
+    logger.debug(`[lan] restart ${sessionId} from=${clientAddress(request)} desktop=${requested ?? 'keep'} expect=${expectAccepted ? 'accepted' : 'wait'} generation=${generation ?? '-'} profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
     const result = await opts.restartSession(
       sessionId,
       undefined,
       requested,
       generation,
       expectAccepted ? 'accept' : 'wait',
-      environmentVariables !== undefined || proxyViaRelay !== undefined
-        ? { ...(environmentVariables !== undefined ? { environmentVariables } : {}), ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}) }
+      profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+        ? {
+            ...(profileId !== undefined ? { profileId } : {}),
+            ...(environmentVariables !== undefined ? { environmentVariables } : {}),
+            ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
+            ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+          }
         : undefined,
     );
     logger.debug(`[lan] restart ${sessionId} success=${result.success} accepted=${result.accepted} stage=${result.stage}${result.error ? ` error=${result.error}` : ''}`);
@@ -1299,6 +2338,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       approvedNewDirectoryCreation?: unknown;
       token?: unknown;
       agent?: unknown;
+      profileId?: unknown;
+      profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
       sandboxConfig?: unknown;
@@ -1323,6 +2364,9 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       || body?.agent === 'happy-agent'
       ? body.agent
       : undefined;
+    const profileId = typeof body?.profileId === 'string' || body?.profileId === null
+      ? body.profileId as string | null
+      : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
           Object.entries(body.environmentVariables as Record<string, unknown>)
@@ -1333,12 +2377,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ? body.sandboxConfig
       : undefined;
     // Keys only: the values carry provider credentials.
-    logger.debug(`[lan] spawn ${directory} from=${clientAddress(request)} agent=${agent ?? 'default'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} proxyViaRelay=${typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : '(unset)'}`);
+    logger.debug(`[lan] spawn ${directory} from=${clientAddress(request)} agent=${agent ?? 'default'} profile=${profileId ?? '(none)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} envFallback=${body?.profileEnvFallback === true} proxyViaRelay=${typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : '(unset)'}`);
     const result = await opts.spawnSession({
       directory,
       ...(typeof body?.approvedNewDirectoryCreation === 'boolean' ? { approvedNewDirectoryCreation: body.approvedNewDirectoryCreation } : {}),
       ...(typeof body?.token === 'string' ? { token: body.token } : {}),
       ...(agent ? { agent } : {}),
+      ...(profileId !== undefined ? { profileId } : {}),
+      ...(body?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(environmentVariables ? { environmentVariables: environmentVariables as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['environmentVariables']> } : {}),
       ...(typeof body?.proxyViaRelay === 'boolean' ? { proxyViaRelay: body.proxyViaRelay } : {}),
       ...(sandboxConfig ? { sandboxConfig: sandboxConfig as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['sandboxConfig']> } : {}),
@@ -1753,30 +2799,43 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const { sessionId } = request.params as { sessionId: string };
     // No anchor at all means "the newest page": a reader that has just opened a session wants the
     // end of the log, not the beginning.
-    const { since, before, limit, subagent, site, from_n, to_n } = request.query as {
+    const { since, before, limit, subagent, main_thread, mainThread, site, from_n, to_n } = request.query as {
       since?: string;
       before?: string;
       limit?: string;
       subagent?: string;
+      main_thread?: string;
+      mainThread?: string;
       site?: string;
       from_n?: string;
       to_n?: string;
     };
+    const mainThreadFlag = main_thread === '1' || main_thread === 'true'
+      || mainThread === '1' || mainThread === 'true'
+      ? true
+      : undefined;
     const maxEntries = limit !== undefined ? Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 0)) || undefined : undefined;
     const range = rangeQuery({ site, from_n, to_n });
     if (range === null) {
       return reply.code(400).send({ error: 'site, from_n and to_n must name one writer range' });
     }
-    const history = opts.getHistory({ sessionId }, { since, before, maxEntries, subagent, ...range });
+    const history = opts.getHistory({ sessionId }, {
+      since,
+      before,
+      maxEntries,
+      subagent,
+      ...(mainThreadFlag ? { mainThread: true } : {}),
+      ...range,
+    });
     if (!history) {
       // 404 rather than an empty list: the client should retry later, not record "no history".
-      logger.debug(`[lan] history 404 ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'}`);
+      logger.debug(`[lan] history 404 ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'}`);
       return reply.code(404).send({ error: 'no local history for that session' });
     }
     // One line per read, because "the reader is behind" and "the reader is stuck on one page" look
     // identical from outside and are told apart only by whether the anchors move between reads.
     logger.debug(
-      `[lan] history ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} ` +
+      `[lan] history ${sessionId} since=${since ?? '-'} before=${before ?? '-'} subagent=${subagent ?? '-'} mainThread=${mainThreadFlag ? '1' : '-'} ` +
       `entries=${history.entries.length} bytes=${history.entries.reduce((n, e) => n + e.c.length, 0)} ` +
       `hasNewer=${history.hasNewer} hasOlder=${history.hasOlder} reset=${history.reset} ` +
       `cursor=${history.cursor} older=${history.older} from=${clientAddress(request)}`,
@@ -2089,8 +3148,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
 
     subscribers.add(socket);
     logger.debug('[lan] socket reader connected', { readers: subscribers.size });
-    for (const frame of opts.getSnapshot?.() ?? []) {
-      socket.send(JSON.stringify(frame));
+    // A reader that can tell us what it already holds asks after the open with a `snapshot`
+    // frame, so the daemon does not push the full mirrored state twice on every reconnect.
+    // Older clients do not ask and keep receiving the immediate snapshot below.
+    const deferredSnapshot = (request.query as { snapshot?: string }).snapshot === 'deferred';
+    if (!deferredSnapshot) {
+      for (const frame of opts.getSnapshot?.() ?? []) {
+        socket.send(JSON.stringify(frame));
+      }
     }
     socket.on('close', (code: number, reason: Buffer) => {
       subscribers.delete(socket);
@@ -2143,6 +3208,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         socket.send(JSON.stringify({ event: 'pong' }));
         return;
       }
+      if (frame.event === 'snapshot') {
+        const payload = frame.payload as { known?: unknown } | undefined;
+        const known = parseLanSnapshotKnown(payload?.known);
+        for (const snapshotFrame of opts.getSnapshot?.(known) ?? []) {
+          socket.send(JSON.stringify(snapshotFrame));
+        }
+        return;
+      }
       if (frame.event !== 'send' || typeof frame.payload !== 'object' || frame.payload === null) {
         logger.debug(`[lan] socket frame ignored: event=${String(frame.event)}`);
         return;
@@ -2186,6 +3259,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   return {
     port,
     broadcast,
+    broadcastAgentApiEvent,
     stop: async () => {
       // Close readers first: `app.close()` waits for open connections, and a subscriber that
       // never reconnects would hold the port open past the daemon's shutdown.
@@ -2193,6 +3267,19 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         socket.close(1001, 'daemon shutting down');
       }
       subscribers.clear();
+      for (const subscriber of [...agentWireSubscribers]) {
+        try {
+          subscriber.write('event: close\ndata: {"reason":"daemon_shutdown"}\n\n');
+        } catch {
+          // The peer is already gone.
+        }
+        subscriber.close();
+      }
+      agentWireSubscribers.clear();
+      for (const subscriber of [...agentApiSseSubscribers]) {
+        subscriber.close();
+      }
+      agentApiSseSubscribers.clear();
       await app.close();
     },
   };

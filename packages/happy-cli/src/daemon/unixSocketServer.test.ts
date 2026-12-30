@@ -30,6 +30,7 @@ describe('unix socket server: two processes claiming one session id', () => {
     onProfileRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any,
     onSessionHello?: (socket: Socket, msg: any) => void,
     onMemoryRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any,
+    onProviderUsage?: (sessionId: string | null, observation: unknown) => void,
   ) {
     const { startUnixSocketServer } = await import('./unixSocketServer');
     const server = startUnixSocketServer({
@@ -39,6 +40,7 @@ describe('unix socket server: two processes claiming one session id', () => {
       onLanDelivery: () => {},
       ...(onProfileRequest ? { onProfileRequest } : {}),
       ...(onMemoryRequest ? { onMemoryRequest } : {}),
+      ...(onProviderUsage ? { onProviderUsage } : {}),
     });
     stop = server.stop;
     await wait(50);
@@ -68,6 +70,62 @@ describe('unix socket server: two processes claiming one session id', () => {
     expect(server.sendToSession('sess-1', { type: 'deliver' })).toBe(true);
     await wait(30);
     expect(received.join('')).toContain('"deliver"');
+  });
+
+  it('forwards provider-usage observations from a registered session', async () => {
+    const seen: unknown[] = [];
+    const server = await start(undefined, undefined, undefined, (sessionId, observation) => {
+      seen.push({ sessionId, observation });
+    });
+    const client = await connectSession(server.socketPath, 'sess-usage', 100);
+    const observation = {
+      profileId: 'p1',
+      harness: 'claude',
+      usage: { providerId: 'claude', vendor: 'claude', capturedAt: 1, planName: null, exhausted: false, windows: {}, credits: null },
+    };
+    client.write(`${JSON.stringify({ type: 'provider-usage', providerUsage: observation })}\n`);
+    await wait(50);
+    expect(seen).toEqual([{ sessionId: 'sess-usage', observation }]);
+  });
+
+  it('forwards a provider usage reading from the session client, replaying one reported before connect', async () => {
+    const seen: Array<{ sessionId: string | null; observation: unknown }> = [];
+    await start(undefined, undefined, undefined, (sessionId, observation) => {
+      seen.push({ sessionId, observation });
+    });
+    const {
+      startUnixSocketClient,
+      forwardProviderUsageToDaemon,
+      __resetUnixSocketClientMirrorsForTest,
+    } = await import('./unixSocketClient');
+    __resetUnixSocketClientMirrorsForTest();
+    const stopClient = startUnixSocketClient({ sessionId: 'sess-live-usage', sessionTag: 't', pid: 100 });
+    const observation = {
+      profileId: 'p1',
+      harness: 'claude' as const,
+      usage: {
+        providerId: 'claude',
+        vendor: 'claude' as const,
+        capturedAt: 1,
+        planName: null,
+        exhausted: false,
+        windows: { fiveHour: null, weekly: null, monthly: null, fableWeekly: null },
+        credits: null,
+      },
+    };
+    try {
+      expect(forwardProviderUsageToDaemon(observation)).toBe(false);
+      await wait(100);
+      expect(seen).toEqual([{ sessionId: 'sess-live-usage', observation }]);
+
+      expect(forwardProviderUsageToDaemon({ ...observation, profileId: 'p2' })).toBe(true);
+      await wait(50);
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toEqual({ sessionId: 'sess-live-usage', observation: { ...observation, profileId: 'p2' } });
+    } finally {
+      stopClient();
+      __resetUnixSocketClientMirrorsForTest();
+    }
   });
 
   it('answers a registered session profile request on the same socket', async () => {
@@ -236,5 +294,123 @@ describe('unix socket server: adopted identity', () => {
       rmSync(home, { recursive: true, force: true });
       delete process.env.HAPPY_HOME_DIR;
     }
+  });
+});
+
+
+describe('unix socket server: Happy Harness Agent API request', () => {
+  let home: string;
+  let stop: (() => Promise<void>) | undefined;
+  const clients: Socket[] = [];
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'happy-usock-agentapi-'));
+    process.env.HAPPY_HOME_DIR = home;
+    vi.resetModules();
+  });
+
+  afterEach(async () => {
+    clients.splice(0).forEach((client) => client.destroy());
+    await stop?.();
+    rmSync(home, { recursive: true, force: true });
+    delete process.env.HAPPY_HOME_DIR;
+  });
+
+  it('round-trips an agent-api request/response over the session socket', async () => {
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const server = startUnixSocketServer({
+      onSessionHello: () => {},
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+    });
+    stop = server.stop;
+    await wait(50);
+    const client = createConnection(server.socketPath);
+    clients.push(client);
+    await new Promise<void>((resolve) => client.once('connect', () => resolve()));
+    client.write(`${JSON.stringify({ type: 'hello', sessionId: 'happy-1', sessionTag: 'happy-tag', pid: 100 })}\n`);
+    client.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === 'agent-api') {
+          client.write(`${JSON.stringify({ type: 'agent-api-result', requestId: msg.requestId, ok: true, result: { agent: { id: 'happy-1' } } })}\n`);
+        }
+      }
+    });
+    await wait(50);
+    const answer = await server.requestAgentApi('happy-1', { op: 'bootstrap' });
+    expect(answer).toMatchObject({ ok: true, result: { agent: { id: 'happy-1' } } });
+  });
+
+  it('unwraps an AgentApiResponse from the session client into the transport answer', async () => {
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const { startUnixSocketClient } = await import('./unixSocketClient');
+    const server = startUnixSocketServer({
+      onSessionHello: () => {},
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+    });
+    stop = server.stop;
+    await wait(50);
+    const stopClient = startUnixSocketClient(
+      { sessionId: 'happy-1', sessionTag: 'happy-tag', pid: 100 },
+      () => {},
+      () => {},
+      () => {},
+      () => null,
+      () => {},
+      async (request: any) => request.op === 'bootstrap' && !request.subagent
+        ? { ok: true, result: { agent: { id: 'happy-1' } } }
+        : request.op === 'patchConfig'
+          ? { ok: false, error: 'This daemon cannot change voice at runtime.', reason: 'conflict' }
+          : { ok: false, error: 'subagent not found', reason: 'absent' },
+    );
+    try {
+      await wait(50);
+      const answer = await server.requestAgentApi('happy-1', { op: 'bootstrap' });
+      expect(answer).toEqual({ ok: true, result: { agent: { id: 'happy-1' } } });
+      const missing = await server.requestAgentApi('happy-1', { op: 'bootstrap', subagent: 'missing' });
+      expect(missing).toMatchObject({ ok: false, error: 'subagent not found', reason: 'absent' });
+      const conflict = await server.requestAgentApi('happy-1', { op: 'patchConfig', body: { voice: {} } });
+      expect(conflict).toMatchObject({
+        ok: false,
+        error: 'This daemon cannot change voice at runtime.',
+        reason: 'conflict',
+      });
+    } finally {
+      stopClient();
+    }
+  });
+
+  it('forwards agent-api-event frames from a registered happy-agent process', async () => {
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const events: Array<{ sessionId: string | null; event: Record<string, unknown> }> = [];
+    const server = startUnixSocketServer({
+      onSessionHello: () => {},
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+      onAgentApiEvent: (sessionId, event) => events.push({ sessionId, event }),
+    });
+    stop = server.stop;
+    await wait(50);
+    const client = createConnection(server.socketPath);
+    clients.push(client);
+    await new Promise<void>((resolve) => client.once('connect', () => resolve()));
+    client.write(`${JSON.stringify({ type: 'hello', sessionId: 'happy-1', sessionTag: 'happy-tag', pid: 100 })}\n`);
+    await wait(30);
+    client.write(`${JSON.stringify({
+      type: 'agent-api-event',
+      event: { type: 'run.started', payload: { agentId: 'happy-1', run: { id: 'turn:t1', status: 'running' } } },
+    })}\n`);
+    await wait(50);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      sessionId: 'happy-1',
+      event: { type: 'run.started', payload: { agentId: 'happy-1' } },
+    });
   });
 });

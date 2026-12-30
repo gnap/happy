@@ -192,6 +192,12 @@ export const DaemonStateSchema = z.object({
   startedWithCliVersion: z.string().optional(),
   restartRequired: z.boolean().optional(),
   /**
+   * This daemon resolves a spawn/restart/agent profile from its vault by `profileId`, without
+   * needing the App to send the full environment as the only source. Additive capability bit:
+   * older daemons lack it and keep receiving the App's environment fallback.
+   */
+  profileIdResolution: z.boolean().optional(),
+  /**
    * Where this machine can be reached on the LAN, published so a client can cache it while
    * the server is healthy and fall back to it when the server is not. Only populated when
    * the LAN API is enabled.
@@ -234,6 +240,8 @@ export const MessageMetaSchema = z.object({
   effort: z.string().nullable().optional(), // Thinking/reasoning effort for this message (null = reset)
   maxMode: z.boolean().optional(), // Cursor max mode for this message (cli-config.json snapshot at spawn)
   environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars (${VAR} expanded at spawn), applied only when profileId changes
+  /** True when environmentVariables is an intentional fallback because the daemon vault cannot answer. */
+  profileEnvFallback: z.boolean().optional(),
   proxyViaRelay: z.boolean().optional(), // Send this profile's traffic through the relay (hop or straight out); absent keeps the current choice
   fallbackModel: z.string().nullable().optional(), // Fallback model for this message (null = reset)
   customSystemPrompt: z.string().nullable().optional(), // Custom system prompt for this message (null = reset)
@@ -244,6 +252,11 @@ export const MessageMetaSchema = z.object({
   appMessageId: z.string().optional(), // App→CLI: carried through for outbox pop echo
   echoedMessageId: z.string().optional(), // CLI→App: outbox entry to remove on pop echo
   displayText: z.string().optional(), // Optional display text
+  failureResolution: z.object({
+    messageId: z.string().min(1),
+    action: z.enum(['retried', 'switched', 'handled']),
+    model: z.string().optional(),
+  }).optional(), // Failure-card action performed by the App, applied to shared metadata
 }).passthrough()
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>
@@ -279,6 +292,11 @@ export const UserMessageSchema = z.object({
       blocks: z.array(z.discriminatedUnion('type', [
         z.object({ type: z.literal('text'), text: z.string() }),
         z.object({ type: z.literal('file'), name: z.string(), size: z.number(), mimeType: z.string(), data: z.string(), width: z.number().optional(), height: z.number().optional() }),
+        z.object({
+          type: z.literal('tool_call_request'),
+          name: z.string().min(1).max(256),
+          arguments: z.record(z.string(), z.unknown()).optional(),
+        }),
       ]))
     }),
   ]),
@@ -322,7 +340,7 @@ export type Metadata = {
    * ACP session config option value (normalized for UI metadata consumers).
    */
   // `code` = protocol value ID, `value` = human label
-  models?: Array<{ code: string; value: string; description?: string | null }>,
+  models?: Array<{ code: string; value: string; description?: string | null; contextTokens?: number }>,
   currentModelCode?: string,
   /** Cursor max mode (cli-config.json); synced from App message meta or CLI flags. */
   currentMaxMode?: boolean,
@@ -404,6 +422,12 @@ export type Metadata = {
   expectedStatus?: 'online' | 'offline',
   expectedStatusSince?: number,
   flavor?: string
+  /** Per-message failure-card resolutions shared across devices in session metadata. */
+  failureResolutions?: Record<string, {
+    action: 'retried' | 'switched' | 'handled';
+    model?: string;
+    at: number;
+  }>
   /** Active environment profile ID (synced from App message meta, persisted to session metadata). */
   profileId?: string | null
   /**

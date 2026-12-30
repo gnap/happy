@@ -252,6 +252,82 @@ export function applyNetworkProxyPolicy(
 }
 
 /**
+ * Resolves a profile's route for a child agent without touching this process's environment.
+ *
+ * The parent session keeps its own proxy configuration, and several child agents may run under
+ * different profiles at once, so a child gets its own resolved proxy keys (or explicit unset
+ * markers) in its isolated environment. Named routes point at the daemon's fixed local port; the
+ * relay switch or a socks hop uses the session's loopback proxy and registers its route first.
+ */
+export function applyChildNetworkProxyPolicy(
+    childEnv: NodeJS.ProcessEnv | Record<string, string | undefined>,
+    profileEnv: Record<string, string>,
+    options?: { viaRelay?: boolean; label?: string },
+): { env: Record<string, string | undefined>; settled: Promise<void> } {
+    const env: Record<string, string | undefined> = { ...childEnv };
+    const expandedProfile = expandEnvironmentVariables(profileEnv, process.env);
+    // Set the directives explicitly unset too: spawn layers merge process.env underneath this
+    // record, so deleting the key here would resurrect the parent's value there.
+    env[ROUTE_ENV] = undefined;
+    env[ONLY_ENV] = undefined;
+    if (options?.viaRelay !== undefined) {
+        env[VIA_RELAY_ENV] = options.viaRelay ? '1' : '0';
+    }
+
+    const routeName = (expandedProfile[ROUTE_ENV] ?? '').trim();
+    if (routeName === DIRECT_ROUTE) {
+        for (const key of PROXY_KEYS) env[key] = undefined;
+        return { env, settled: Promise.resolve() };
+    }
+    if (routeName) {
+        const port = readRoutePort(routeName);
+        if (port === null) {
+            if (!warnedUnknownRoute) {
+                warnedUnknownRoute = true;
+                logger.warn(`[proxy] route "${routeName}" is not served by this machine; the child agent will not be given a proxy`);
+            }
+            for (const key of PROXY_KEYS) env[key] = undefined;
+            return { env, settled: Promise.resolve() };
+        }
+        const routeUrl = `http://127.0.0.1:${port}`;
+        for (const key of PROXY_KEYS) env[key] = routeUrl;
+        const routeNoProxy = buildNoProxy(expandedProfile);
+        for (const key of NO_PROXY_KEYS) env[key] = routeNoProxy;
+        logger.debug(`[proxy] child named route ${routeName} -> 127.0.0.1:${port}`);
+        return { env, settled: Promise.resolve() };
+    }
+
+    const socks5 = findSocks5(expandedProfile);
+    const viaRelay = options?.viaRelay ?? false;
+    if (!socks5 && !viaRelay) return { env, settled: Promise.resolve() };
+
+    for (const key of PROXY_KEYS) env[key] = undefined;
+    const localUrl = localProxyUrl();
+    const token = localUrl ? tokenOf(localUrl) : null;
+    if (!localUrl || !token) {
+        if (!warnedNoLocalProxy) {
+            warnedNoLocalProxy = true;
+            logger.warn(NO_SOCKS_MESSAGE);
+        }
+        return { env, settled: Promise.resolve() };
+    }
+    for (const key of PROXY_KEYS) env[key] = localUrl;
+    const noProxy = buildNoProxy(expandedProfile);
+    for (const key of NO_PROXY_KEYS) env[key] = noProxy;
+    const registration: ProxyRegistration = {
+        token,
+        ...(socks5 ? { socks5 } : {}),
+        viaRelay,
+        only: routeScope(expandedProfile),
+        ...(options?.label ? { label: options.label } : {}),
+    };
+    logger.debug(socks5
+        ? `[proxy] child ${viaRelay ? 'relay to hop' : 'direct hop'} ${describeHop(socks5)}`
+        : '[proxy] child relay egress');
+    return { env, settled: settleNotifying(token, registration) };
+}
+
+/**
  * Removes the loopback proxy and tells the daemon to forget the route.
  *
  * Used when a profile is cleared back to the daemon baseline: the agent should return to whatever

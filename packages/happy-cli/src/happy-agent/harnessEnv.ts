@@ -10,16 +10,19 @@ import {
     GrokProvider,
     OpenAICompatibleProvider,
     loadCodexCredential,
+    resolveClaudeCodeExecutablePath,
     type BaseProvider,
     type ClaudeCredential,
     type CodexCredential,
     type ProviderModality,
+    type ProviderUsage,
     type SessionReasoningEffort,
 } from '@slopus/happy-providers';
 import type { AgentModel } from '@slopus/happy-agent-base';
 
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 import { ensureFreshCodexAuth } from '@/codex/codexAuthStore';
+import { isProfileManagedEnvKey } from '@/utils/profileEnv';
 import {
     CLAUDE_MODEL_OPTIONS,
     DEFAULT_CLAUDE_MODEL,
@@ -33,6 +36,11 @@ import {
     grokModelOptions,
     type HappyModelOption,
 } from './modelTiers';
+import {
+    claudeSettingsConfigDirectory,
+    mergeClaudeSettingsEnvironment,
+    readClaudeSettingsEnvironment,
+} from './claudeSettingsEnv';
 
 /** The registry id the one Happy harness provider is registered under. */
 export const HAPPY_AGENT_PROVIDER_ID = 'happy';
@@ -68,6 +76,12 @@ export interface HappyHarnessRuntimeConfig {
     readonly defaultModelCode: string;
     /** Tier resolution when the provider is not one of the runtime's ordinary catalog kinds. */
     readonly resolveModel?: (requested?: string | null) => string;
+    /**
+     * The profile's model spelling before provider normalization (for example
+     * `deepseek-flash[1m]`), used to resolve the model's context window. The provider wire model
+     * strips Claude Code's opt-in suffix, but the suffix still describes the real window.
+     */
+    readonly contextModelFor?: (requested?: string | null) => string;
     readonly env: NodeJS.ProcessEnv;
     readonly defaultEffort: SessionReasoningEffort;
 }
@@ -80,6 +94,13 @@ export interface HappyHarnessRuntimeOptions {
     readonly machineKey?: Uint8Array;
     readonly accountSigningPublicKey?: Uint8Array;
     readonly relayUrl?: string | null;
+    /** Receives account rate-limit readings the provider sees during inference. */
+    readonly onAccountUsage?: (usage: ProviderUsage) => void;
+    /**
+     * Keys supplied explicitly by the active profile. Claude Code's settings env may fill other
+     * keys but must not replace these. Defaults to the daemon's `HAPPY_PROFILE_ENV_KEYS` marker.
+     */
+    readonly profileEnvKeys?: readonly string[];
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -92,6 +113,67 @@ function hasEnvFamily(env: NodeJS.ProcessEnv, prefixes: readonly string[]): bool
         if (env[key] === undefined) return false;
         return prefixes.some((prefix) => key.startsWith(prefix));
     });
+}
+
+function profileOwnedEnvKeys(
+    env: NodeJS.ProcessEnv,
+    options?: HappyHarnessRuntimeOptions,
+): Set<string> {
+    if (options?.profileEnvKeys !== undefined) return new Set(options.profileEnvKeys);
+    if (Object.prototype.hasOwnProperty.call(env, 'HAPPY_PROFILE_ENV_KEYS')) {
+        return new Set(
+            (env.HAPPY_PROFILE_ENV_KEYS ?? '')
+                .split(',')
+                .map((key) => key.trim())
+                .filter((key) => key.length > 0),
+        );
+    }
+    if (env.HAPPY_INITIAL_PROFILE_ID?.trim()) {
+        return new Set(
+            Object.keys(env).filter((key) => env[key] !== undefined && isProfileManagedEnvKey(key)),
+        );
+    }
+    return new Set();
+}
+
+/**
+ * Adds Claude Code's settings env to the runtime environment, with the same family precedence
+ * as normal profile detection. Explicit profile keys always win over settings; settings still
+ * fill keys the profile did not set (and override inherited ambient values).
+ */
+async function environmentWithClaudeSettings(
+    sourceEnv: NodeJS.ProcessEnv,
+    options?: HappyHarnessRuntimeOptions,
+): Promise<NodeJS.ProcessEnv> {
+    const explicitOpenAICompatible = hasEnvFamily(sourceEnv, ['OPENAI_COMPATIBLE_']);
+    const explicitClaude = hasEnvFamily(sourceEnv, ['ANTHROPIC_', 'CLAUDE_CODE_']);
+    const explicitCodex = hasEnvFamily(sourceEnv, ['OPENAI_', 'CODEX_', 'AZURE_OPENAI_']);
+    const explicitTogether = hasEnvFamily(sourceEnv, ['TOGETHER_']);
+    const explicitGrok = hasEnvFamily(sourceEnv, ['XAI_', 'GROK_']);
+    const explicitDeepSeek = hasEnvFamily(sourceEnv, ['DEEPSEEK_']);
+    const explicitGemini = hasEnvFamily(sourceEnv, ['GEMINI_', 'GOOGLE_GEMINI_', 'AGY_']);
+    const explicitOpencode = hasEnvFamily(sourceEnv, ['OPENCODE_']);
+    const otherFamilyFirst = explicitOpenAICompatible
+        || (!explicitClaude && (
+            explicitCodex
+            || explicitTogether
+            || explicitGrok
+            || explicitDeepSeek
+            || explicitGemini
+            || explicitOpencode
+        ));
+    if (otherFamilyFirst) return { ...sourceEnv };
+
+    const settings = await readClaudeSettingsEnvironment(claudeSettingsConfigDirectory(sourceEnv));
+    if (Object.keys(settings.env).length === 0) return { ...sourceEnv };
+    if (!explicitClaude && !hasEnvFamily(settings.env as NodeJS.ProcessEnv, ['ANTHROPIC_', 'CLAUDE_CODE_'])) {
+        return { ...sourceEnv };
+    }
+    return mergeClaudeSettingsEnvironment(
+        sourceEnv,
+        settings.env,
+        profileOwnedEnvKeys(sourceEnv, options),
+    );
 }
 
 function displayModelName(model: string): string {
@@ -230,6 +312,7 @@ function deepSeekRuntime(
     apiKey: string,
     modelOptions: readonly HappyModelOption[],
     resolveModel: (requested?: string | null) => string,
+    contextModelFor?: (requested?: string | null) => string,
 ): HappyHarnessRuntimeConfig {
     const defaultModelCode = 'default';
     const defaultModel = resolveModel(defaultModelCode);
@@ -258,6 +341,7 @@ function deepSeekRuntime(
         modelOptions,
         defaultModelCode,
         resolveModel,
+        ...(contextModelFor ? { contextModelFor } : {}),
         env,
         defaultEffort: DEFAULT_EFFORT,
     };
@@ -271,12 +355,12 @@ function claudeProfileDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRunti
         ?? nonEmpty(env.ANTHROPIC_AUTH_TOKEN)
         ?? nonEmpty(env.ANTHROPIC_API_KEY);
     if (!endpoint || !apiKey) return undefined;
-    const resolveModel = (requested?: string | null): string => {
+    const contextModelFor = (requested?: string | null): string => {
         const raw = claudeModelForEnv(env, requested);
-        if (raw === DEFAULT_CLAUDE_MODEL) return 'deepseek-reasoner';
-        return deepSeekModel(raw);
+        return raw === DEFAULT_CLAUDE_MODEL ? 'deepseek-reasoner' : raw;
     };
-    return deepSeekRuntime(env, endpoint, apiKey, CLAUDE_MODEL_OPTIONS, resolveModel);
+    const resolveModel = (requested?: string | null): string => deepSeekModel(contextModelFor(requested));
+    return deepSeekRuntime(env, endpoint, apiKey, CLAUDE_MODEL_OPTIONS, resolveModel, contextModelFor);
 }
 
 function standaloneDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeConfig | undefined {
@@ -284,15 +368,15 @@ function standaloneDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeC
     if (!apiKey) return undefined;
     const endpoint = deepSeekEndpoint(nonEmpty(env.DEEPSEEK_BASE_URL) ?? 'https://api.deepseek.com/v1');
     if (!endpoint) return undefined;
-    const model = deepSeekModel(
-        nonEmpty(env.DEEPSEEK_MODEL) ?? 'deepseek-reasoner',
-    );
+    const rawModel = nonEmpty(env.DEEPSEEK_MODEL) ?? 'deepseek-reasoner';
+    const model = deepSeekModel(rawModel);
     return deepSeekRuntime(
         env,
         endpoint,
         apiKey,
         [DEFAULT_MODEL_OPTION],
         () => model,
+        () => rawModel,
     );
 }
 
@@ -316,7 +400,7 @@ export async function resolveHappyHarnessRuntime(
     sourceEnv: NodeJS.ProcessEnv = process.env,
     options?: HappyHarnessRuntimeOptions,
 ): Promise<HappyHarnessRuntimeConfig> {
-    const env: NodeJS.ProcessEnv = { ...sourceEnv };
+    const env: NodeJS.ProcessEnv = await environmentWithClaudeSettings(sourceEnv, options);
     const wantsOpenAICompatible = hasEnvFamily(env, ['OPENAI_COMPATIBLE_']);
     const wantsClaude = hasEnvFamily(env, ['ANTHROPIC_', 'CLAUDE_CODE_']);
     const wantsCodex = hasEnvFamily(env, ['OPENAI_', 'CODEX_', 'AZURE_OPENAI_']);
@@ -368,11 +452,19 @@ export async function resolveHappyHarnessRuntime(
         const credential = await loadClaudeCredential(env);
         if (credential) {
             const model = claudeModelForEnv(env, 'default');
+            let pathToClaudeCodeExecutable: string | undefined;
+            try {
+                pathToClaudeCodeExecutable = resolveClaudeCodeExecutablePath();
+            } catch {
+                // Let the SDK try its own resolution when no optional platform package is installed.
+            }
             const provider = new AnthropicProvider({
                 credential,
                 env,
                 cwd: nonEmpty(env.HAPPY_AGENT_CWD) ?? process.cwd(),
                 model,
+                ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
+                ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
             });
             return {
                 kind: 'claude',
@@ -402,6 +494,7 @@ export async function resolveHappyHarnessRuntime(
                 credential,
                 model: selectedModel?.trim() || model,
                 ...(endpoint ? { endpoint } : {}),
+                ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
             });
             const provider = providerForModel();
             return {
