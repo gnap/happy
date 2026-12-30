@@ -26,6 +26,7 @@ import { Platform, AppState, InteractionManager, type AppStateStatus } from 'rea
 import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
 import {
+    getIosNativeNetworkDiagnostics,
     getIosNativePathState,
     subscribeIosNativePathChanges,
     type IosNativePathState,
@@ -67,6 +68,8 @@ import { federationKeysFor } from './lan/federationKeys';
 import { channelEnabled, enabledChannels } from '@/utils/enabledChannels';
 import { channelDrivers as buildChannelDrivers, relayOriginFrom } from './channels/measure';
 import { channelAvailability } from './channels/resolve';
+import { isLocalNetworkAvailable } from './networkAvailability';
+import { getNetworkEvents, recordNetworkEvent } from './networkDiagnostics';
 import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
@@ -313,6 +316,7 @@ class Sync {
     private static readonly SESSION_REFRESH_COOLDOWN_MS = 30_000;
     /** Periodic fallback refresh interval when no events arrive. */
     private static readonly SESSION_REFRESH_INTERVAL_MS = 300_000; // 5 min
+    private static readonly CONNECTION_HEALTH_INTERVAL_MS = 10_000;
     /** Interval between full (non-delta) session list refreshes to clean up stale cache. */
     private static readonly FULL_REFRESH_INTERVAL_MS = 600_000; // 10 min
     /**
@@ -939,6 +943,12 @@ class Sync {
     private backgroundSendStartedAt: number | null = null;
     private backgroundTaskId: string | null = null;
     private sessionsRefreshInterval: ReturnType<typeof setInterval> | null = null;
+    /**
+     * The server socket's liveness watchdog. A stalled cellular link does not necessarily produce
+     * a network-path change; without a timer of its own the server socket could sit reconnecting
+     * (or silently dead) until the five-minute session refresh happened to look.
+     */
+    private connectionHealthInterval: ReturnType<typeof setInterval> | null = null;
     revenueCatInitialized = false;
 
     // Generic locking mechanism
@@ -1012,6 +1022,7 @@ class Sync {
                 // would have retried them are about to restart against locks they still hold.
                 const suspendedFor = this.backgroundedAt === null ? 0 : Date.now() - this.backgroundedAt;
                 const resumedFromBackground = this.wentToBackground;
+                recordNetworkEvent('app-state', `active${resumedFromBackground ? ` after ${Math.round(suspendedFor / 1000)}s background` : ' (not background)'}`);
                 this.backgroundedAt = null;
                 this.wentToBackground = false;
                 // A real trip through `background` suspends JS even when it is short, and it takes
@@ -1083,6 +1094,7 @@ class Sync {
                 });
             } else if (nextAppState === 'background') {
                 log.log(`📱 App state changed to: ${nextAppState}`);
+                recordNetworkEvent('app-state', 'background');
                 this.wentToBackground = true;
                 // A coalesced cache write may be waiting on a timer that suspension will not run.
                 // This is the last reliable moment before the App can be killed, so write now.
@@ -1130,34 +1142,21 @@ class Sync {
         // differently on web and the socket handles reconnection there anyway).
         this.networkStateSubscription?.remove();
         if (Platform.OS !== 'web') {
-            this.networkStateSubscription = Network.addNetworkStateListener(({ isConnected, type }) => {
-                const connected = isConnected ?? false;
-                const prevConnected = this.lastNetworkConnected;
-                const prevType = this.lastNetworkType;
-                this.lastNetworkConnected = connected;
-                this.lastNetworkType = type ?? null;
-
-                if (prevConnected === null) {
-                    // First event is the current state, not a transition — skip.
-                    return;
+            if (Platform.OS === 'ios' || Platform.OS === 'macos') {
+                const initialPath = getIosNativePathState();
+                if (initialPath) {
+                    storage.getState().setLanNetworkAvailable(isLocalNetworkAvailable({
+                        isConnected: initialPath.satisfied,
+                        type: this.lastNetworkType,
+                        nativeInterface: initialPath.interface,
+                    }));
                 }
-
-                if (connected && !prevConnected) {
-                    log.log('🌐 Network became reachable, triggering reconnect');
-                    apiSocket.resumeReconnection();
-                    this.onNetworkChanged('regained');
-                } else if (!connected && prevConnected) {
-                    log.log('🌐 Network lost, pausing reconnection');
-                    apiSocket.pauseReconnection();
-                    this.onNetworkChanged('lost');
-                } else if (connected && type !== prevType) {
-                    // Network interface switched (e.g. WiFi → Cellular) while staying
-                    // connected. The underlying TCP connection may have been silently
-                    // dropped; probe immediately to confirm liveness.
-                    log.log(`🌐 Network interface changed (${prevType} → ${type}), probing connection`);
-                    apiSocket.resumeReconnection();
-                    this.onNetworkChanged('switched');
-                }
+            }
+            void Network.getNetworkStateAsync()
+                .then((state) => this.applyNetworkState(state, true))
+                .catch(() => { /* the listener below still reports changes */ });
+            this.networkStateSubscription = Network.addNetworkStateListener((state) => {
+                this.applyNetworkState(state);
             });
         }
 
@@ -1184,11 +1183,17 @@ class Sync {
          */
         let lastMachineVersionSweep = Date.now();
 
-        this.sessionsRefreshInterval = setInterval(() => {
-            // Check socket health first — a silent TCP drop (socket.connected === true
-            // but no data flowing) won't self-recover without a nudge.
-            apiSocket.checkHealthAndReconnect();
+        // The foreground sockets get their own liveness watchdog instead of riding the five-minute
+        // session refresh: a weak cellular link can silently stall without any network-path change,
+        // and waiting up to five minutes before probing or retrying left the channel stuck. The
+        // relay hub is the primary transport, so it gets the same foreground reset a background
+        // wake performs; the server socket (the backup channel) is maintained alongside it.
+        this.connectionHealthInterval = setInterval(() => {
+            this.relayHub?.maintainConnection();
+            apiSocket.maintainConnection();
+        }, Sync.CONNECTION_HEALTH_INTERVAL_MS);
 
+        this.sessionsRefreshInterval = setInterval(() => {
             // The refresh waits for the UI to be idle. It is never urgent, and running it while a
             // screen is being opened was measured on a device as an extra 200-260ms before the
             // session's first render — the navigation was queued behind a list fetch.
@@ -1506,6 +1511,7 @@ class Sync {
             this.daemonSocketWatch = storage.subscribe((state, previous) => {
                 if (
                     state.lanSightings !== previous.lanSightings ||
+                    state.lanNetworkAvailable !== previous.lanNetworkAvailable ||
                     // A published address is where a socket can be opened for a machine no browse
                     // ever finds, so it is as much a reason to reconcile as a sighting is — and
                     // without it here, a machine that publishes its address gets no socket at all.
@@ -4223,6 +4229,70 @@ class Sync {
      * Mirrors what the upstream native client does with its shared NWPathMonitor: a move resets
      * the transport instead of waiting for the old TCP connection to notice it is dead.
      */
+    private updateLocalNetworkAvailability(
+        connected: boolean,
+        type: Network.NetworkStateType | null,
+        nativeInterface?: string | null,
+    ): void {
+        const native = nativeInterface ?? getIosNativePathState()?.interface ?? null;
+        const available = isLocalNetworkAvailable({ isConnected: connected, type, nativeInterface: native });
+        const state = storage.getState();
+        if (state.lanNetworkAvailable === available) {
+            return;
+        }
+        recordNetworkEvent(
+            'lan-network',
+            `${state.lanNetworkAvailable ? 'available' : 'unavailable'} → ${available ? 'available' : 'unavailable'}`
+            + ` (connected=${connected}, type=${type ?? '-'}, native=${native ?? '-'})`,
+        );
+        // Update the availability first: a reconcile triggered by either write must already know
+        // that LAN is unavailable before stale sightings are removed.
+        state.setLanNetworkAvailable(available);
+        if (!available) {
+            state.clearLanSightings();
+        }
+        this.reconcileDaemonSockets();
+    }
+
+    private applyNetworkState(next: Network.NetworkState, initial = false): void {
+        const connected = next.isConnected ?? false;
+        const type = next.type ?? null;
+        const previousConnected = this.lastNetworkConnected;
+        const previousType = this.lastNetworkType;
+        if (previousConnected === connected && previousType === type) {
+            return;
+        }
+        recordNetworkEvent(
+            'network-state',
+            `${initial ? 'initial' : 'change'}: connected ${previousConnected ?? '?'} → ${connected}, type ${previousType ?? '?'} → ${type ?? '?'}`,
+        );
+        this.lastNetworkConnected = connected;
+        this.lastNetworkType = type;
+        this.updateLocalNetworkAvailability(connected, type);
+
+        if (initial || previousConnected === null) {
+            // The first report is the current state, not a transition.
+            return;
+        }
+
+        if (connected && !previousConnected) {
+            log.log('🌐 Network became reachable, triggering reconnect');
+            apiSocket.resumeReconnection();
+            this.onNetworkChanged('regained');
+        } else if (!connected && previousConnected) {
+            log.log('🌐 Network lost, pausing reconnection');
+            apiSocket.pauseReconnection();
+            this.onNetworkChanged('lost');
+        } else if (connected && type !== previousType) {
+            // Network interface switched (e.g. WiFi → Cellular) while staying
+            // connected. The underlying TCP connection may have been silently
+            // dropped; probe immediately to confirm liveness.
+            log.log(`🌐 Network interface changed (${previousType} → ${type}), probing connection`);
+            apiSocket.resumeReconnection();
+            this.onNetworkChanged('switched');
+        }
+    }
+
     private onNativePathChanged(path: IosNativePathState): void {
         const previous = this.lastNativePath;
         this.lastNativePath = {
@@ -4230,6 +4300,7 @@ class Sync {
             interface: path.interface,
             moves: path.moves,
         };
+        this.updateLocalNetworkAvailability(path.satisfied, this.lastNetworkType, path.interface);
         if (!previous) {
             return;
         }
@@ -4240,6 +4311,10 @@ class Sync {
         ) {
             return;
         }
+        recordNetworkEvent(
+            'native-path',
+            `satisfied ${previous.satisfied} → ${path.satisfied}, interface ${previous.interface} → ${path.interface}, moves ${previous.moves} → ${path.moves}`,
+        );
         if (!path.satisfied) {
             log.log(`🌐 Native network path lost (${previous.interface} → ${path.interface})`);
             this.onNetworkChanged('lost');
@@ -4287,6 +4362,8 @@ class Sync {
                 )
             ) {
                 moved = true;
+                // The path monitor is often the first observer of a transport change after wake.
+                this.updateLocalNetworkAvailability(nativePath.satisfied, this.lastNetworkType, nativePath.interface);
                 if (!nativePath.satisfied) {
                     log.log(`🌐 Native network path lost on resume (${previous.interface} → ${nativePath.interface})`);
                     this.onNetworkChanged('lost');
@@ -4349,11 +4426,15 @@ class Sync {
         }
         this.lastNetworkChangeHandledAt = now;
         this.lastNetworkChangeReason = reason;
+        recordNetworkEvent(
+            'network-change',
+            `${reason} (lan ${storage.getState().lanNetworkAvailable ? 'available' : 'unavailable'}, reset ${Math.round(now - this.lastTransportResetAt)}ms after last)`,
+        );
         // A device that moved networks has left its LAN, and the relay is the channel it still
-        // has. Both halves of that channel ride the interface that changed — the hub's socket and
-        // the per-machine streams through it — and either can read as connected while nothing
-        // flows. A move resets the hub and rebuilds the live daemon sockets now; a loss only marks
-        // them suspect, since dialling while there is no network just burns the backoff.
+        // has. Reconcile the desired sockets first so a move to cellular drops LAN targets before
+        // any reconnect resets them; otherwise reconnecting would open fresh LAN sockets on a
+        // network where they can never work.
+        this.reconcileDaemonSockets();
         if (reason === 'lost') {
             this.relayHub?.probeAfterResume();
             this.connections.probeAfterResume();
@@ -4364,7 +4445,6 @@ class Sync {
         }
         this.agentWire.reconnectNow();
         this.agentApi.reconnectNow();
-        this.reconcileDaemonSockets();
         log.log(`🔁 network ${reason}: relay hub and machine sockets ${reason === 'lost' ? 'probed' : 'reset'} (${Object.keys(storage.getState().relayDirectory).length} machine(s) in the directory)`);
         // A network change invalidating every session causes a fetch storm that delays the
         // session the user is actually looking at. Use the scheduler instead.
@@ -4422,6 +4502,41 @@ class Sync {
         };
     }
 
+    /** Drop and re-dial the relay hub, the same reset used on a background wake. */
+    forceRelayReconnect(reason = 'dev tools'): boolean {
+        if (!this.relayHub) {
+            return false;
+        }
+        this.relayHub.forceReconnectNow(reason);
+        return true;
+    }
+
+    /** Live network facts and recent connection events for Developer Tools → Network Diagnostics. */
+    networkDiagnostics() {
+        const state = storage.getState();
+        return {
+            now: Date.now(),
+            appState: this.appState,
+            backgroundedAt: this.backgroundedAt,
+            wentToBackground: this.wentToBackground,
+            lastNetworkConnected: this.lastNetworkConnected,
+            lastNetworkType: this.lastNetworkType,
+            lanNetworkAvailable: state.lanNetworkAvailable,
+            lastNetworkChangeReason: this.lastNetworkChangeReason,
+            lastNetworkChangeHandledAt: this.lastNetworkChangeHandledAt,
+            lastTransportResetAt: this.lastTransportResetAt,
+            lastNativePath: this.lastNativePath,
+            nativePath: getIosNativePathState(),
+            nativeNetwork: getIosNativeNetworkDiagnostics(),
+            server: apiSocket.getDiagnostics(),
+            relay: this.relayHub?.getDiagnostics() ?? null,
+            daemonSockets: state.daemonSockets,
+            lanSightings: state.lanSightings,
+            lanEndpoints: state.lanEndpoints,
+            events: getNetworkEvents().slice(-120),
+        };
+    }
+
     /**
      * Stops what a superseded module evaluation left running.
      *
@@ -4439,6 +4554,10 @@ class Sync {
         if (this.sessionsRefreshInterval !== null) {
             clearInterval(this.sessionsRefreshInterval);
             this.sessionsRefreshInterval = null;
+        }
+        if (this.connectionHealthInterval !== null) {
+            clearInterval(this.connectionHealthInterval);
+            this.connectionHealthInterval = null;
         }
         for (const timer of this.cacheSaveTimers.values()) {
             clearTimeout(timer);
@@ -11197,7 +11316,10 @@ class Sync {
             this.mapRelayDirectory();
         }
         this.relayHubEndpoint = endpoint;
-        const hub = new RelayHub(endpoint, (message) => { log.log(message); });
+        const hub = new RelayHub(endpoint, (message) => {
+            log.log(message);
+            recordNetworkEvent('relay-hub', message);
+        });
         this.relayHub = hub;
         this.relayHubWatch = hub.onMachines((machines) => {
             this.relayDirectoryReceived = true;
@@ -11251,7 +11373,7 @@ class Sync {
         // own record. This runs before anything asks for a socket: until the key exists, none of
         // the daemon channels can even open their handshake.
         for (const [machineId, sighting] of Object.entries(state.lanSightings)) {
-            if (!this.getMachineKey(machineId) && sighting.baseUrl) {
+            if (state.lanNetworkAvailable && !this.getMachineKey(machineId) && sighting.baseUrl) {
                 void this.ensureMachineIdentityFromLan(machineId);
             }
         }
@@ -11315,6 +11437,9 @@ class Sync {
             if (driver.channel === 'server' || routes[driver.channel as DaemonRoute] !== true) {
                 continue;
             }
+            if (driver.channel === 'lan' && !state.lanNetworkAvailable) {
+                continue;
+            }
             for (const machineId of this.knownMachineIds()) {
                 const target = driver.socketTarget(machineId, now);
                 const baseUrl = target ? endpointBaseUrl(target) : null;
@@ -11347,6 +11472,9 @@ class Sync {
         // working socket and reopens it, which is the "connecting" the user watches.
         for (const link of this.daemonLinks.values()) {
             if (targets.has(`${link.machineId}:${link.connection.route}`)) {
+                continue;
+            }
+            if (link.connection.route === 'lan' && !state.lanNetworkAvailable) {
                 continue;
             }
             add(link.machineId, link.connection.route, link.connection.baseUrl);

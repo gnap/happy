@@ -321,6 +321,13 @@ export default function RootLayout() {
                     headerTitle: 'Channel Priority',
                 }}
             />
+
+            <Stack.Screen
+                name="dev/network"
+                options={{
+                    headerTitle: 'Network Diagnostics',
+                }}
+            />
             <Stack.Screen
                 name="dev/list-demo"
                 options={{

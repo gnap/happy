@@ -93,9 +93,8 @@ describe('relay hub handshake', () => {
         vi.useFakeTimers();
         const { hub, socket } = hubWith();
         socket.accept();
-        // Past the handshake bound, and past the first heartbeat (which only asks, and is not
-        // answered here until its own 45s timeout): the socket that opened is not the one this
-        // timer is for.
+        // Past the handshake bound and the first heartbeat: the socket that opened is not the one
+        // that timer is for (the unanswered heartbeat has its own 25s timeout).
         vi.advanceTimersByTime(20_000);
         expect(socket.closed).toBe(false);
         hub.close();
@@ -391,6 +390,97 @@ describe('RelayHub', () => {
             vi.advanceTimersByTime(45_000);
             expect(socket.closed).toBe(true);
             expect(hub.isConnected()).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('reconnects on the heartbeat timeout timer without waiting for another beat poll', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            vi.advanceTimersByTime(15_000);
+            expect(socket.frames()).toEqual([{ t: 'ping' }]);
+
+            // 25s from the ping, before the next 15s beat poll would have run again.
+            vi.advanceTimersByTime(24_999);
+            expect(socket.closed).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(socket.closed).toBe(true);
+            expect(hub.isConnected()).toBe(false);
+            expect(FakeSocket.last).not.toBe(socket);
+            expect(hub.getDiagnostics().freshResetCount).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('fresh-resets a foreground reconnect loop stuck on a long backoff', () => {
+        // Weak cellular links can fail repeatedly while the App stays in the foreground. The old
+        // loop only waited out the exponential backoff (up to 30s), so a stale socket could keep
+        // every relay stream dead long after the network was usable again.
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            let current = socket;
+            for (let i = 0; i < 5; i++) {
+                current.close();
+                vi.advanceTimersByTime(1_000 * 2 ** i);
+                const next = FakeSocket.last!;
+                expect(next).not.toBe(current);
+                current = next;
+            }
+            current.close();
+            expect(hub.getDiagnostics().reconnectScheduled).toBe(true);
+
+            expect(hub.maintainConnection()).toBe(true);
+            expect(FakeSocket.last).not.toBe(current);
+            expect(hub.getDiagnostics().backoff).toBe(1_000);
+            expect(hub.getDiagnostics().freshResetCount).toBe(1);
+            expect(hub.getDiagnostics().reconnectScheduled).toBe(false);
+            expect(hub.isConnected()).toBe(false);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('fresh-resets a socket that died without a close event and left no retry scheduled', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            // The OS tore the socket down but JS never received onclose.
+            socket.readyState = 3;
+
+            expect(hub.maintainConnection()).toBe(true);
+            expect(FakeSocket.last).not.toBe(socket);
+            expect(hub.getDiagnostics().freshResetCount).toBe(1);
+            FakeSocket.last!.accept();
+            expect(hub.isConnected()).toBe(true);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('does not hammer the relay with a fresh reset inside the watchdog cooldown', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            hub.forceReconnectNow('test');
+            const fresh = FakeSocket.last!;
+            expect(fresh).not.toBe(socket);
+            fresh.close();
+
+            // The close schedules the ordinary retry; the watchdog must not immediately replace it.
+            const afterClose = FakeSocket.last;
+            expect(hub.maintainConnection()).toBe(false);
+            expect(FakeSocket.last).toBe(afterClose);
+            hub.close();
         } finally {
             vi.useRealTimers();
         }

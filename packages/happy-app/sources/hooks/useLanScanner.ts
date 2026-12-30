@@ -5,6 +5,8 @@ import { sync } from '@/sync/sync';
 import { channelEnabled } from '@/utils/enabledChannels';
 import { storage } from '@/sync/storage';
 import { discoverMachines, accountFingerprintOf } from '@/sync/lan/discovery';
+import { getIosNativePathState } from '@/sync/iosNativeNetwork';
+import { isLocalNetworkAvailable } from '@/sync/networkAvailability';
 
 /**
  * Periodically browses the LAN for Happy daemons and records what it finds.
@@ -57,6 +59,9 @@ export function useLanScanner(): void {
             const accountPublicKey = sync.encryption?.contentDataKey;
             // Switched off in the channel priority setting: do not browse at all.
             if (!channelEnabled(storage.getState().localSettings.channelPriority, 'lan')) {
+                return false;
+            }
+            if (!storage.getState().lanNetworkAvailable) {
                 return false;
             }
             if (!accountPublicKey || cancelled) {
@@ -133,12 +138,13 @@ export function useLanScanner(): void {
         /** A browse for an occasion, with one follow-up if it finds nothing and one is expected soon. */
         const scanNow = () => {
             void scanOnce().then((found) => {
-                if (found || cancelled || appState !== 'active' || retryTimer !== null) {
+                if (found || cancelled || appState !== 'active' || retryTimer !== null
+                    || !storage.getState().lanNetworkAvailable) {
                     return;
                 }
                 retryTimer = setTimeout(() => {
                     retryTimer = null;
-                    if (!cancelled && appState === 'active') {
+                    if (!cancelled && appState === 'active' && storage.getState().lanNetworkAvailable) {
                         void scanOnce();
                     }
                 }, FIRST_SCAN_RETRY_MS);
@@ -161,32 +167,55 @@ export function useLanScanner(): void {
             clearRetry();
         };
 
-        if (appState === 'active') {
+        if (appState === 'active' && storage.getState().lanNetworkAvailable) {
             start();
         }
 
         const subscription = AppState.addEventListener('change', (next) => {
             appState = next;
             if (next === 'active') {
-                start();
+                if (storage.getState().lanNetworkAvailable) {
+                    start();
+                }
             } else {
                 stop();
+            }
+        });
+
+        // Sync owns the network-type decision (Wi-Fi/Ethernet only); follow its store rather than
+        // keeping a second opinion here, so the scanner starts as soon as LAN becomes eligible and
+        // stops immediately on cellular.
+        const lanAvailabilitySubscription = storage.subscribe((state, previous) => {
+            if (state.lanNetworkAvailable === previous.lanNetworkAvailable) {
+                return;
+            }
+            if (!state.lanNetworkAvailable) {
+                stop();
+                return;
+            }
+            if (appState === 'active') {
+                stop();
+                start();
             }
         });
 
         // A browse is the only thing that finds an address, and a network change invalidates every
         // address this App has — including the ones the sockets were opened to. Waiting up to a
         // minute for the next tick is the difference between a session that moves to the LAN and
-        // one that sits on the server. Nothing is browsed while the device has no network: there is
-        // no multicast to hear.
+        // one that sits on the server. Nothing is browsed while the device has no local network:
+        // there is no multicast to hear, and scanning on cellular only burns radio time.
         const networkSubscription = Platform.OS === 'web'
             ? null
-            : Network.addNetworkStateListener(({ isConnected }) => {
-                if (isConnected === false) {
+            : Network.addNetworkStateListener(({ isConnected, type }) => {
+                if (!isLocalNetworkAvailable({
+                    isConnected: isConnected ?? false,
+                    type,
+                    nativeInterface: getIosNativePathState()?.interface ?? null,
+                })) {
                     stop();
                     return;
                 }
-                if (appState === 'active') {
+                if (appState === 'active' && storage.getState().lanNetworkAvailable) {
                     // `start` browses now when it is not already running; stopping first is what
                     // makes a network change take the fresh scan and its retry rather than wait
                     // for the ordinary interval.
@@ -199,6 +228,7 @@ export function useLanScanner(): void {
             cancelled = true;
             stop();
             subscription.remove();
+            lanAvailabilitySubscription();
             networkSubscription?.remove();
         };
     }, []);

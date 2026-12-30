@@ -27,6 +27,7 @@ function prepareSilentConnection(socket: ReturnType<typeof fakeSocket>, silentMs
     state.currentStatus = 'connected';
     state.socket = socket;
     state.lastMessageReceivedAt = Date.now() - silentMs;
+    state.config = { endpoint: 'https://example.test', token: 't' };
 }
 
 describe('ApiSocket health checks', () => {
@@ -37,6 +38,15 @@ describe('ApiSocket health checks', () => {
         state.currentStatus = 'disconnected';
         state.socket = null;
         state.lastMessageReceivedAt = 0;
+        state.notConnectedSince = null;
+        state.lastFreshReconnectAt = null;
+        state.lastReconnectErrorAt = null;
+        state.freshReconnectCount = 0;
+        state.reconnectionDisabled = false;
+        state.serverDisabled = false;
+        state.manualReconnectTimer = null;
+        state.lastProbeAt = null;
+        state.lastProbeOk = null;
     });
 
     it('probes a quiet channel instead of reconnecting a healthy socket', async () => {
@@ -60,10 +70,65 @@ describe('ApiSocket health checks', () => {
         const connect = vi.spyOn(apiSocket as unknown as { connect: () => void }, 'connect').mockImplementation(() => {});
 
         apiSocket.checkHealthAndReconnect();
-        await vi.advanceTimersByTimeAsync(1_600);
+        await vi.advanceTimersByTimeAsync(5_100);
 
         expect(socket.emit).toHaveBeenCalledWith('ping', expect.any(Function));
         expect(disconnect).toHaveBeenCalledTimes(1);
         expect(connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('restarts a disconnected socket that socket.io is not retrying', () => {
+        const socket = fakeSocket(true);
+        socket.connected = false;
+        socket.active = false;
+        const state = apiSocket as unknown as Record<string, unknown>;
+        state.currentStatus = 'disconnected';
+        state.socket = socket;
+        state.config = { endpoint: 'https://example.test', token: 't' };
+        const connect = vi.spyOn(apiSocket as unknown as { connect: () => void }, 'connect').mockImplementation(() => {});
+
+        apiSocket.maintainConnection();
+
+        expect(socket.removeAllListeners).toHaveBeenCalled();
+        expect(socket.disconnect).toHaveBeenCalled();
+        expect(connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves an active socket.io reconnect loop alone while it is still trying', () => {
+        const socket = fakeSocket(true);
+        socket.connected = false;
+        socket.active = true;
+        const state = apiSocket as unknown as Record<string, unknown>;
+        state.currentStatus = 'connecting';
+        state.socket = socket;
+        state.config = { endpoint: 'https://example.test', token: 't' };
+        const connect = vi.spyOn(apiSocket as unknown as { connect: () => void }, 'connect').mockImplementation(() => {});
+
+        apiSocket.maintainConnection();
+
+        expect(socket.disconnect).not.toHaveBeenCalled();
+        expect(connect).not.toHaveBeenCalled();
+    });
+
+    it('fresh-resets an errored foreground reconnect loop like a background wake', () => {
+        const socket = fakeSocket(true);
+        socket.connected = false;
+        socket.active = true;
+        const state = apiSocket as unknown as Record<string, unknown>;
+        state.currentStatus = 'error';
+        state.socket = socket;
+        state.config = { endpoint: 'https://example.test', token: 't' };
+        state.notConnectedSince = Date.now() - 30_000;
+        state.lastReconnectErrorAt = Date.now() - 1_000;
+        state.lastFreshReconnectAt = null;
+        const connect = vi.spyOn(apiSocket as unknown as { connect: () => void }, 'connect').mockImplementation(() => {});
+
+        const reset = apiSocket.maintainConnection();
+
+        expect(reset).toBe(true);
+        expect(socket.removeAllListeners).toHaveBeenCalled();
+        expect(socket.disconnect).toHaveBeenCalled();
+        expect(connect).toHaveBeenCalledTimes(1);
+        expect(state.freshReconnectCount).toBe(1);
     });
 });
