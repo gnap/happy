@@ -1,6 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, View, Text, Pressable, ScrollView, TextInput, ViewStyle, Linking, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -108,7 +109,9 @@ export function ProfileEditForm({
     const [agyLogin, setAgyLogin] = React.useState<{
         phase: 'idle' | 'starting' | 'waiting' | 'error';
         message?: string;
+        url?: string;
     }>({ phase: 'idle' });
+    const [agyLinkCopied, setAgyLinkCopied] = React.useState(false);
     const [agyCodeInput, setAgyCodeInput] = React.useState('');
     const agyLoginCancelled = React.useRef(false);
     const canSignInToAgy = Platform.OS === 'macos' || (Platform.OS === 'web' && isRunningInTauri());
@@ -211,6 +214,7 @@ export function ProfileEditForm({
         await agyLoginCloseWindow().catch(() => {});
         setAgyLogin({ phase: 'idle' });
         setAgyCodeInput('');
+        setAgyLinkCopied(false);
     }, []);
 
     const startAgyLogin = React.useCallback(async () => {
@@ -218,6 +222,7 @@ export function ProfileEditForm({
         agyLoginCancelled.current = false;
         setAgyLogin({ phase: 'starting' });
         setAgyCodeInput('');
+        setAgyLinkCopied(false);
         const route = proxyRoute.trim() || DIRECT_ROUTE;
         try {
             const preflight = await agyLoginPreflight(route);
@@ -230,7 +235,7 @@ export function ProfileEditForm({
                 await agyLoginCancel().catch(() => {});
                 return;
             }
-            setAgyLogin({ phase: 'waiting' });
+            setAgyLogin({ phase: 'waiting', url: started.url });
             await agyLoginOpenWindow(started.url, started.proxyUrl);
             const result = await agyLoginFinish();
             if (agyLoginCancelled.current) return;
@@ -270,6 +275,16 @@ export function ProfileEditForm({
             await agyLoginCloseWindow().catch(() => {});
         }
     }, [agyLogin.phase, profile.id, proxyRoute]);
+
+    const copyAgyLoginLink = React.useCallback(async () => {
+        if (!agyLogin.url) return;
+        try {
+            await Clipboard.setStringAsync(agyLogin.url);
+            setAgyLinkCopied(true);
+        } catch {
+            setAgyLinkCopied(false);
+        }
+    }, [agyLogin.url]);
 
     const submitAgyCode = React.useCallback(async () => {
         if (!agyCodeInput.trim()) return;
@@ -617,6 +632,25 @@ export function ProfileEditForm({
                                 ) : agyLogin.phase === 'waiting' ? (
                                     <>
                                         <Text style={formStyles.codexAuthText}>{t('profiles.agyWaiting')}</Text>
+                                        {agyLogin.url && (
+                                            <>
+                                                <View style={{ height: 8 }} />
+                                                <Pressable
+                                                    testID="agy-copy-login-link"
+                                                    style={formStyles.codexAuthButton}
+                                                    onPress={copyAgyLoginLink}
+                                                >
+                                                    <Ionicons
+                                                        name={agyLinkCopied ? 'checkmark-outline' : 'copy-outline'}
+                                                        size={16}
+                                                        color={theme.colors.button.primary.tint}
+                                                    />
+                                                    <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>
+                                                        {agyLinkCopied ? t('common.copied') : t('profiles.agyCopyLoginLink')}
+                                                    </Text>
+                                                </Pressable>
+                                            </>
+                                        )}
                                         <Text style={formStyles.codexAuthText}>{t('profiles.agyPasteCodeLabel')}</Text>
                                         <TextInput
                                             style={formStyles.textInput}

@@ -1505,6 +1505,7 @@ export const es: TranslationStructure = {
         agyAuthMethodGoogle: 'Cuenta de Google',
         agyLoginDescription: 'Inicia sesión con tu cuenta de Google en Chrome. Chrome y Antigravity usan la ruta seleccionada por este perfil.',
         agySignIn: 'Iniciar sesión con Google',
+        agyCopyLoginLink: 'Copiar enlace de OAuth',
         agySignOut: 'Cerrar sesión',
         agySignedIn: 'Sesión iniciada',
         agyWaiting: 'Termina de iniciar sesión en Chrome y pega el código o la URL de devolución abajo.',

@@ -1505,6 +1505,7 @@ export const zhHant: TranslationStructure = {
         agyAuthMethodGoogle: 'Google 帳號',
         agyLoginDescription: '在 Chrome 中使用 Google 帳號登入。Chrome 和 Antigravity 會使用此設定檔選擇的路線。',
         agySignIn: '使用 Google 登入',
+        agyCopyLoginLink: '複製 OAuth 連結',
         agySignOut: '登出',
         agySignedIn: '已登入',
         agyWaiting: '請在 Chrome 中完成登入，然後在下方貼上授權碼或回呼 URL。',

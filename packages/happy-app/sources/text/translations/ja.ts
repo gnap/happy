@@ -169,6 +169,7 @@ export const ja: TranslationStructure = {
         agyAuthMethodGoogle: 'Google アカウント',
         agyLoginDescription: 'Chrome で Google アカウントにサインインします。Chrome と Antigravity は、このプロファイルで選択したルートを使用します。',
         agySignIn: 'Google でサインイン',
+        agyCopyLoginLink: 'OAuth リンクをコピー',
         agySignOut: 'サインアウト',
         agySignedIn: 'サインイン済み',
         agyWaiting: 'Chrome でサインインを完了し、下にコードまたはコールバック URL を貼り付けてください。',
