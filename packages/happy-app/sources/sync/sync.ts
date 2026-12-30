@@ -8388,6 +8388,39 @@ class Sync {
     }
 
     /**
+     * Wait briefly for a LAN socket to come alive during a cold-start roster read.
+     *
+     * The first roster starts before relay discovery has opened any machine sockets. If a live
+     * LAN socket appears while relay requests are still in flight, its address is raced against
+     * those relays so the local machine's roster arrives at LAN speed instead of waiting for its
+     * full roster to travel back through the relay.
+     */
+    private waitForHeldLanAddresses(timeoutMs = 3_000): Promise<{ machineId: string; baseUrls: string[] }[]> {
+        const initial = this.heldLanAddresses();
+        if (initial.length > 0) return Promise.resolve(initial);
+        return new Promise((resolve) => {
+            let done = false;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            let unsubscribe = () => {};
+            const finish = () => {
+                if (done) return;
+                done = true;
+                if (timer !== null) clearTimeout(timer);
+                unsubscribe();
+                resolve(this.heldLanAddresses());
+            };
+            unsubscribe = storage.subscribe((state, previous) => {
+                if (state.daemonSockets !== previous.daemonSockets && this.heldLanAddresses().length > 0) {
+                    finish();
+                }
+            });
+            timer = setTimeout(finish, timeoutMs);
+            (timer as unknown as { unref?: () => void }).unref?.();
+            if (this.heldLanAddresses().length > 0) finish();
+        });
+    }
+
+    /**
      * Asks a machine to replace a session's process, over whichever channel carries it.
      *
      * The ask can say more than "restart". A generation makes a repeat land on the restart that
@@ -9330,13 +9363,18 @@ class Sync {
         // last cold start) so stale routes cannot queue the session token behind them.
         const currentLive = Object.keys(state.relayDirectory);
         const liveMachineIds = new Set(currentLive.length > 0 ? currentLive : this.relayDirectoryKnownIds);
+        const relays = routes.relay
+            ? selectRelayRosterEndpoints(Object.values(state.relayEndpoints), liveMachineIds)
+            : [];
+        const lanAddresses = routes.lan ? this.heldLanAddresses() : [];
+        const lateLanAddresses = routes.lan && lanAddresses.length === 0 && relays.length > 0
+            ? this.waitForHeldLanAddresses()
+            : undefined;
         const answers = await listSessionsOverLan({
             accountPublicKey,
             // Resolved per machine: a key only answers its own machine's challenge.
             machineKeyFor: (machineId) => this.getMachineKey(machineId),
-            relays: routes.relay
-                ? selectRelayRosterEndpoints(Object.values(state.relayEndpoints), liveMachineIds)
-                : [],
+            relays,
             browseLan: routes.lan,
             // Where this App is already holding a machine on this network: a live LAN socket sits at
             // an address that answered, and that address serves a roster the same way — which is what
@@ -9345,7 +9383,8 @@ class Sync {
             // nothing has answered at is a claim, and walking claims here would cost a timeout per
             // dead one on a device that is not on this network at all — claims are what the socket
             // layer spends its backoff proving, not what a list read pays for.
-            lanAddresses: routes.lan ? this.heldLanAddresses() : [],
+            lanAddresses,
+            ...(lateLanAddresses ? { lateLanAddresses } : {}),
             recorder: this.healthRecorder(),
         });
         if (answers.length === 0) {

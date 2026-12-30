@@ -163,4 +163,56 @@ describe('listSessionsOverLan', () => {
         expect(authenticate).not.toHaveBeenCalled();
         expect(answers).toEqual([]);
     });
+
+    it('races a late live LAN address against a slow relay for the same machine', async () => {
+        authenticate.mockResolvedValue({ token: 't', expiresAt: Date.now() + 90_000 });
+        const relayNeverAnswers = new Promise<never>(() => {});
+        fetchSessions.mockImplementation(async (baseUrl: string) => {
+            if (baseUrl === RELAY) return await relayNeverAnswers;
+            return sessions(['lan-answer']);
+        });
+
+        const answers = await roster({
+            relays: [{ machineId: 'm1', baseUrl: RELAY }],
+            lateLanAddresses: Promise.resolve([{ machineId: 'm1', baseUrls: [LAN] }]),
+        });
+
+        expect(answers).toEqual([{ machineId: 'm1', via: 'lan', baseUrl: LAN, ...sessions(['lan-answer']) }]);
+    });
+
+    it('keeps the relay answer and does not start a late LAN query once the relay has answered', async () => {
+        authenticate.mockResolvedValue({ token: 't', expiresAt: Date.now() + 90_000 });
+        fetchSessions.mockResolvedValue(sessions(['relay-answer']));
+        let resolveLate!: (value: { machineId: string; baseUrls: string[] }[]) => void;
+        const lateLanAddresses = new Promise<{ machineId: string; baseUrls: string[] }[]>((resolve) => {
+            resolveLate = resolve;
+        });
+
+        const answers = await roster({
+            relays: [{ machineId: 'm1', baseUrl: RELAY }],
+            lateLanAddresses,
+        });
+        expect(answers).toEqual([{ machineId: 'm1', via: 'relay', baseUrl: RELAY, ...sessions(['relay-answer']) }]);
+
+        resolveLate([{ machineId: 'm1', baseUrls: [LAN] }]);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(fetchSessions).toHaveBeenCalledTimes(1);
+        expect(authenticate).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to a late LAN address when the relay fails first', async () => {
+        authenticate.mockImplementation(async (baseUrl: string) => {
+            if (baseUrl === LAN) return { token: 't', expiresAt: Date.now() + 90_000 };
+            throw new Error('relay offline');
+        });
+        fetchSessions.mockResolvedValue(sessions(['lan-after-relay-failure']));
+
+        const answers = await roster({
+            relays: [{ machineId: 'm1', baseUrl: RELAY }],
+            lateLanAddresses: Promise.resolve([{ machineId: 'm1', baseUrls: [LAN] }]),
+        });
+
+        expect(answers).toEqual([{ machineId: 'm1', via: 'lan', baseUrl: LAN, ...sessions(['lan-after-relay-failure']) }]);
+    });
 });
