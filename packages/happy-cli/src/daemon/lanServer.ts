@@ -31,7 +31,7 @@ import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import { legacyLifecycleEnabled } from './legacySurface';
-import { parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
+import { filterLanSessionSummaries, parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
 import {
   handleMemoryV0Assertion,
@@ -58,6 +58,11 @@ const MAX_SESSION_ATTEMPTS_PER_WINDOW = 10;
 
 /** Bodies here are a nonce and a proof; anything larger is abuse. */
 const BODY_LIMIT_BYTES = 4096;
+/**
+ * The session roster's version map: a few hundred sessions with their lineage aliases. It is
+ * bounded by `parseLanSnapshotKnown` (5,000 keys), so this is about size, not trust.
+ */
+const SESSIONS_KNOWN_BODY_LIMIT_BYTES = 1024 * 1024;
 
 /**
  * The control route's body is a permission answer, and one of those is a form the App echoes back
@@ -2130,17 +2135,39 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     return reply.send({ v: LAN_PROTOCOL_VERSION, revision: opts.lifecycle.revision(), entries });
   });
 
+  const sessionRosterAnswer = (known?: LanSnapshotKnownVersions) => ({
+    sessions: filterLanSessionSummaries(opts.getSessions(), known),
+    // Additive: an older reader ignores these and keeps using `sessions`. A newer one knows it
+    // can send its held versions with POST from here on, and reconciles deletions against the
+    // same snapshot with a revision alongside its cursor.
+    revision: opts.lifecycle?.revision() ?? 0,
+    tombstones: opts.getTombstones?.() ?? [],
+    knownVersions: true,
+  });
+
   app.get('/lan/sessions', async (request, reply) => {
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
-    return reply.send({
-      sessions: opts.getSessions(),
-      // Additive: an older reader ignores both and keeps using `sessions`. A newer one can
-      // reconcile deletions from the same snapshot and hold a revision alongside its cursor.
-      revision: opts.lifecycle?.revision() ?? 0,
-      tombstones: opts.getTombstones?.() ?? [],
-    });
+    return reply.send(sessionRosterAnswer());
+  });
+
+  /**
+   * The same roster for a reader that already holds some session state.
+   *
+   * GET remains the full snapshot for older readers. A reader that knows which
+   * metadata/agentState versions it has sends them in the body and gets the same complete list of
+   * session rows, with only the fields whose version moved. The list itself stays complete so
+   * additions, liveness, phase and deletions are reconciled exactly as before; this removes the
+   * repeated encrypted payloads that made `/lan/sessions` the largest traffic source.
+   */
+  app.post('/lan/sessions', { bodyLimit: SESSIONS_KNOWN_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const body = request.body as { known?: unknown } | null | undefined;
+    const known = parseLanSnapshotKnown(body?.known);
+    return reply.send(sessionRosterAnswer(known));
   });
 
   /**

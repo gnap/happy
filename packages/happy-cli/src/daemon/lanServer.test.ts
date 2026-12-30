@@ -408,6 +408,80 @@ describe('lanServer read-only API', () => {
         expect(body.sessions).toEqual(SESSIONS);
     });
 
+    it('accepts a known-version map on the session roster and omits only unchanged state', async () => {
+        const stateful: LanSessionSummary = {
+            happySessionId: 'sess-state',
+            tag: 'tag-state',
+            sessionUid: 'uid-state',
+            directory: '/work/state',
+            agent: 'claude',
+            startedBy: 'daemon',
+            isAlive: true,
+            metadataVersion: 3,
+            metadata: 'META',
+            agentStateVersion: 4,
+            agentState: 'AGENT',
+            dataEncryptionKey: 'KEY',
+        };
+        SESSIONS.push(stateful);
+        try {
+            await start();
+            const token = await getToken();
+
+            const partial = await fetch(url('/lan/sessions'), {
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    known: { 'uid-state': { metadataVersion: 3, agentStateVersion: 4 } },
+                }),
+            });
+            expect(partial.status).toBe(200);
+            const partialBody = await partial.json() as { sessions: LanSessionSummary[]; revision?: number; knownVersions?: boolean };
+            expect(partialBody.knownVersions).toBe(true);
+            const filtered = partialBody.sessions.find((session) => session.happySessionId === 'sess-state');
+            expect(filtered).toMatchObject({
+                happySessionId: 'sess-state',
+                metadataVersion: 3,
+                agentStateVersion: 4,
+                dataEncryptionKey: 'KEY',
+            });
+            expect(filtered).not.toHaveProperty('metadata');
+            expect(filtered).not.toHaveProperty('agentState');
+            expect(partialBody).toHaveProperty('revision');
+
+            // The plain GET stays the full snapshot for readers from before the version map.
+            const fullBody = await (await fetch(url('/lan/sessions'), authorized(token))).json() as { sessions: LanSessionSummary[]; knownVersions?: boolean };
+            expect(fullBody.knownVersions).toBe(true);
+            expect(fullBody.sessions.find((session) => session.happySessionId === 'sess-state'))
+                .toMatchObject({ metadata: 'META', agentState: 'AGENT' });
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('requires a token for the known-version roster and accepts maps beyond the global body limit', async () => {
+        await start();
+        expect((await fetch(url('/lan/sessions'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ known: {} }),
+        })).status).toBe(401);
+
+        const token = await getToken();
+        const known = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [
+            `session-${index}`,
+            { metadataVersion: index, agentStateVersion: index },
+        ]));
+        const body = JSON.stringify({ known });
+        expect(body.length).toBeGreaterThan(4096);
+        const res = await fetch(url('/lan/sessions'), {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body,
+        });
+        expect(res.status).toBe(200);
+    });
+
     it('rejects a nonce whose redemption window has passed', async () => {
         await start();
         vi.useFakeTimers({ toFake: ['Date'] });
