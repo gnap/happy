@@ -4,7 +4,7 @@ import { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { getUserMessageText } from '@/api/types';
 import type { UserMessage, Metadata } from '@/api/types';
-import type { AgentMessage } from '@/agent/core';
+import type { AgentMessage, StartSessionResult } from '@/agent/core';
 import { AcpBackend, type AcpPermissionHandler } from './AcpBackend';
 import { AcpCursorBackend } from './AcpCursorBackend';
 import { DefaultTransport } from '@/agent/transport';
@@ -1029,6 +1029,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let acpSessionId: string | null = null;
   let shouldExit = false;
   let backendStopped = false;
+  let backendNeedsStart = false;
   let abortController = new AbortController();
   let pendingTurn: PendingTurn | null = null;
   let memoryPreambleSent = false;
@@ -1075,6 +1076,16 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     const reason = detail
       ? `${opts.agentName} backend ${status}: ${detail}`
       : `${opts.agentName} backend ${status}`;
+    if (status === 'error' && isAntigravity && acpSessionId === null) {
+      // The ACP agent cannot always start before the first message carries its profile (for
+      // example an Antigravity login arrives with the message that selects the profile). Keep
+      // the Happy session alive so that message can start/restart the managed ACP backend,
+      // instead of tearing down the only process that could receive it.
+      logger.debug(`[${opts.agentName}] ${reason}; keeping session alive for the next message`);
+      backendNeedsStart = true;
+      clearPendingTurn(new Error(reason));
+      return;
+    }
     if (status === 'stopped') {
       if (turnInFlight) {
         // The current operation was cancelled; the backend will be restarted for the next turn.
@@ -1452,6 +1463,23 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   backend.onMessage(onBackendMessage);
 
+  /** Replace the managed ACP backend with a fresh process and start its session. */
+  const replaceBackend = async (reason: string): Promise<void> => {
+    antigravityBackgroundTasks?.clear();
+    backend.offMessage?.(onBackendMessage);
+    try {
+      await backend.dispose();
+    } catch (error) {
+      logger.debug(`[${opts.agentName}] Failed to dispose backend for ${reason}:`, error);
+    }
+    backend = backendFactory();
+    backend.onMessage(onBackendMessage);
+    const restarted = await backend.startSession();
+    acpSessionId = restarted.sessionId;
+    memoryPreambleSent = false;
+    logger.debug(`[${opts.agentName}] Backend started (${reason}) (new session: ${acpSessionId})`);
+  };
+
   /**
    * Applies a profile change carried by a user message.
    *
@@ -1463,7 +1491,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const applyProfileChangeIfNeeded = async (mode: AcpSwitchMode): Promise<void> => {
     const profileIdProvided = mode.profileIdProvided === true;
     const relayProvided = typeof mode.profileProxyViaRelay === 'boolean';
-    if (!profileIdProvided && mode.profileEnvironmentVariables === undefined && !relayProvided) {
+    if (!profileIdProvided && mode.profileEnvironmentVariables === undefined && !relayProvided && !backendNeedsStart) {
       reassertNetworkProxy();
       return;
     }
@@ -1559,23 +1587,12 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       reportSessionToDaemon(session.sessionId);
     }
 
-    if (envChanged || viaRelayChanged) {
+    if (envChanged || viaRelayChanged || backendNeedsStart) {
       await configureAntigravityAuth();
       if (!opts.backend) {
-        logger.debug(`[${opts.agentName}] Profile changed (${currentProfileId ?? 'none'}), restarting ACP backend`);
-        antigravityBackgroundTasks?.clear();
-        try {
-          backend.offMessage?.(onBackendMessage);
-          await backend.dispose();
-        } catch (error) {
-          logger.debug(`[${opts.agentName}] Failed to dispose backend for profile change:`, error);
-        }
-        backend = backendFactory();
-        backend.onMessage(onBackendMessage);
-        const restarted = await backend.startSession();
-        acpSessionId = restarted.sessionId;
-        memoryPreambleSent = false;
-        logger.debug(`[${opts.agentName}] Backend restarted for profile change (new session: ${acpSessionId})`);
+        logger.debug(`[${opts.agentName}] ${envChanged || viaRelayChanged ? 'Profile changed' : 'Backend start'} (${currentProfileId ?? 'none'}), restarting ACP backend`);
+        await replaceBackend(envChanged || viaRelayChanged ? 'profile change' : 'session start');
+        backendNeedsStart = false;
       }
     }
     reassertNetworkProxy();
@@ -1692,28 +1709,52 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   process.on('SIGHUP', triggerExit);
 
   try {
-    const started = await backend.startSession();
-    acpSessionId = started.sessionId;
-
-    if (opts.agentName === 'cursor') {
-      // Modes come from session/new response (agent/plan/ask); no need to hardcode here.
-      session.sendSessionEvent({ type: 'ready' });
+    let started: StartSessionResult | null = null;
+    try {
+      started = await backend.startSession();
+    } catch (error) {
+      if (!isAntigravity || opts.backend) {
+        throw error;
+      }
+      // Antigravity requires its profile credential during ACP `session/new`, while the App
+      // applies a profile with the next message. Keep the Happy session process alive so that
+      // message reaches applyProfileChangeIfNeeded and starts the managed ACP backend, instead
+      // of exiting before the only process able to receive the profile exists.
+      logger.debug(`[${opts.agentName}] Initial ACP backend could not start (${error instanceof Error ? error.message : String(error)}); waiting for a message`);
+      backendNeedsStart = true;
+      shouldExit = false;
+      backend.offMessage?.(onBackendMessage);
       try {
-        api.push().sendToAllDevices("It's ready!", "Cursor is waiting for your command", { sessionId: session.sessionId });
-      } catch (pushError) {
-        logger.debug('[cursor] Failed to send ready push', pushError);
+        await backend.dispose();
+      } catch (disposeError) {
+        logger.debug(`[${opts.agentName}] Failed to dispose backend after startup failure:`, disposeError);
       }
+      backend = backendFactory();
+      backend.onMessage(onBackendMessage);
     }
+    if (started) {
+      acpSessionId = started.sessionId;
 
-    if (verbose) {
-      if (!sawSlashCommands) {
-        logAcp('muted', `Outgoing slash commands from ${opts.agentName}: not reported yet`);
+      if (opts.agentName === 'cursor') {
+        // Modes come from session/new response (agent/plan/ask); no need to hardcode here.
+        session.sendSessionEvent({ type: 'ready' });
+        try {
+          api.push().sendToAllDevices("It's ready!", "Cursor is waiting for your command", { sessionId: session.sessionId });
+        } catch (pushError) {
+          logger.debug('[cursor] Failed to send ready push', pushError);
+        }
       }
-      if (!sawModes) {
-        logAcp('muted', `Outgoing modes from ${opts.agentName}: not reported yet`);
-      }
-      if (!sawModels) {
-        logAcp('muted', `Outgoing models from ${opts.agentName}: not reported yet`);
+
+      if (verbose) {
+        if (!sawSlashCommands) {
+          logAcp('muted', `Outgoing slash commands from ${opts.agentName}: not reported yet`);
+        }
+        if (!sawModes) {
+          logAcp('muted', `Outgoing modes from ${opts.agentName}: not reported yet`);
+        }
+        if (!sawModels) {
+          logAcp('muted', `Outgoing models from ${opts.agentName}: not reported yet`);
+        }
       }
     }
 
@@ -1730,12 +1771,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         break;
       }
 
-      if (!acpSessionId) {
-        throw new Error('ACP session is not started');
-      }
-
       try {
         await applyProfileChangeIfNeeded(batch.mode);
+        if (!acpSessionId) {
+          throw new Error('ACP session is not started');
+        }
       } catch (error) {
         logAcp('error', `Profile change failed for ${opts.agentName}: ${error instanceof Error ? error.message : String(error)}`);
         sendEnvelopes(sessionManager.startTurn());
