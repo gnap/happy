@@ -658,3 +658,8 @@
   - 根因 2：`#init` 的 `Promise.all` 在约 3s 已 resolve，但 20s timeoutPromise 的定时器未清理，20s 时仍会误打 `ready timeout reached` 并再次 `applyReady()`；现在 ready 完成后清理 timer。
   - 根因 3：首次请求若走全量（无 cached keys），10s cleanup 会再次做全量拉取；现在记录成功的 full fetch 为 `lastFullRefreshAt`，仅当首次请求为 delta 时才保留 10s 全量清理。验证：fresh Debug HappyMac 冷启动 `fetchSessions GET ...changedSince=...` → page 5 sessions/100KB，无 20s ready timeout 日志；`sources/sync` 106 files / 1061 tests passed，typecheck 通过。
   - 剩余观察：daemon roster `listSessionsOverLan` 仍需约 7s（relay 查询本地机器 4015c7ef 的 120-session full roster 单路 6.6s，而 LAN socket 约 2.3s 才 live）；后续可评估 LAN/relay roster 并发或优先使用 LAN socket，不影响本次已验证的 session-list delta 优化。
+
+- 2026-12-30：优化 daemon roster 的 LAN/relay 并发（App `fb5c74c9b`）：
+  - 根因：冷启动 roster 在 LAN socket 尚未 live 时启动，`listSessionsOverLan` 只能向 relay 查询本地机器 `4015c7ef`；该机器 full roster 经 relay 返回耗时约 6.6s（5 台合计约 7.2s），而 LAN socket 在 ~2.3s 才 live。
+  - 修复：`fetchSessionListFromDaemons` 在初始 `lanAddresses` 为空且存在 relay 时启动 `waitForHeldLanAddresses()`（监听 `daemonSockets`，最多 3s）；`listSessionsOverLan` 为每个 relay 同时竞速 late live LAN 地址，首个成功答案胜出并忽略慢 relay 结果；已由 relay 回答的机器不会在 late LAN 到达后再发请求。补充 3 个 roster race 单测。
+  - 验证：`yarn typecheck` 通过；定向 roster/paging/relay 25 passed；`sources/sync` 106 files / 1064 tests passed。fresh Debug HappyMac 冷启动：relay directory 2.07s → LAN socket live 2.11s → roster state 4.37s（此前同口径约 7.7–11s），`4015c7ef` 日志显示 `reports 26 session(s) via lan`。
