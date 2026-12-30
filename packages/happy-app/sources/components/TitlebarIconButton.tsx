@@ -42,13 +42,16 @@ export const TitlebarIconButton = React.memo(({
     const buttonRef = React.useRef<View>(null);
     const owner = React.useState(() => Symbol('titlebar-icon-button'))[0];
     const lastRect = React.useRef('');
+    const generation = React.useRef(0);
     const active = Platform.OS === 'macos';
 
     const publish = React.useCallback(() => {
         if (!active) return;
         const node = buttonRef.current;
         if (!node) return;
+        const requested = ++generation.current;
         node.measureInWindow((x, y, width, height) => {
+            if (requested !== generation.current) return;
             const key = width > 0 && height > 0 ? `${x},${y},${width},${height}` : '';
             if (key === lastRect.current) return;
             lastRect.current = key;
@@ -64,6 +67,7 @@ export const TitlebarIconButton = React.memo(({
         if (!active) return;
         publish();
         return () => {
+            generation.current += 1;
             lastRect.current = '';
             clearTitlebarInteractiveRects(owner);
         };
@@ -71,7 +75,7 @@ export const TitlebarIconButton = React.memo(({
 
     React.useEffect(() => {
         if (!active) return;
-        const timer = setTimeout(publish, 0);
+        const timer = setTimeout(publish, 32);
         return () => clearTimeout(timer);
     }, [active, publish, windowWidth, windowHeight]);
 

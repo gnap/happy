@@ -14,12 +14,18 @@ export function useTitlebarInteractiveRect(
 ) {
     const owner = React.useState(() => Symbol('titlebar-interactive'))[0];
     const lastKey = React.useRef('');
+    const generation = React.useRef(0);
 
     const publish = React.useCallback(() => {
         if (!active) return;
         const node = ref.current;
         if (!node) return;
+        // `measureInWindow` is asynchronous. Overlapping layout/refresh measurements can resolve
+        // out of order; only the latest request may publish, or a stale rect overwrites the move
+        // that just happened and clicks fall through to a window drag.
+        const requested = ++generation.current;
         node.measureInWindow((x, y, width, height) => {
+            if (requested !== generation.current) return;
             const key = width > 0 && height > 0 ? `${x},${y},${width},${height}` : '';
             if (key === lastKey.current) return;
             lastKey.current = key;
@@ -35,6 +41,7 @@ export function useTitlebarInteractiveRect(
         if (!active) return;
         publish();
         return () => {
+            generation.current += 1;
             lastKey.current = '';
             clearTitlebarInteractiveRects(owner);
         };
@@ -42,7 +49,7 @@ export function useTitlebarInteractiveRect(
 
     React.useEffect(() => {
         if (!active) return;
-        const timer = setTimeout(publish, 0);
+        const timer = setTimeout(publish, 32);
         return () => clearTimeout(timer);
     }, [active, publish, refreshKey]);
 

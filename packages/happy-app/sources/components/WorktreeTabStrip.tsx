@@ -14,7 +14,7 @@ import { ShimmerText } from './ShimmerText';
 import type { ProjectChat } from '@/utils/projectHomeList';
 import { getSessionName } from '@/utils/sessionUtils';
 import { sessionIsWorking } from '@/utils/sessionDisplayState';
-import { clearTitlebarInteractiveRects, setTitlebarInteractiveRects } from '@/utils/windowChrome';
+import { clearTitlebarInteractiveRects, setTitlebarInteractiveRects, type TitlebarInteractiveRect } from '@/utils/windowChrome';
 import { useSidebar } from './SidebarContext';
 
 const PILL_HEIGHT = 40;
@@ -260,8 +260,15 @@ export const WorktreeTabStrip = React.memo(({
     const sidebar = useSidebar();
     const isTitlebar = variant === 'titlebar';
     const interactiveRectOwner = React.useState(() => Symbol('worktree-tab-strip'))[0];
-    const tabRefs = React.useRef<Record<string, View | null>>({});
+    const tabsRef = React.useRef(tabs);
+    tabsRef.current = tabs;
+    const tabBoxes = React.useRef<Record<string, { x: number; width: number }>>({});
+    const scrollX = React.useRef(0);
+    const scrollFrameRef = React.useRef<View>(null);
     const addButtonRef = React.useRef<View>(null);
+    const viewportRectRef = React.useRef<TitlebarInteractiveRect | null>(null);
+    const addRectRef = React.useRef<TitlebarInteractiveRect | null>(null);
+    const measureGeneration = React.useRef(0);
     const lastRectsKey = React.useRef('');
     const measureTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const [contentWidth, setContentWidth] = React.useState(0);
@@ -270,64 +277,118 @@ export const WorktreeTabStrip = React.memo(({
     const [hoveredTabId, setHoveredTabId] = React.useState<string | null>(null);
     const [addHovered, setAddHovered] = React.useState(false);
 
-    const collectInteractiveRects = React.useCallback(() => {
+    /**
+     * Tab rectangles are derived synchronously from the (scroll-independent) scroll viewport
+     * and each tab's content offset. Measuring every tab asynchronously made clicks fail after
+     * animated scrolling or a sidebar resize: older measure callbacks could land last and leave
+     * the native drag monitor with stale rectangles.
+     */
+    const publishInteractiveRects = React.useCallback(() => {
         if (!isTitlebar) return;
-        const nodes = [
-            ...Object.values(tabRefs.current).filter((node): node is View => node != null),
-            ...(addButtonRef.current ? [addButtonRef.current] : []),
-        ];
-        if (nodes.length === 0) {
+        const viewport = viewportRectRef.current;
+        if (!viewport || viewport.width <= 0 || viewport.height <= 0) {
             if (lastRectsKey.current !== '') {
                 lastRectsKey.current = '';
                 clearTitlebarInteractiveRects(interactiveRectOwner);
             }
             return;
         }
-        let remaining = nodes.length;
-        const rects: { x: number; y: number; width: number; height: number }[] = [];
-        for (const node of nodes) {
-            node.measureInWindow((x, y, width, height) => {
-                if (width > 0 && height > 0) {
-                    rects.push({ x, y, width, height });
-                }
-                remaining -= 1;
-                if (remaining === 0) {
-                    rects.sort((a, b) => a.x - b.x || a.y - b.y || a.width - b.width);
-                    const key = rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`).join(';');
-                    if (key === lastRectsKey.current) return;
-                    lastRectsKey.current = key;
-                    if (rects.length > 0) {
-                        setTitlebarInteractiveRects(interactiveRectOwner, rects);
-                    } else {
-                        clearTitlebarInteractiveRects(interactiveRectOwner);
-                    }
-                }
+        const rects: TitlebarInteractiveRect[] = [];
+        const offset = scrollX.current;
+        const viewportRight = viewport.x + viewport.width;
+        for (const chat of tabsRef.current) {
+            const box = tabBoxes.current[chat.session.id];
+            if (!box || box.width <= 0) continue;
+            const left = Math.max(viewport.x, viewport.x + box.x - offset);
+            const right = Math.min(viewportRight, viewport.x + box.x - offset + box.width);
+            if (right <= left) continue;
+            rects.push({
+                x: left,
+                y: viewport.y,
+                width: right - left,
+                height: viewport.height,
             });
+        }
+        const addRect = addRectRef.current;
+        if (addRect && addRect.width > 0 && addRect.height > 0) {
+            rects.push(addRect);
+        }
+        rects.sort((a, b) => a.x - b.x || a.y - b.y || a.width - b.width);
+        const key = rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`).join(';');
+        if (key === lastRectsKey.current) return;
+        lastRectsKey.current = key;
+        if (rects.length > 0) {
+            setTitlebarInteractiveRects(interactiveRectOwner, rects);
+        } else {
+            clearTitlebarInteractiveRects(interactiveRectOwner);
         }
     }, [interactiveRectOwner, isTitlebar]);
 
+    const collectInteractiveLayout = React.useCallback(() => {
+        if (!isTitlebar) return;
+        const generation = ++measureGeneration.current;
+        const viewportNode = scrollFrameRef.current;
+        const addNode = addButtonRef.current;
+        let remaining = (viewportNode ? 1 : 0) + (addNode ? 1 : 0);
+        if (remaining === 0) {
+            viewportRectRef.current = null;
+            addRectRef.current = null;
+            publishInteractiveRects();
+            return;
+        }
+        const finishOne = () => {
+            remaining -= 1;
+            if (remaining === 0 && generation === measureGeneration.current) {
+                publishInteractiveRects();
+            }
+        };
+        if (viewportNode) {
+            viewportNode.measureInWindow((x, y, width, height) => {
+                if (generation === measureGeneration.current) {
+                    viewportRectRef.current = width > 0 && height > 0 ? { x, y, width, height } : null;
+                }
+                finishOne();
+            });
+        }
+        if (addNode) {
+            addNode.measureInWindow((x, y, width, height) => {
+                if (generation === measureGeneration.current) {
+                    addRectRef.current = width > 0 && height > 0 ? { x, y, width, height } : null;
+                }
+                finishOne();
+            });
+        }
+    }, [isTitlebar, publishInteractiveRects]);
+
     const scheduleMeasure = React.useCallback(() => {
         if (!isTitlebar) return;
-        if (measureTimer.current) return;
+        // Trailing debounce: layout events arrive in bursts (sidebar drag, resize). Measure once
+        // the burst settles, and let generation ordering discard any older async callback.
+        if (measureTimer.current) {
+            clearTimeout(measureTimer.current);
+        }
         measureTimer.current = setTimeout(() => {
             measureTimer.current = null;
-            collectInteractiveRects();
+            collectInteractiveLayout();
         }, 32);
-    }, [collectInteractiveRects, isTitlebar]);
+    }, [collectInteractiveLayout, isTitlebar]);
 
     React.useLayoutEffect(() => {
         if (!isTitlebar) return;
-        collectInteractiveRects();
+        collectInteractiveLayout();
         scheduleMeasure();
         return () => {
+            measureGeneration.current += 1;
             if (measureTimer.current) {
                 clearTimeout(measureTimer.current);
                 measureTimer.current = null;
             }
+            viewportRectRef.current = null;
+            addRectRef.current = null;
             lastRectsKey.current = '';
             clearTitlebarInteractiveRects(interactiveRectOwner);
         };
-    }, [collectInteractiveRects, interactiveRectOwner, isTitlebar, scheduleMeasure]);
+    }, [collectInteractiveLayout, interactiveRectOwner, isTitlebar, scheduleMeasure]);
 
     const updateScrollEdges = React.useCallback((x: number, viewport: number, content: number) => {
         if (!isTitlebar || !contentMeasured || viewport <= 0) return;
@@ -391,10 +452,8 @@ export const WorktreeTabStrip = React.memo(({
         setTimeout(() => { longPressed.current = false; }, 120);
     }, []);
     const scrollRef = React.useRef<ScrollView>(null);
-    const tabBoxes = React.useRef<Record<string, { x: number; width: number }>>({});
     const [stripWidth, setStripWidth] = React.useState(0);
     const stripWidthRef = React.useRef(0);
-    const scrollX = React.useRef(0);
     const initialXRef = React.useRef<number | null>(null);
     const awaitingScroll = React.useRef<string | null>(null);
 
@@ -426,34 +485,39 @@ export const WorktreeTabStrip = React.memo(({
         const { x, width } = event.nativeEvent.layout;
         tabBoxes.current[id] = { x, width };
         if (awaitingScroll.current === id) scrollToTab(id);
+        publishInteractiveRects();
         scheduleMeasure();
-    }, [scheduleMeasure, scrollToTab]);
+    }, [publishInteractiveRects, scheduleMeasure, scrollToTab]);
 
     const handleScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const x = event.nativeEvent.contentOffset.x;
         scrollX.current = x;
         stripOffsets.set(checkoutId, x);
         updateScrollEdges(x, stripWidth, contentWidth);
-        scheduleMeasure();
-    }, [checkoutId, contentWidth, scheduleMeasure, stripWidth, updateScrollEdges]);
+        // Horizontal scrolling moves the tabs, never the viewport; update the drag rectangles
+        // synchronously so a click right after the scroll cannot fall through a stale rect.
+        publishInteractiveRects();
+    }, [checkoutId, contentWidth, publishInteractiveRects, stripWidth, updateScrollEdges]);
 
     const handleStripLayout = React.useCallback((event: LayoutChangeEvent) => {
         stripWidthRef.current = event.nativeEvent.layout.width;
         setStripWidth(event.nativeEvent.layout.width);
+        collectInteractiveLayout();
         scheduleMeasure();
-    }, [scheduleMeasure]);
+    }, [collectInteractiveLayout, scheduleMeasure]);
 
     const restored = React.useRef(false);
     const handleContentSizeChange = React.useCallback((width: number) => {
         if (isTitlebar) {
             setContentWidth(Math.max(1, Math.ceil(width)));
             setContentMeasured(true);
+            publishInteractiveRects();
             scheduleMeasure();
         }
         if (restored.current) return;
         restored.current = true;
         if (initialX > 0) scrollRef.current?.scrollTo({ x: initialX, animated: false });
-    }, [initialX, isTitlebar, scheduleMeasure]);
+    }, [initialX, isTitlebar, publishInteractiveRects, scheduleMeasure]);
 
     React.useEffect(() => {
         scrollToTab(selectedSessionId);
@@ -490,7 +554,7 @@ export const WorktreeTabStrip = React.memo(({
                     radius={isTitlebar ? 0 : PILL_RADIUS}
                     style={isTitlebar ? styles.desktopBar : styles.pill}
                 >
-                    <View style={isTitlebar ? styles.desktopScrollFrame : styles.scrollFrame}>
+                    <View ref={scrollFrameRef} style={isTitlebar ? styles.desktopScrollFrame : styles.scrollFrame}>
                         <ScrollView
                             ref={scrollRef}
                             horizontal
@@ -514,7 +578,6 @@ export const WorktreeTabStrip = React.memo(({
                                     onLayout={(event) => handleTabLayout(chat.session.id, event)}
                                 >
                                     <Pressable
-                                        ref={(node) => { tabRefs.current[chat.session.id] = node; }}
                                         testID={`worktree-tab-${chat.session.id}`}
                                         onPress={() => handleTabPress(chat.session.id)}
                                         onPressIn={() => handleTabPressIn(chat.session.id)}
@@ -636,6 +699,7 @@ export const WorktreeTabStrip = React.memo(({
                             <Pressable
                                 ref={addButtonRef}
                                 testID="worktree-new-chat"
+                                onLayout={scheduleMeasure}
                                 onPress={handleAddPress}
                                 onPressIn={handleAddPressIn}
                                 onLongPress={handleAddLongPress}
