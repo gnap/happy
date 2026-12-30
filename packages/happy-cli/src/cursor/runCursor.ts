@@ -600,8 +600,12 @@ export async function runCursor(opts: {
         : undefined;
     if (messageProfileId !== undefined && messageProfileId !== currentProfileId) {
       currentProfileId = messageProfileId;
+      metadata.profileId = currentProfileId;
+      if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+      else delete process.env.HAPPY_INITIAL_PROFILE_ID;
       session.updateMetadata((m) => ({ ...m, profileId: currentProfileId }))
         .catch((err) => logger.debug('[Cursor] Failed to persist profileId to session metadata', err));
+      reportToDaemon();
     }
     if (messageProfileId === null) {
       // Clearing the profile clears the hop as well. The spawn baseline may name its own proxy,

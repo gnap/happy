@@ -1005,9 +1005,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     }
                     logger.debug(`[loop] Profile cleared (profileId: null) → reset to daemon baseline: ${Object.keys(daemonClaudeEnvVars).join(', ') || '(none)'}`);
                 }
-                // Sync profileId to session metadata so the App can read it on session list / load
+                // Sync profileId to session metadata so the App can read it on session list / load,
+                // and keep the daemon report / child environment on the switched profile instead
+                // of the one this process was spawned with.
+                metadata.profileId = currentProfileId;
+                if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                else delete process.env.HAPPY_INITIAL_PROFILE_ID;
                 session.updateMetadata((m) => ({ ...m, profileId: currentProfileId }))
                     .catch((err) => logger.debug('[loop] Failed to persist profileId to session metadata', err));
+                reportToDaemon();
             }
         } else {
             logger.debug(`[loop] User message received with no profileId override, using current: ${currentProfileId ?? '(none)'}`);

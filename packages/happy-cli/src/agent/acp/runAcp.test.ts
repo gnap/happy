@@ -53,6 +53,7 @@ const mocks = vi.hoisted(() => {
     mockGetOrCreateSession: vi.fn(async () => ({ id: 'session-1' })),
     mockSetupOfflineReconnection: vi.fn(),
     mockNotifyDaemonSessionStarted: vi.fn(async () => ({ error: null })),
+    mockResolveDaemonProfile: vi.fn(async () => null),
     mockStartHappyServer: vi.fn(),
     mockProjectPath: vi.fn(() => '/tmp/happy'),
     mockSetBackend: vi.fn(),
@@ -108,6 +109,7 @@ vi.mock('@/daemon/controlClient', () => ({
 vi.mock('@/daemon/unixSocketClient', () => ({
   startUnixSocketClient: mocks.mockStartUnixSocketClient,
   reportLanDelivery: mocks.mockReportLanDelivery,
+  resolveDaemonProfile: mocks.mockResolveDaemonProfile,
 }));
 
 vi.mock('@/claude/registerKillSessionHandler', () => ({
@@ -1214,10 +1216,14 @@ describe('runAcp', () => {
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
       GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      HAPPY_INITIAL_PROFILE_ID: process.env.HAPPY_INITIAL_PROFILE_ID,
+      HAPPY_PROFILE_ENV_KEYS: process.env.HAPPY_PROFILE_ENV_KEYS,
     };
     delete process.env.GEMINI_API_KEY;
     delete process.env.GOOGLE_GEMINI_BASE_URL;
     delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+    delete process.env.HAPPY_INITIAL_PROFILE_ID;
+    delete process.env.HAPPY_PROFILE_ENV_KEYS;
 
     try {
       const runPromise = runAcp({
@@ -1239,8 +1245,10 @@ describe('runAcp', () => {
       });
       await vi.waitFor(() => {
         expect(mocks.backendState.prompts).toHaveLength(1);
+        expect((mocks.mockNotifyDaemonSessionStarted.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toMatchObject({ profileId: 'profile-a' });
       });
       expect(process.env.GEMINI_API_KEY).toBe('key-a');
+      expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('profile-a');
       expect(mocks.backendState.startSessionCalls).toBe(2);
 
       // The App repeats the active profile on every message; the unchanged profile must not
@@ -1262,8 +1270,10 @@ describe('runAcp', () => {
       });
       await vi.waitFor(() => {
         expect(mocks.backendState.prompts).toHaveLength(3);
+        expect((mocks.mockNotifyDaemonSessionStarted.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toMatchObject({ profileId: 'profile-b' });
       });
       expect(process.env.GEMINI_API_KEY).toBe('key-b');
+      expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('profile-b');
       expect(mocks.backendState.startSessionCalls).toBe(3);
 
       await mocks.getKillHandler()!();

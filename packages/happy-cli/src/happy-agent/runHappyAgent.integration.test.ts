@@ -1145,6 +1145,8 @@ describe('runHappyAgent integration', () => {
         expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-main');
         expect(session.metadata.profileId).toBe('vault-main');
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-vault');
+        expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('vault-main');
+        expect(vi.mocked(notifyDaemonSessionStarted).mock.calls.at(-1)?.[1]).toMatchObject({ profileId: 'vault-main' });
 
         // A profile edit reaches the same session on the next message, without a new profile id.
         vi.mocked(resolveDaemonProfile).mockResolvedValue(vaultProfile('model-vault-b'));
@@ -1173,6 +1175,8 @@ describe('runHappyAgent integration', () => {
         await waitForText(session, 'fallback env:model-fallback');
         expect(session.metadata.profileId).toBe('legacy-profile');
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-fallback');
+        expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('legacy-profile');
+        expect(vi.mocked(notifyDaemonSessionStarted).mock.calls.at(-1)?.[1]).toMatchObject({ profileId: 'legacy-profile' });
 
         // The App explicitly marks an env fallback (vault could not answer / unpublished edit):
         // the daemon must use the carried env rather than an older vault snapshot.
@@ -1191,6 +1195,8 @@ describe('runHappyAgent integration', () => {
         await waitForText(session, 'explicit fallback:model-explicit-fallback');
         expect(vi.mocked(resolveDaemonProfile)).not.toHaveBeenCalled();
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-explicit-fallback');
+        expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('vault-main');
+        expect(vi.mocked(notifyDaemonSessionStarted).mock.calls.at(-1)?.[1]).toMatchObject({ profileId: 'vault-main' });
     });
 
     it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {

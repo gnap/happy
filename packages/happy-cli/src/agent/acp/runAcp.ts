@@ -767,9 +767,19 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     hostPid: process.pid,
     sessionTag,
   };
+  let session: ApiSessionClient;
   let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
+  const currentDaemonMetadata = (): Metadata => ({
+    ...daemonMetadata,
+    ...(session?.getMetadata?.() ?? {}),
+    ...(Object.prototype.hasOwnProperty.call(metadata, 'profileId')
+      ? { profileId: metadata.profileId }
+      : {}),
+    hostPid: process.pid,
+    sessionTag,
+  });
   const reportSessionToDaemon = (sessionId: string) => {
-    notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
+    notifyDaemonSessionStarted(sessionId, currentDaemonMetadata(), reportIdentity).catch((err) =>
       logger.debug('[acp] Failed to report session to daemon:', err)
     );
   };
@@ -817,7 +827,6 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     localFirst: response?.localFirst === true,
   };
 
-  let session: ApiSessionClient;
   let permissionHandler: GenericAcpPermissionHandler;
   /** Re-seeds Antigravity activity state after local-first adoption (see below). */
   let resetAntigravityState: ((target: ApiSessionClient) => void) | null = null;
@@ -1530,10 +1539,24 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
     if (profileIdProvided && messageProfileId !== currentProfileId) {
       currentProfileId = messageProfileId ?? null;
+      // Keep the live metadata snapshot and the child environment in step with the switch:
+      // the periodic daemon report, socket hello and any backend process must see the new
+      // profile instead of the one the process happened to start with.
+      metadata.profileId = currentProfileId;
+      daemonMetadata.profileId = currentProfileId;
+      if (currentProfileId) {
+        process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+        currentProfileEnv.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+      } else {
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        delete currentProfileEnv.HAPPY_INITIAL_PROFILE_ID;
+      }
+      process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
       session.updateMetadata((currentMetadata) => ({
         ...currentMetadata,
         profileId: currentProfileId,
       })).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist profileId to session metadata`, error));
+      reportSessionToDaemon(session.sessionId);
     }
 
     if (envChanged || viaRelayChanged) {

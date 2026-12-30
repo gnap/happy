@@ -586,10 +586,14 @@ export async function runCodex(opts: {
             const messageProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
             if (messageProfileId !== currentProfileId) {
                 currentProfileId = messageProfileId;
+                metadata.profileId = currentProfileId;
+                if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                else delete process.env.HAPPY_INITIAL_PROFILE_ID;
                 void session.updateMetadata((metadata) => ({
                     ...metadata,
                     profileId: currentProfileId ?? null,
                 })).catch((error) => logger.debug('[Codex] Failed to persist profileId to session metadata', error));
+                reportToDaemon();
             }
             if (messageProfileId && message.meta?.profileEnvFallback !== true) {
                 const meta = message.meta;

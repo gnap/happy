@@ -375,10 +375,20 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         sessionTag,
     };
 
+    let session: ApiSessionClient;
     let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
     let textFlushInterval: ReturnType<typeof setInterval> | null = null;
+    const currentDaemonMetadata = (): Metadata => ({
+        ...daemonMetadata,
+        ...(session?.getMetadata?.() ?? {}),
+        ...(Object.prototype.hasOwnProperty.call(metadata, 'profileId')
+            ? { profileId: metadata.profileId }
+            : {}),
+        hostPid: process.pid,
+        sessionTag,
+    });
     const reportSessionToDaemon = (sessionId: string) => {
-        notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
+        notifyDaemonSessionStarted(sessionId, currentDaemonMetadata(), reportIdentity).catch((err) =>
             logger.debug('[happy-agent] Failed to report session to daemon:', err),
         );
     };
@@ -423,7 +433,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     const mapper = new HappyHarnessSessionMapper();
     const childAgents = new Map<string, ChildAgentEntry>();
-    let session: ApiSessionClient;
     let harnessAgent: Agent<AnyAgentTool, any> | null = null;
     let permissionHandler: HappyAgentPermissionHandler | null = null;
     let system: AgentSystemLocal<any> | null = null;
@@ -2101,8 +2110,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             }
         }
         const previousProfileId = currentProfileId;
+        const profileIdChanged = profileIdProvided && requestedProfileId !== previousProfileId;
         if (profileIdProvided) {
             currentProfileId = requestedProfileId;
+            // Keep the daemon report, socket hello and child environment on the profile this
+            // session actually switched to, not the one it was spawned with.
+            metadata.profileId = currentProfileId;
+            daemonMetadata.profileId = currentProfileId;
+            if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+            else delete process.env.HAPPY_INITIAL_PROFILE_ID;
         }
 
         const selectedModelCode = selectHappyModelCode(runtime, message.meta?.model, currentModelCode);
@@ -2116,7 +2132,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             before: string;
             after: string;
         }> = [];
-        if (profileIdProvided && requestedProfileId !== previousProfileId) {
+        if (profileIdChanged) {
             configurationChanges.push({
                 field: 'profile',
                 before: previousProfileId ?? '',
@@ -2186,6 +2202,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 ? { currentOperatingModeCode: toAppPermissionMode(permissionMode ?? 'auto') }
                 : {}),
         })).catch((error) => logger.debug('[happy-agent] metadata update failed:', error));
+        if (profileIdChanged) {
+            reportSessionToDaemon(session.sessionId);
+        }
 
         const options = {
             provider: HAPPY_AGENT_PROVIDER_ID,
