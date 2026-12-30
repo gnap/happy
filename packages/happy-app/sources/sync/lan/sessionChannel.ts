@@ -228,96 +228,175 @@ export async function listSessionsOverLan(options: {
     revision?: number;
     tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
 }[]> {
-    const answers: {
+    type RosterAnswer = {
         machineId: string;
         via: DaemonRoute;
         baseUrl: string;
         sessions: LanSessionSummary[];
         revision?: number;
         tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
-    }[] = [];
-    const answered = new Set<string>();
-    const discovered = options.browseLan === false
-        ? []
-        : await discoverMachines({
-            accountPublicKey: options.accountPublicKey,
-            timeoutMs: options.timeoutMs ?? 4000,
+    };
+
+    // LAN discovery and relay queries are independent sources for the same machine list. The
+    // relay query used to start only after the browse and every LAN request had finished, which
+    // put a full mDNS settle window and a LAN round trip in front of every relay handshake. Start
+    // both now: whichever answers a machine first wins, and the slow source no longer delays the
+    // roster or the request it would have made anyway.
+    const lanAnswered = new Map<string, RosterAnswer>();
+    const lanWaiters = new Map<string, Array<(answer: RosterAnswer | null) => void>>();
+    let resolveLanDone!: () => void;
+    const lanDone = new Promise<void>((resolve) => { resolveLanDone = resolve; });
+
+    const recordLanAnswer = (answer: RosterAnswer): void => {
+        if (!lanAnswered.has(answer.machineId)) {
+            lanAnswered.set(answer.machineId, answer);
+        }
+        const waiters = lanWaiters.get(answer.machineId);
+        if (!waiters) return;
+        lanWaiters.delete(answer.machineId);
+        const current = lanAnswered.get(answer.machineId)!;
+        for (const resolve of waiters) {
+            resolve(current);
+        }
+    };
+
+    const waitForLanAnswer = (machineId: string): Promise<RosterAnswer | null> => {
+        const answered = lanAnswered.get(machineId);
+        if (answered) return Promise.resolve(answered);
+        return new Promise((resolve) => {
+            const waiters = lanWaiters.get(machineId) ?? [];
+            waiters.push(resolve);
+            lanWaiters.set(machineId, waiters);
+            void lanDone.then(() => {
+                const stillWaiting = lanWaiters.get(machineId);
+                if (stillWaiting) {
+                    const index = stillWaiting.indexOf(resolve);
+                    if (index >= 0) stillWaiting.splice(index, 1);
+                    if (stillWaiting.length === 0) lanWaiters.delete(machineId);
+                }
+                resolve(lanAnswered.get(machineId) ?? null);
+            });
+        });
+    };
+
+    const lanPhase = (async () => {
+        try {
+            const discovered = options.browseLan === false
+                ? []
+                : await discoverMachines({
+                    accountPublicKey: options.accountPublicKey,
+                    timeoutMs: options.timeoutMs ?? 4000,
+                });
+
+            // Every reachable machine is asked, not just the first: a session list is the union of
+            // what each daemon says, and which route answered is kept so the UI can show it.
+            await Promise.all(discovered.map(async (machine) => {
+                if (lanAnswered.has(machine.machineId)) return;
+                const machineKey = options.machineKeyFor(machine.machineId);
+                if (!machineKey) return;
+                try {
+                    const { token } = await getLanCredential(machine.baseUrl, machineKey);
+                    const list = await fetchSessions(machine.baseUrl, token);
+                    recordLanAnswer({ machineId: machine.machineId, via: 'lan', baseUrl: machine.baseUrl, ...list });
+                } catch {
+                    // This daemon refused or dropped; the relay (or another machine) may still answer.
+                }
+            }));
+
+            // Machines the browse did not name can still be on this network, at an address this App
+            // already holds — a machine is not made unreachable by multicast being filtered, and
+            // the socket this App holds at its published address is the same fact a browse would
+            // have stated. One address per machine is all the caller has to mean by "holds": what
+            // answered is asked, and what has gone stale since is recorded against and skipped,
+            // not retried into the next tick.
+            await Promise.all((options.lanAddresses ?? []).map(async (held) => {
+                const machineKey = options.machineKeyFor(held.machineId);
+                if (!machineKey || lanAnswered.has(held.machineId)) {
+                    return;
+                }
+                for (const baseUrl of held.baseUrls) {
+                    if (lanAnswered.has(held.machineId)) return;
+                    try {
+                        const { token } = await getLanCredential(baseUrl, machineKey);
+                        const list = await fetchSessions(baseUrl, token);
+                        options.recorder?.succeeded(held.machineId, 'lan', baseUrl);
+                        recordLanAnswer({ machineId: held.machineId, via: 'lan', baseUrl, ...list });
+                        return;
+                    } catch (error) {
+                        // Only silence counts against the address, the same rule everywhere else:
+                        // a daemon that answered and refused said something about this device, not
+                        // about the address.
+                        if (!(error instanceof LanRequestError)) {
+                            options.recorder?.failed(held.machineId, 'lan', baseUrl);
+                        }
+                        // This address did not answer; the machine's next one, or the relay, may
+                        // still.
+                    }
+                }
+            }));
+        } finally {
+            resolveLanDone();
+        }
+    })();
+
+    const firstRosterAnswer = (tasks: Promise<RosterAnswer | null>[]): Promise<RosterAnswer | null> =>
+        new Promise((resolve) => {
+            let pending = tasks.length;
+            let done = false;
+            const settle = (answer: RosterAnswer | null) => {
+                if (done) return;
+                if (answer) {
+                    done = true;
+                    resolve(answer);
+                    return;
+                }
+                pending -= 1;
+                if (pending === 0) {
+                    done = true;
+                    resolve(null);
+                }
+            };
+            for (const task of tasks) {
+                task.then(settle, () => settle(null));
+            }
         });
 
-    // Every reachable machine is asked, not just the first: a session list is the union of what
-    // each daemon says, and which route answered is kept so the UI can show it.
-    for (const machine of discovered) {
-        const machineKey = options.machineKeyFor(machine.machineId);
-        if (!machineKey) {
-            continue;
-        }
-        try {
-            const { token } = await getLanCredential(machine.baseUrl, machineKey);
-            const list = await fetchSessions(machine.baseUrl, token);
-            answers.push({ machineId: machine.machineId, via: 'lan', baseUrl: machine.baseUrl, ...list });
-            answered.add(machine.machineId);
-        } catch {
-            // This daemon refused or dropped; the relay (or another machine) may still answer.
-        }
-    }
-    // Machines the browse did not name can still be on this network, at an address this App
-    // already holds — a machine is not made unreachable by multicast being filtered, and the
-    // socket this App holds at its published address is the same fact a browse would have stated.
-    // One address per machine is all the caller has to mean by "holds": what answered is asked, and
-    // what has gone stale since is recorded against and skipped, not retried into the next tick.
-    await Promise.all((options.lanAddresses ?? []).map(async (held) => {
-        const machineKey = options.machineKeyFor(held.machineId);
-        if (!machineKey || answered.has(held.machineId)) {
-            return;
-        }
-        for (const baseUrl of held.baseUrls) {
-            try {
-                const { token } = await getLanCredential(baseUrl, machineKey);
-                const list = await fetchSessions(baseUrl, token);
-                answers.push({ machineId: held.machineId, via: 'lan', baseUrl, ...list });
-                options.recorder?.succeeded(held.machineId, 'lan', baseUrl);
-                answered.add(held.machineId);
-                return;
-            } catch (error) {
-                // Only silence counts against the address, the same rule everywhere else: a daemon
-                // that answered and refused said something about this device, not about the address.
-                if (!(error instanceof LanRequestError)) {
-                    options.recorder?.failed(held.machineId, 'lan', baseUrl);
-                }
-                // This address did not answer; the machine's next one, or the relay, may still.
-            }
-        }
-    }));
     // The relay is independent of the LAN, not a fallback for a browse that found nothing: a
     // machine that is not on this network is reached here, and one already answered above is skipped.
-    // Each relay runs at the same time as an optional late-LAN source, so a slow relay for a
-    // machine whose LAN socket comes up while the roster is running does not hold the whole
-    // roster behind it. First successful answer wins; a relay that answers after losing is ignored.
+    // Each relay runs at the same time as the LAN phase and an optional late-LAN source, so neither
+    // discovery nor a slow relay for a machine whose LAN socket comes up later holds the roster
+    // behind it. First successful answer wins; a source that answers after the first is ignored.
     const pendingRelays = (options.relays ?? []).filter((relay) => {
         const machineKey = options.machineKeyFor(relay.machineId);
-        return !!machineKey && !answered.has(relay.machineId);
+        return !!machineKey && !lanAnswered.has(relay.machineId);
     });
-    const relayAnswers = await Promise.all(pendingRelays.map((relay) => {
+    const relayOutcomesPromise = Promise.all(pendingRelays.map((relay) => {
         const machineKey = options.machineKeyFor(relay.machineId)!;
         let settled = false;
-        const relayTask = (async () => {
+        const relayTask = (async (): Promise<RosterAnswer | null> => {
             try {
                 const { token } = await getLanCredential(relay.baseUrl, machineKey);
                 const list = await fetchSessions(relay.baseUrl, token);
                 if (settled) return null;
                 settled = true;
-                return { machineId: relay.machineId, via: 'relay' as const, baseUrl: relay.baseUrl, ...list };
+                return { machineId: relay.machineId, via: 'relay', baseUrl: relay.baseUrl, ...list };
             } catch {
                 // This relay route is down or its daemon is offline.
                 return null;
             }
         })();
+        const discoveredLanTask = waitForLanAnswer(relay.machineId).then((answer) => {
+            if (!answer || settled) return null;
+            settled = true;
+            return answer;
+        });
         const lateLanTask = options.lateLanAddresses
-            ? options.lateLanAddresses.then(async (addresses) => {
-                if (settled) return null;
+            ? options.lateLanAddresses.then(async (addresses): Promise<RosterAnswer | null> => {
+                if (settled || lanAnswered.has(relay.machineId)) return null;
                 const held = addresses.find((entry) => entry.machineId === relay.machineId);
                 if (!held) return null;
                 for (const baseUrl of held.baseUrls) {
+                    if (settled || lanAnswered.has(relay.machineId)) return null;
                     try {
                         const { token } = await getLanCredential(baseUrl, machineKey);
                         const list = await fetchSessions(baseUrl, token);
@@ -335,35 +414,26 @@ export async function listSessionsOverLan(options: {
                 return null;
             })
             : Promise.resolve(null);
-        if (!options.lateLanAddresses) {
-            return relayTask;
-        }
-        return new Promise<{
-            machineId: string;
-            via: 'lan' | 'relay';
-            baseUrl: string;
-            sessions: LanSessionSummary[];
-            revision?: number;
-            tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
-        } | null>((resolve) => {
-            let pending = 2;
-            let done = false;
-            const finish = (answer: { machineId: string; via: 'lan' | 'relay'; baseUrl: string; sessions: LanSessionSummary[]; revision?: number; tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }> } | null) => {
-                if (done) return;
-                if (answer) {
-                    done = true;
-                    resolve(answer);
-                } else if (--pending === 0) {
-                    done = true;
-                    resolve(null);
-                }
-            };
-            relayTask.then(finish, () => finish(null));
-            lateLanTask.then(finish, () => finish(null));
-        });
+        return firstRosterAnswer([relayTask, discoveredLanTask, lateLanTask]);
     }));
-    for (const answer of relayAnswers) {
-        if (answer) answers.push(answer);
+
+    const [, relayOutcomes] = await Promise.all([lanPhase, relayOutcomesPromise]);
+
+    // LAN answers for machines with no relay are the first group, exactly as before. A machine
+    // with a relay is represented by whichever source won its race — including a LAN answer that
+    // beat the relay, or a relay answer that beat a late LAN socket.
+    const relayIds = new Set(pendingRelays.map((relay) => relay.machineId));
+    const answers: RosterAnswer[] = [];
+    const seen = new Set<string>();
+    for (const answer of lanAnswered.values()) {
+        if (relayIds.has(answer.machineId) || seen.has(answer.machineId)) continue;
+        seen.add(answer.machineId);
+        answers.push(answer);
+    }
+    for (const answer of relayOutcomes) {
+        if (!answer || seen.has(answer.machineId)) continue;
+        seen.add(answer.machineId);
+        answers.push(answer);
     }
     return answers;
 }

@@ -1578,7 +1578,11 @@ class Sync {
         });
 
         // Schedule a full refresh after startup settles to clean up stale cache entries.
-        const FULL_REFRESH_STARTUP_DELAY_MS = 10_000;
+        // It is a background cleanup, not something first paint waits for: the full list is
+        // multi-megabyte and needs decrypting, so running it ten seconds after launch put a large
+        // download and a JS-thread batch in the middle of the first session open. A minute gives
+        // the initial list and the conversation the user opens time to settle first.
+        const FULL_REFRESH_STARTUP_DELAY_MS = 60_000;
         setTimeout(() => {
             log.log('🔄 #init: scheduling full session refresh after startup settle');
             this.#refreshSessionsFull();
@@ -9669,6 +9673,10 @@ class Sync {
      * instead of leaving the hub connected and every machine in it unnamed.
      */
     private relayDirectoryRaw: HubMachine[] = [];
+    /** Signature of the last directory applied, so an unchanged push is not re-applied. */
+    private relayDirectorySignature: string | null = null;
+    /** Whether this hub has delivered an authoritative directory (possibly an empty one). */
+    private relayDirectoryReceived = false;
     private relayHubWatch: (() => void) | null = null;
     /** The relay address the current hub was opened for, so a new one is a new connection. */
     private relayHubEndpoint: string | null = null;
@@ -9746,6 +9754,42 @@ class Sync {
                 unknownTags.push(machine.tag);
             }
         }
+        // A relay that is watching session state pushes the directory when its version moves,
+        // which is not always a change to the machine list this App consumes: the same machines
+        // with the same tags arrived several times in the first seconds of a cold start, and each
+        // one re-applied storage, reconciled every daemon socket and logged a line. Compare the
+        // named answer and the facts the App reads, ignoring heartbeats and receive times, and
+        // skip an identical push.
+        const signature = JSON.stringify({
+            entries: entries
+                .map((entry) => ({
+                    machineId: entry.machineId,
+                    tag: entry.tag,
+                    // The directory's session summaries carry heartbeat/observed timestamps that
+                    // move every push without changing a channel answer. Compare the facts the
+                    // App reads from them: which row it is and whether its owner reports it up.
+                    sessions: entry.sessions
+                        .map((session) => ({
+                            happySessionId: session.happySessionId,
+                            serverSessionId: session.serverSessionId,
+                            sessionUid: session.sessionUid,
+                            tag: session.tag,
+                            origin: session.origin,
+                            isAlive: session.isAlive,
+                            restartingSince: session.restartingSince,
+                        }))
+                        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+                    ...(entry.reachable !== undefined ? { reachable: entry.reachable } : {}),
+                    ...(entry.vaultKey ? { vaultKey: entry.vaultKey } : {}),
+                }))
+                .sort((a, b) => a.machineId.localeCompare(b.machineId)),
+            unknownTags: [...unknownTags].sort(),
+        });
+        if (signature === this.relayDirectorySignature) {
+            return;
+        }
+        this.relayDirectorySignature = signature;
+
         // Remember each daemon's announced vault key independently of whether the directory keeps
         // listing it. A transient disconnect must not cause a republish with fewer wraps.
         for (const entry of entries) {
@@ -10727,6 +10771,7 @@ class Sync {
             // The hub no longer clears the directory when its socket closes (a disconnect is our
             // interface, not the relay's answer), so switching the relay off has to say so here —
             // otherwise the last directory keeps machines looking relay-capable with no relay.
+            this.relayDirectoryReceived = false;
             this.relayDirectoryRaw = [];
             this.mapRelayDirectory();
             this.reconcileDaemonSockets();
@@ -10745,6 +10790,7 @@ class Sync {
             this.relayHub = null;
             // A different relay is a different directory: what the old one held is not a claim
             // about this one. Same reason as the switched-off branch above.
+            this.relayDirectoryReceived = false;
             this.relayDirectoryRaw = [];
             this.mapRelayDirectory();
         }
@@ -10752,6 +10798,7 @@ class Sync {
         const hub = new RelayHub(endpoint, (message) => { log.log(message); });
         this.relayHub = hub;
         this.relayHubWatch = hub.onMachines((machines) => {
+            this.relayDirectoryReceived = true;
             this.relayDirectoryRaw = machines;
             this.mapRelayDirectory();
         });
@@ -10808,6 +10855,19 @@ class Sync {
         }
         const targets = new Map<string, DaemonTarget>();
         const add = (machineId: string, route: DaemonRoute, baseUrl: string) => {
+            // The relay directory is the relay's own answer about what it holds. A machine with a
+            // published relay address that is not in the directory cannot be carried by it, and
+            // opening a stream for each such stale machine put four failing relay streams in a
+            // reconnect loop during a cold start. Before the first directory of this run arrives,
+            // use the last known directory if there is one; with none, try published routes.
+            if (route === 'relay') {
+                const allowed = this.relayDirectoryReceived
+                    ? machineId in state.relayDirectory
+                    : this.relayDirectoryKnownIds.size === 0 || this.relayDirectoryKnownIds.has(machineId);
+                if (!allowed) {
+                    return;
+                }
+            }
             const machineKey = this.getMachineKey(machineId);
             if (machineKey) {
                 targets.set(`${machineId}:${route}`, { machineId, route, baseUrl, machineKey });
