@@ -1558,17 +1558,23 @@ class Sync {
             this.machinesSync.awaitQueue(),
             this.settingsSync.awaitQueue(),
         ]);
+        let readyTimer: ReturnType<typeof setTimeout> | null = null;
         const timeoutPromise = new Promise<void>((resolve) => {
-            setTimeout(() => {
+            readyTimer = setTimeout(() => {
                 log.log('🔄 #init: ready timeout reached, applying ready anyway so UI can show');
                 resolve();
             }, READY_TIMEOUT_MS);
         });
-        Promise.race([readyPromise, timeoutPromise]).then(() => {
+        const finishReady = () => {
+            if (readyTimer !== null) {
+                clearTimeout(readyTimer);
+                readyTimer = null;
+            }
             storage.getState().applyReady();
-        }).catch((error) => {
+        };
+        Promise.race([readyPromise, timeoutPromise]).then(finishReady).catch((error) => {
             log.log(`🔄 #init: initial sync error, applying ready so UI can show: ${String(error)}`);
-            storage.getState().applyReady();
+            finishReady();
         });
 
         // Schedule a full refresh after startup settles to clean up stale cache entries.
@@ -2674,6 +2680,14 @@ class Sync {
                 .finally(() => { this.rosterFetchInFlight = false; });
         }
 
+        // Restore the cached list's session keys before building the request when they are still
+        // being unwrapped. The delta parameter is only sent while session encryption exists, and
+        // the restore takes a few dozen milliseconds; starting the request just before it lands
+        // turned a small `changedSince` delta into a full multi-megabyte list fetch.
+        if (this.sessionKeyRestore) {
+            await this.sessionKeyRestore;
+        }
+
         // Full refresh when delta base is 0 (either first fetch or reset by #refreshSessionsFull).
         const fullRefresh = this.lastSessionRefreshNonDeltaAt === 0;
 
@@ -2707,6 +2721,7 @@ class Sync {
             let ciphertextKb = 0;
             let cursor: string | null = null;
             let hasNext = false;
+            let usedDelta = false;
             // The server caps a page at 200 rows. Accounts larger than that used to lose the
             // tail of their list — including whichever session was not on the first page — so
             // follow its id cursor until it says there is no next page.
@@ -2714,6 +2729,7 @@ class Sync {
                 const params = new URLSearchParams();
                 if (this.lastSessionRefreshNonDeltaAt && this.encryption.hasAnySessionEncryption) {
                     params.set('changedSince', String(this.lastSessionRefreshNonDeltaAt));
+                    usedDelta = true;
                 }
                 params.set('limit', String(pageLimit));
                 if (cursor) {
@@ -2925,6 +2941,12 @@ class Sync {
                 this._forceFullRefreshPending = false; // real full refresh succeeded
             }
             this.lastSessionRefreshNonDeltaAt = Date.now();
+            // A full fetch with no delta base is the same cleanup a scheduled full refresh does;
+            // remember it so the startup timer does not download and decrypt the whole list again
+            // ten seconds later.
+            if (!usedDelta && pages > 0 && !hasNext) {
+                this.lastFullRefreshAt = Date.now();
+            }
             const applyMs = Math.round(performance.now() - applyStart);
             const totalMs = Math.round(performance.now() - t0);
             // The phase timers include any cooperative yield. On a busy main thread that wait can
