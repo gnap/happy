@@ -211,6 +211,15 @@ export async function listSessionsOverLan(options: {
     lanAddresses?: { machineId: string; baseUrls: string[] }[];
     /** Where each attempt's outcome is recorded, so the next caller starts from what this one learned. */
     recorder?: HealthRecorder;
+    /**
+     * LAN addresses that may become available while the relay requests are in flight.
+     *
+     * A cold start begins the roster before any LAN socket is live. The relay query for the local
+     * machine can then be very slow (its whole roster travels back over the relay), while a LAN
+     * socket comes up a moment later at LAN speed. Racing this late source against each relay
+     * lets the first answer win instead of holding the whole roster behind that relay.
+     */
+    lateLanAddresses?: Promise<{ machineId: string; baseUrls: string[] }[]>;
 }): Promise<{
     machineId: string;
     via: DaemonRoute;
@@ -281,19 +290,81 @@ export async function listSessionsOverLan(options: {
     }));
     // The relay is independent of the LAN, not a fallback for a browse that found nothing: a
     // machine that is not on this network is reached here, and one already answered above is skipped.
-    await Promise.all((options.relays ?? []).map(async (relay) => {
+    // Each relay runs at the same time as an optional late-LAN source, so a slow relay for a
+    // machine whose LAN socket comes up while the roster is running does not hold the whole
+    // roster behind it. First successful answer wins; a relay that answers after losing is ignored.
+    const pendingRelays = (options.relays ?? []).filter((relay) => {
         const machineKey = options.machineKeyFor(relay.machineId);
-        if (!machineKey || answered.has(relay.machineId)) {
-            return;
+        return !!machineKey && !answered.has(relay.machineId);
+    });
+    const relayAnswers = await Promise.all(pendingRelays.map((relay) => {
+        const machineKey = options.machineKeyFor(relay.machineId)!;
+        let settled = false;
+        const relayTask = (async () => {
+            try {
+                const { token } = await getLanCredential(relay.baseUrl, machineKey);
+                const list = await fetchSessions(relay.baseUrl, token);
+                if (settled) return null;
+                settled = true;
+                return { machineId: relay.machineId, via: 'relay' as const, baseUrl: relay.baseUrl, ...list };
+            } catch {
+                // This relay route is down or its daemon is offline.
+                return null;
+            }
+        })();
+        const lateLanTask = options.lateLanAddresses
+            ? options.lateLanAddresses.then(async (addresses) => {
+                if (settled) return null;
+                const held = addresses.find((entry) => entry.machineId === relay.machineId);
+                if (!held) return null;
+                for (const baseUrl of held.baseUrls) {
+                    try {
+                        const { token } = await getLanCredential(baseUrl, machineKey);
+                        const list = await fetchSessions(baseUrl, token);
+                        if (settled) return null;
+                        settled = true;
+                        options.recorder?.succeeded(relay.machineId, 'lan', baseUrl);
+                        return { machineId: relay.machineId, via: 'lan' as const, baseUrl, ...list };
+                    } catch (error) {
+                        if (settled) return null;
+                        if (!(error instanceof LanRequestError)) {
+                            options.recorder?.failed(relay.machineId, 'lan', baseUrl);
+                        }
+                    }
+                }
+                return null;
+            })
+            : Promise.resolve(null);
+        if (!options.lateLanAddresses) {
+            return relayTask;
         }
-        try {
-            const { token } = await getLanCredential(relay.baseUrl, machineKey);
-            const list = await fetchSessions(relay.baseUrl, token);
-            answers.push({ machineId: relay.machineId, via: 'relay', baseUrl: relay.baseUrl, ...list });
-        } catch {
-            // This relay route is down or its daemon is offline.
-        }
+        return new Promise<{
+            machineId: string;
+            via: 'lan' | 'relay';
+            baseUrl: string;
+            sessions: LanSessionSummary[];
+            revision?: number;
+            tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
+        } | null>((resolve) => {
+            let pending = 2;
+            let done = false;
+            const finish = (answer: { machineId: string; via: 'lan' | 'relay'; baseUrl: string; sessions: LanSessionSummary[]; revision?: number; tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }> } | null) => {
+                if (done) return;
+                if (answer) {
+                    done = true;
+                    resolve(answer);
+                } else if (--pending === 0) {
+                    done = true;
+                    resolve(null);
+                }
+            };
+            relayTask.then(finish, () => finish(null));
+            lateLanTask.then(finish, () => finish(null));
+        });
     }));
+    for (const answer of relayAnswers) {
+        if (answer) answers.push(answer);
+    }
     return answers;
 }
 
