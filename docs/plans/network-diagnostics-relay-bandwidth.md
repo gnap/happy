@@ -1,6 +1,6 @@
 # 弱网诊断与 Relay 带宽治理计划
 
-**状态**：观测与前台恢复已落地（2026-12-30）；带宽治理与残留连接清理待实施。
+**状态**：观测与前台恢复已落地（2026-12-30）；`/lan/sessions` 版本增量已实现并部署到本机与 2 台可达远端（2026-12-31），其余 3 台远端与 App 冷启后的 relay 总量复测待完成；LAN socket 生命周期与 egress 指标仍待实施。
 
 ## 背景
 
@@ -53,9 +53,20 @@
 - **Egress 代理**：今日约 2.62 GB / 42,762 连接；主要去向是 chatgpt.com、storage.googleapis.com、api.anthropic.com。`54ac3471` 有 2,447 次 `ETIMEDOUT`。
 - 当前 443 established socket 约 91 条；本机 debug HappyMac 存在约 31 条到 LAN daemon `55673` 的 TCP（多个本机地址、含 `CLOSE_WAIT`），release 为 5 条；本地 LAN 连接生命周期有残留嫌疑。
 
+## `/lan/sessions` 版本增量与流量复测（2026-12-31）
+
+- **实现**：CLI `4d30be63a` / App `f5fd49ab7`。`GET /lan/sessions` 保持全量并返回 `knownVersions: true`；新 App 发现能力后发 `POST /lan/sessions`，请求体 `{ known: { <alias>: { metadataVersion?, agentStateVersion? } } }`，响应保留完整 session row 列表（liveness/phase/revision/tombstones），但按 alias 与独立版本号省略未变化的 `metadata`/`agentState`。旧 App 仍走 GET 全量；旧 daemon 不支持时 App 继续 GET。App 上报全部已知 session 版本（含 imported rows）。
+- **部署**：本地 daemon `0.14.0-4d30be63`（pid `39950`）；临时连接 CorpLink VPN 后升级 `10.158.0.8`（zw10g0525 / 1bb8fe62 / tag `cf727d16`，pid `3018085`）与 `10.158.0.91`（zw10g1068 / 216cbed4 / tag `aebd2eea`，pid `190955`），远端 source 已 pull 到 `4d30be63`；结束时 VPN 已恢复 disconnected。其余三台远端 `4cca6851`（192.168.5.87）、`15ccd27e`（192.168.6.21）、`21464b11`（192.168.10.249）当前无路由/SSH 通道，未部署（21464b11 的 LAN API 可从 10.158.0.8 访问，但 SSH 22 关闭）。
+- **实测单次响应**：本机 direct/relay `115,270B → 6,158B`（-94.7%）；`cf727d16` direct `175,038B → 23,502B`（-86.6%）、relay `185,606B → 23,594B`（-87.3%）；`aebd2eea` direct/relay `1,774,206B → 85,504B`（-95.2%）。relay journal 在最新部署后已见 `6fe78192 POST 6158B`、`cf727d16 POST 23524B`。
+- **基线/当前速率**：12-30 全天 `/lan/sessions` 13,860 次 / 6.12GB（12-29 为 11,526 次 / 4.90GB；计划原基线 12-30 20:53 约 9,700 次 / 4.25GB）；部署前最近窗口约 10.8–11.1 次/分钟、4.8–5.4MB/分钟。
+- **待办**：冷启 Mac/iOS dev App（`sync`/client 单例需冷启）后复测 relay 实际总量；其余三台远端待可达后部署；App 改动尚未合并 `happy-cursor-ios`。
+- **验证**：CLI typecheck + `lanSnapshot.test.ts`/`lanServer.test.ts` 135 passed（1 skipped），build 通过；App typecheck + 全量 174 files / 1737 tests passed（57 skipped）。
+
 ## 后续计划
 
 ### P0：削减 `/lan/sessions` 重复全量拉取
+
+**状态（2026-12-31）**：版本增量协议已完成并部署到本机 + 2 台可达远端，实测单次响应下降 86.6%–95.2%；剩余三台远端部署与 App 冷启后的 relay 总量复测待完成（详见上节）。原计划项：
 
 - 定位触发方与频率（每台机器 30–60 秒一次、单次数百 KB），区分 App roster 刷新、resume/reconnect、watchdog 等来源。
 - 评估：
