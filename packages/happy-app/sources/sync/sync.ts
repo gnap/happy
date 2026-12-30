@@ -638,7 +638,17 @@ class Sync {
             // answer is most likely to have changed.
             if (state.phase === 'live') {
                 const machineId = id.split(':')[0];
-                void this.refreshDaemonVersions([machineId]);
+                // A relay socket coming live during startup would otherwise start a token
+                // handshake and identity request per machine, before the roster confirmation has
+                // even run. The delayed confirmation asks for the versions after startup settles;
+                // LAN sockets stay immediate because they are local and cheap.
+                if (state.route !== 'relay' || !this.isStartupSettling()) {
+                    void this.refreshDaemonVersions([machineId]);
+                } else {
+                    // The delayed confirmation also asks each live relay machine for its version,
+                    // so a startup socket does not lose its version check entirely.
+                    this.scheduleRelayRosterConfirm();
+                }
             }
         },
         // Only the LAN: over the relay the hub is the one that can see a daemon go, and it says so.
@@ -4265,6 +4275,10 @@ class Sync {
             clearTimeout(this.rosterRefreshTimer);
             this.rosterRefreshTimer = null;
         }
+        if (this.relayRosterConfirmTimer) {
+            clearTimeout(this.relayRosterConfirmTimer);
+            this.relayRosterConfirmTimer = null;
+        }
         this.reconnectedCleanup?.();
         this.reconnectedCleanup = null;
         this.appStateSubscription?.remove();
@@ -4641,6 +4655,12 @@ class Sync {
     private lastRosterFetchAt = 0;
     private rosterFetchInFlight = false;
     private static readonly ROSTER_FETCH_INTERVAL_MS = 60_000;
+    /** When this sync instance began, for the one-time startup settle window. */
+    private readonly syncStartedAt = Date.now();
+    /** Keep relay roster confirmation off the startup relay load; first paint waits on none of it. */
+    private static readonly STARTUP_SETTLE_MS = 10_000;
+    /** The delayed direct relay read that confirms revision and tombstones after startup. */
+    private relayRosterConfirmTimer: ReturnType<typeof setTimeout> | null = null;
     /**
      * A roster read queued because a machine said its log moved.
      *
@@ -9081,6 +9101,7 @@ class Sync {
      */
     private async applyDaemonRosterAnswers(
         answers: Awaited<ReturnType<typeof listSessionsOverLan>>,
+        options: { refreshVersions?: boolean } = {},
     ): Promise<number> {
         // An answer is a snapshot at the daemon's revision. The same machine can be asked over
         // two channels at once, and the slower answer may have been captured before the faster
@@ -9394,8 +9415,64 @@ class Sync {
         // version is a build id that changes whenever anything is rebuilt. The address is the one
         // that answered, so a machine reached over its relay is asked there too rather than being
         // looked for on a network it is not on.
-        void this.refreshDaemonVersions(answers.map((answer) => answer.machineId));
+        if (options.refreshVersions !== false) {
+            void this.refreshDaemonVersions(answers.map((answer) => answer.machineId));
+        }
         return sessions.length;
+    }
+
+    private isStartupSettling(): boolean {
+        return Date.now() - this.syncStartedAt < Sync.STARTUP_SETTLE_MS;
+    }
+
+    /**
+     * Runs the direct relay roster (revision and tombstone confirmation) after startup settles.
+     *
+     * The directory already put the rows on screen; this second read is the same one the startup
+     * path used to run immediately, and with it the challenge-response tokens and full roster
+     * bodies stay off the startup network. It is coalesced with any other roster triggers inside
+     * the settle window and reads the live relay endpoints at the moment it runs.
+     */
+    private scheduleRelayRosterConfirm(): void {
+        if (this.relayRosterConfirmTimer) return;
+        const elapsed = Date.now() - this.syncStartedAt;
+        const delay = Math.max(1_000, Sync.STARTUP_SETTLE_MS - elapsed);
+        this.relayRosterConfirmTimer = setTimeout(() => {
+            this.relayRosterConfirmTimer = null;
+            void this.confirmRelayRoster().catch((error) => {
+                log.log(`📡 fetchSessions: delayed relay roster failed: ${String(error)}`);
+            });
+        }, delay);
+        (this.relayRosterConfirmTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    private async confirmRelayRoster(): Promise<void> {
+        const accountPublicKey = this.encryption?.contentDataKey;
+        if (!accountPublicKey || !this.daemonRoutesEnabled().relay) {
+            return;
+        }
+        const state = storage.getState();
+        const currentLive = Object.keys(state.relayDirectory);
+        const liveMachineIds = new Set(currentLive.length > 0 ? currentLive : this.relayDirectoryKnownIds);
+        const relays = selectRelayRosterEndpoints(Object.values(state.relayEndpoints), liveMachineIds);
+        if (relays.length === 0) {
+            if (currentLive.length > 0) {
+                void this.refreshDaemonVersions(currentLive);
+            }
+            return;
+        }
+        const answers = await listSessionsOverLan({
+            accountPublicKey,
+            machineKeyFor: (machineId) => this.getMachineKey(machineId),
+            relays,
+            browseLan: false,
+            recorder: this.healthRecorder(),
+        });
+        if (answers.length > 0) {
+            await this.applyDaemonRosterAnswers(answers);
+        } else if (currentLive.length > 0) {
+            void this.refreshDaemonVersions(currentLive);
+        }
     }
 
     async fetchSessionListFromDaemons(): Promise<number> {
@@ -9414,38 +9491,42 @@ class Sync {
             ? selectRelayRosterEndpoints(Object.values(state.relayEndpoints), liveMachineIds)
             : [];
         const lanAddresses = routes.lan ? this.heldLanAddresses() : [];
-        const lateLanAddresses = routes.lan && lanAddresses.length === 0 && relays.length > 0
-            ? this.waitForHeldLanAddresses()
-            : undefined;
-        const rosterPromise = listSessionsOverLan({
-            accountPublicKey,
-            // Resolved per machine: a key only answers its own machine's challenge.
-            machineKeyFor: (machineId) => this.getMachineKey(machineId),
-            relays,
-            browseLan: routes.lan,
-            // Where this App is already holding a machine on this network: a live LAN socket sits at
-            // an address that answered, and that address serves a roster the same way — which is what
-            // frees the list from depending on a browse finding the machine, on a network where
-            // multicast never reaches anyone. Held sockets only, deliberately: a published address
-            // nothing has answered at is a claim, and walking claims here would cost a timeout per
-            // dead one on a device that is not on this network at all — claims are what the socket
-            // layer spends its backoff proving, not what a list read pays for.
-            lanAddresses,
-            ...(lateLanAddresses ? { lateLanAddresses } : {}),
-            recorder: this.healthRecorder(),
-        });
 
-        // The hub's directory already carries each daemon's published session summaries in the same
-        // shape `/lan/sessions` returns. Apply those rows as soon as the first directory lands so
-        // the first roster does not wait for five challenge-response handshakes and multi-second
-        // full roster transfers over the relay; the direct answers below still confirm revisions
-        // and tombstones and replace them when they arrive.
-        let directRosterSettled = false;
-        let cancelDirectoryWatch = () => {};
+        // Local discovery and its LAN roster are cheap and do not touch the relay; start them
+        // immediately so a relay hub that is still connecting (or absent) cannot delay them.
+        const lanAnswersPromise: Promise<Awaited<ReturnType<typeof listSessionsOverLan>>> = routes.lan
+            ? listSessionsOverLan({
+                accountPublicKey,
+                machineKeyFor: (machineId) => this.getMachineKey(machineId),
+                relays: [],
+                browseLan: true,
+                lanAddresses,
+                recorder: this.healthRecorder(),
+            })
+            : Promise.resolve([]);
+
+        // During startup, wait for the directory before starting any direct relay query. The hub
+        // publishes each daemon's session summaries there; applying them is the fast roster, and
+        // the direct read is only needed for revision/tombstone confirmation, which can settle
+        // after startup instead of competing with first paint over the relay.
+        let directory: Record<string, RelayDirectoryEntry> | null = currentLive.length > 0
+            ? state.relayDirectory
+            : null;
+        if (routes.relay && directory === null && relays.length > 0) {
+            const watch = this.waitForRelayDirectory(2_500);
+            try {
+                const entries = await watch.promise;
+                if (Object.keys(entries).length > 0) {
+                    directory = entries;
+                }
+            } finally {
+                watch.cancel();
+            }
+        }
+
         let directoryApply: Promise<number> = Promise.resolve(0);
-        const applyDirectoryRoster = async (
-            directory: Record<string, RelayDirectoryEntry>,
-        ): Promise<number> => {
+        let coveredIds = new Set<string>();
+        if (routes.relay && directory !== null) {
             const snapshot = storage.getState();
             const directoryAnswers = rosterAnswersFromRelayDirectory(
                 directory,
@@ -9453,38 +9534,53 @@ class Sync {
                 snapshot.deletedSessions,
                 snapshot.deletedSessionUids,
             );
-            if (directoryAnswers.length === 0) return 0;
-            try {
-                return await this.applyDaemonRosterAnswers(directoryAnswers);
-            } catch (error) {
-                log.log(`📡 fetchSessions: relay directory roster failed: ${String(error)}`);
-                return 0;
-            }
-        };
-        if (routes.relay) {
-            if (Object.keys(state.relayDirectory).length > 0) {
-                directoryApply = applyDirectoryRoster(state.relayDirectory);
-            } else if (relays.length > 0) {
-                const watch = this.waitForRelayDirectory();
-                cancelDirectoryWatch = watch.cancel;
-                directoryApply = watch.promise.then((directory) => {
-                    if (directRosterSettled || Object.keys(directory).length === 0) return 0;
-                    return applyDirectoryRoster(directory);
-                });
+            if (directoryAnswers.length > 0) {
+                coveredIds = new Set(directoryAnswers.map((answer) => answer.machineId));
+                directoryApply = this.applyDaemonRosterAnswers(directoryAnswers, { refreshVersions: false })
+                    .catch((error) => {
+                        log.log(`📡 fetchSessions: relay directory roster failed: ${String(error)}`);
+                        return 0;
+                    });
             }
         }
 
-        const answers = await rosterPromise;
-        directRosterSettled = true;
-        cancelDirectoryWatch();
-        const directoryApplied = await directoryApply.catch(() => 0);
+        const settling = this.isStartupSettling();
+        const immediateRelays = settling
+            ? relays.filter((relay) => !coveredIds.has(relay.machineId))
+            : relays;
+        if (settling && relays.some((relay) => coveredIds.has(relay.machineId))) {
+            this.scheduleRelayRosterConfirm();
+        }
+
+        const heldNow = routes.lan ? this.heldLanAddresses() : [];
+        const lateLanAddresses = routes.lan && heldNow.length === 0 && immediateRelays.length > 0
+            ? this.waitForHeldLanAddresses()
+            : undefined;
+        const relayAnswersPromise: Promise<Awaited<ReturnType<typeof listSessionsOverLan>>> = immediateRelays.length > 0
+            ? listSessionsOverLan({
+                accountPublicKey,
+                machineKeyFor: (machineId) => this.getMachineKey(machineId),
+                relays: immediateRelays,
+                browseLan: false,
+                ...(lateLanAddresses ? { lateLanAddresses } : {}),
+                recorder: this.healthRecorder(),
+            })
+            : Promise.resolve([]);
+
+        const [directoryApplied, lanAnswers, relayAnswers] = await Promise.all([
+            directoryApply,
+            lanAnswersPromise,
+            relayAnswersPromise,
+        ]);
+        const answers = [...lanAnswers, ...relayAnswers];
         if (answers.length === 0) {
             if (directoryApplied === 0) {
                 log.log('📡 fetchSessions: server unreachable, and no daemon answered on the LAN or the relay');
             }
             return directoryApplied;
         }
-        return this.applyDaemonRosterAnswers(answers);
+        const applied = await this.applyDaemonRosterAnswers(answers);
+        return directoryApplied + applied;
     }
 
     /**
