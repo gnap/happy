@@ -330,7 +330,7 @@ export function effectiveProfileAgent(profile: AIBackendProfile): ProfileAgentKe
     return inferAgentFromProfile(profile);
 }
 
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent'): boolean {
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'happy-agent'): boolean {
     // The Happy Agent harness reads the whole profile env itself and may launch other harnesses
     // from it, so every profile the user wrote is valid input.
     if (agent === 'happy-agent') return true;
@@ -343,9 +343,7 @@ export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claud
         }
         return profile.compatibility.agy === true || profile.compatibility.gemini;
     }
-    // cursor-acp uses the same cursor-agent binary so reuse cursor compatibility.
-    const compatKey = agent === 'cursor-acp' ? 'cursor' : agent;
-    return effective !== undefined ? effective === compatKey : profile.compatibility[compatKey];
+    return effective !== undefined ? effective === agent : profile.compatibility[agent];
 }
 
 /**

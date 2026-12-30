@@ -31,7 +31,7 @@ function agentTypeOfSession(session: Session): NewSessionAgentType {
             return 'cursor';
         case 'cursor-acp':
         case 'acp-cursor':
-            return 'cursor-acp';
+            return 'cursor';
         case 'gemini':
             return 'gemini';
         case 'agy':
@@ -122,7 +122,7 @@ export function buildSiblingSpawnOptions(
         };
         proxyViaRelay = profile.proxyViaRelay ?? false;
     }
-    if (agent === 'cursor' || agent === 'cursor-acp') {
+    if (agent === 'cursor') {
         environmentVariables = {
             ...environmentVariables,
             HAPPY_CURSOR_INITIAL_PERMISSION_MODE: snapshot.permissionMode,

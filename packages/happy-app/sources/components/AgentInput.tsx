@@ -29,6 +29,7 @@ import { Metadata } from '@/sync/storageTypes';
 
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
+import type { ProfileHarnessSupport } from '@/sync/harnessSupport';
 import { useRouter } from 'expo-router';
 
 /** Sandbox isolation level — controls OS-level file system and network sandboxing per-session. */
@@ -142,7 +143,7 @@ interface AgentInputProps {
     };
     alwaysShowContextSize?: boolean;
     maxContextSize?: number;
-    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
+    agentType?: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
     onAgentClick?: () => void;
     machineName?: string | null;
     onMachineClick?: () => void;
@@ -153,6 +154,10 @@ interface AgentInputProps {
     minHeight?: number;
     profileId?: string | null;
     onProfileChange?: (profileId: string | null) => void;
+    /** Per-profile harness support from the daemon, for the current agent/harness. */
+    profileSupport?: Record<string, ProfileHarnessSupport>;
+    /** Keep incompatible profiles visible when support reasons explain why they are unavailable. */
+    showAllProfiles?: boolean;
     onAttach?: () => void;
     onAttachCamera?: () => void;
     onAttachFile?: () => void;
@@ -253,10 +258,34 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    modelMenuOptionUnavailable: {
+        opacity: 0.55,
+    },
+    modelMenuSection: {
+        paddingLeft: 35,
+        paddingRight: 12,
+        paddingTop: 10,
+        paddingBottom: 2,
+        fontSize: 11,
+        lineHeight: 15,
+        fontWeight: '600',
+        color: theme.colors.textSecondary,
+    },
+    modelMenuOptionLabels: {
+        flex: 1,
+        minWidth: 0,
+        paddingVertical: 5,
+    },
     modelMenuOptionText: {
         flex: 1,
         fontSize: 17,
         color: theme.colors.text,
+    },
+    modelMenuOptionReason: {
+        marginTop: 2,
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
     },
     attachRow: {
         flexDirection: 'row',
@@ -506,7 +535,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Use metadata.flavor for existing sessions, agentType prop for new sessions
     const isClaude = props.metadata?.flavor === 'claude' || props.agentType === 'claude';
     const isCodex = props.metadata?.flavor === 'codex' || props.agentType === 'codex';
-    const isCursor = props.metadata?.flavor === 'cursor' || props.metadata?.flavor === 'acp-cursor' || props.agentType === 'cursor' || props.agentType === 'cursor-acp';
+    const isCursor = props.metadata?.flavor === 'cursor' || props.metadata?.flavor === 'acp-cursor' || props.agentType === 'cursor';
     const isGemini = props.metadata?.flavor === 'gemini' || props.agentType === 'gemini';
     const isAgy = props.metadata?.flavor === 'agy' || props.agentType === 'agy';
     const canChangeModel = props.canChangeModel !== false;
@@ -558,9 +587,25 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const router = useRouter();
     const customProfiles = useSetting('profiles');
     const availableProfiles = React.useMemo(
-        () => getProfilesForAgent(customProfiles, props.agentType),
-        [customProfiles, props.agentType],
+        () => getProfilesForAgent(customProfiles, props.showAllProfiles ? undefined : props.agentType),
+        [customProfiles, props.agentType, props.showAllProfiles],
     );
+    const profileOptionSupport = React.useCallback((profile: AIBackendProfile) => {
+        const support = props.profileSupport?.[profile.id];
+        const locallyCompatible = !props.agentType || validateProfileForAgent(profile, props.agentType);
+        return {
+            unavailable: support ? !support.supported : !locallyCompatible,
+            reason: support?.reason,
+        };
+    }, [props.profileSupport, props.agentType]);
+    const profileGroups = React.useMemo(() => {
+        const available: AIBackendProfile[] = [];
+        const unavailable: AIBackendProfile[] = [];
+        for (const profile of availableProfiles) {
+            (profileOptionSupport(profile).unavailable ? unavailable : available).push(profile);
+        }
+        return { available, unavailable };
+    }, [availableProfiles, profileOptionSupport]);
     const currentProfile = React.useMemo(() => {
         if (!props.profileId) return null;
         const profile = customProfiles.find(p => p.id === props.profileId)
@@ -899,6 +944,44 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         );
     };
 
+    const renderProfileOption = (profile: AIBackendProfile) => {
+        const { unavailable, reason } = profileOptionSupport(profile);
+        return (
+            <Pressable
+                key={profile.id}
+                testID={`profile-option-${profile.id}`}
+                disabled={unavailable}
+                onPress={() => {
+                    if (unavailable) return;
+                    hapticsLight();
+                    props.onProfileChange?.(profile.id);
+                    setShowModelMenu(false);
+                }}
+                style={({ pressed }) => [
+                    styles.modelMenuOption,
+                    unavailable && styles.modelMenuOptionUnavailable,
+                    pressed && !unavailable && { backgroundColor: theme.colors.surfacePressed },
+                ]}
+            >
+                <View style={styles.modelMenuCheck}>
+                    {props.profileId === profile.id && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                </View>
+                <View style={styles.modelMenuOptionLabels}>
+                    <Text style={styles.modelMenuOptionText} numberOfLines={1}>{profile.name}</Text>
+                    {unavailable ? (
+                        <Text
+                            testID={`profile-option-reason-${profile.id}`}
+                            style={styles.modelMenuOptionReason}
+                            numberOfLines={3}
+                        >
+                            {reason ?? t('newSession.failedToStart')}
+                        </Text>
+                    ) : null}
+                </View>
+            </Pressable>
+        );
+    };
+
     return (
         <View style={[
             styles.container,
@@ -1059,23 +1142,30 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                     </View>
                                                     <Text style={styles.modelMenuOptionText}>{t('agentInput.profile.none')}</Text>
                                                 </Pressable>
-                                                {availableProfiles.map((profile) => (
-                                                    <Pressable
-                                                        key={profile.id}
-                                                        testID={`profile-option-${profile.id}`}
-                                                        onPress={() => {
-                                                            hapticsLight();
-                                                            props.onProfileChange?.(profile.id);
-                                                            setShowModelMenu(false);
-                                                        }}
-                                                        style={({ pressed }) => [styles.modelMenuOption, pressed && { backgroundColor: theme.colors.surfacePressed }]}
-                                                    >
-                                                        <View style={styles.modelMenuCheck}>
-                                                            {props.profileId === profile.id && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
-                                                        </View>
-                                                        <Text style={styles.modelMenuOptionText} numberOfLines={1}>{profile.name}</Text>
-                                                    </Pressable>
-                                                ))}
+                                                {profileGroups.unavailable.length === 0 ? (
+                                                    profileGroups.available.map(renderProfileOption)
+                                                ) : (
+                                                    <>
+                                                        {profileGroups.available.length > 0 ? (
+                                                            <>
+                                                                <Text
+                                                                    testID="profile-section-available"
+                                                                    style={styles.modelMenuSection}
+                                                                >
+                                                                    {t('agentInput.profile.available')}
+                                                                </Text>
+                                                                {profileGroups.available.map(renderProfileOption)}
+                                                            </>
+                                                        ) : null}
+                                                        <Text
+                                                            testID="profile-section-unavailable"
+                                                            style={styles.modelMenuSection}
+                                                        >
+                                                            {t('agentInput.profile.unavailable')}
+                                                        </Text>
+                                                        {profileGroups.unavailable.map(renderProfileOption)}
+                                                    </>
+                                                )}
                                                 <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginHorizontal: 20, marginTop: 5 }} />
                                                 <Pressable
                                                     testID="profile-manage"
@@ -1466,7 +1556,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             fontWeight: '600',
                                             ...Typography.default('semiBold'),
                                         }}>
-                                            {props.agentType === 'claude' ? t('agentInput.agent.claude') : props.agentType === 'codex' ? t('agentInput.agent.codex') : props.agentType === 'cursor-acp' ? t('agentInput.agent.cursorAcp') : props.agentType === 'cursor' ? t('agentInput.agent.cursor') : props.agentType === 'agy' ? t('agentInput.agent.agy') : t('agentInput.agent.gemini')}
+                                            {props.agentType === 'claude' ? t('agentInput.agent.claude') : props.agentType === 'codex' ? t('agentInput.agent.codex') : props.agentType === 'cursor' ? t('agentInput.agent.cursor') : props.agentType === 'agy' ? t('agentInput.agent.agy') : t('agentInput.agent.gemini')}
                                         </Text>
                                     </Pressable>
                                 )}

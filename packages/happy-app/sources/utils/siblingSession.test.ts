@@ -122,7 +122,7 @@ describe('siblingSession', () => {
         });
     });
 
-    it('resolves a home-relative path and carries cursor initial modes', () => {
+    it('resolves a home-relative path and carries cursor initial modes for a historical ACP Cursor chat', () => {
         const session = makeSession(
             {
                 path: '~/Projects/app',
@@ -137,7 +137,8 @@ describe('siblingSession', () => {
         );
         const options = buildSiblingSpawnOptions(session, []);
         expect(options.directory).toBe('/Users/me/Projects/app');
-        expect(options.agent).toBe('cursor-acp');
+        // The incomplete Cursor ACP branch was removed; its chats continue as native Cursor.
+        expect(options.agent).toBe('cursor');
         expect(options.environmentVariables).toMatchObject({
             HAPPY_CURSOR_INITIAL_PERMISSION_MODE: 'plan',
             HAPPY_CURSOR_INITIAL_MODEL: 'auto',

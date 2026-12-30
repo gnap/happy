@@ -1,9 +1,9 @@
 import { AIBackendProfile, effectiveProfileAgent, validateProfileForAgent } from './settings';
 
 /** The agent names a profile's `compatibility` map is keyed by. */
-export type ProfileAgent = 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
+export type ProfileAgent = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
 
-/** The agents a profile can be assigned to. Cursor covers `cursor-acp`; a profile serves one. */
+/** The agents a profile can be assigned to. A profile serves one. */
 export const PROFILE_AGENTS = ['claude', 'codex', 'cursor', 'gemini', 'agy'] as const;
 export type ProfileAgentChoice = typeof PROFILE_AGENTS[number];
 
@@ -59,9 +59,10 @@ export function agentKindFromFlavor(flavor: string | null | undefined): ProfileA
             return 'agy';
         case 'cursor':
             return 'cursor';
+        // Historical ACP Cursor sessions read as the native Cursor harness.
         case 'cursor-acp':
         case 'acp-cursor':
-            return 'cursor-acp';
+            return 'cursor';
         default:
             return undefined;
     }
@@ -453,7 +454,7 @@ export function getAllEnvProfiles(customProfiles: AIBackendProfile[]): AIBackend
 
 export function getProfilesForAgent(
     customProfiles: AIBackendProfile[],
-    agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent' | undefined,
+    agent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'happy-agent' | undefined,
 ): AIBackendProfile[] {
     const all = getAllEnvProfiles(customProfiles);
     if (!agent) {
