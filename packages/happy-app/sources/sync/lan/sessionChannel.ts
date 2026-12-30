@@ -8,7 +8,7 @@ import { getLanCredential, invalidateLanCredential } from './credentials';
 import { log } from '@/log';
 import { decryptLanEntries, decryptLanHistory, type DecryptedLanEntry } from './history';
 
-import type { DaemonRoute, LanSessionSummary } from './types';
+import type { DaemonRoute, LanSessionSummary, LanSnapshotKnownVersions } from './types';
 import type { HealthRecorder } from '../channels/execute';
 
 /**
@@ -212,6 +212,12 @@ export async function listSessionsOverLan(options: {
     /** Where each attempt's outcome is recorded, so the next caller starts from what this one learned. */
     recorder?: HealthRecorder;
     /**
+     * State versions this device already holds for a machine, sent with the roster request so the
+     * daemon only includes changed metadata/agentState. Older daemons ignore the POST and the
+     * client falls back to the full GET.
+     */
+    knownFor?: (machineId: string) => LanSnapshotKnownVersions | undefined;
+    /**
      * LAN addresses that may become available while the relay requests are in flight.
      *
      * A cold start begins the roster before any LAN socket is live. The relay query for the local
@@ -296,7 +302,7 @@ export async function listSessionsOverLan(options: {
                 if (!machineKey) return;
                 try {
                     const { token } = await getLanCredential(machine.baseUrl, machineKey);
-                    const list = await fetchSessions(machine.baseUrl, token);
+                    const list = await fetchSessions(machine.baseUrl, token, options.knownFor?.(machine.machineId));
                     recordLanAnswer({ machineId: machine.machineId, via: 'lan', baseUrl: machine.baseUrl, ...list });
                 } catch {
                     // This daemon refused or dropped; the relay (or another machine) may still answer.
@@ -318,7 +324,7 @@ export async function listSessionsOverLan(options: {
                     if (lanAnswered.has(held.machineId)) return;
                     try {
                         const { token } = await getLanCredential(baseUrl, machineKey);
-                        const list = await fetchSessions(baseUrl, token);
+                        const list = await fetchSessions(baseUrl, token, options.knownFor?.(held.machineId));
                         options.recorder?.succeeded(held.machineId, 'lan', baseUrl);
                         recordLanAnswer({ machineId: held.machineId, via: 'lan', baseUrl, ...list });
                         return;
@@ -376,7 +382,7 @@ export async function listSessionsOverLan(options: {
         const relayTask = (async (): Promise<RosterAnswer | null> => {
             try {
                 const { token } = await getLanCredential(relay.baseUrl, machineKey);
-                const list = await fetchSessions(relay.baseUrl, token);
+                const list = await fetchSessions(relay.baseUrl, token, options.knownFor?.(relay.machineId));
                 if (settled) return null;
                 settled = true;
                 return { machineId: relay.machineId, via: 'relay', baseUrl: relay.baseUrl, ...list };
@@ -399,7 +405,7 @@ export async function listSessionsOverLan(options: {
                     if (settled || lanAnswered.has(relay.machineId)) return null;
                     try {
                         const { token } = await getLanCredential(baseUrl, machineKey);
-                        const list = await fetchSessions(baseUrl, token);
+                        const list = await fetchSessions(baseUrl, token, options.knownFor?.(relay.machineId));
                         if (settled) return null;
                         settled = true;
                         options.recorder?.succeeded(relay.machineId, 'lan', baseUrl);

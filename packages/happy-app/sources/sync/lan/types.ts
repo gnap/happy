@@ -87,6 +87,12 @@ export type SessionDivergence = {
     blocked?: boolean;
 };
 
+/** Versions of metadata/agentState a reader already holds, keyed by any session address. */
+export type LanSnapshotKnownVersions = Record<string, {
+    metadataVersion?: number;
+    agentStateVersion?: number;
+}>;
+
 export type LanSessionSummary = {
     /**
      * The server's id for the session, absent until the session has registered.

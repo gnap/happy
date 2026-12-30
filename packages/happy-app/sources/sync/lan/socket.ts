@@ -1,6 +1,7 @@
 import { lanProofFor } from './client';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
 import type { SocketLike } from './relayHub';
+import type { LanSnapshotKnownVersions } from './types';
 import { bump } from '@/sync/metrics';
 
 /**
@@ -33,10 +34,7 @@ type LanSocketFrame = {
 /** An upgrade that has not completed by now is not going to be useful this tick. */
 const LAN_SOCKET_OPEN_TIMEOUT_MS = 5_000;
 
-export type LanSnapshotKnownVersions = Record<string, {
-    metadataVersion?: number;
-    agentStateVersion?: number;
-}>;
+export type { LanSnapshotKnownVersions } from './types';
 
 export type LanSocketHandle = {
     baseUrl: string;
