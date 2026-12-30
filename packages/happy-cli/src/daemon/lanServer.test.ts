@@ -218,6 +218,7 @@ let archiveHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
 let server: LanServerHandle | null = null;
 /** What a socket reader should be handed on connect; mutable so one test can set it. */
 let snapshot: Array<{ event: 'update' | 'ephemeral'; payload: unknown }> = [];
+let snapshotKnownSeen: unknown;
 let memoryHandler: LanServerOptions['memory'];
 /** The machine record served by `/lan/machine`; unset by default, like a daemon from before the route. */
 let machineInfo: LanServerOptions['getMachine'];
@@ -286,7 +287,10 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
             controlled.push({ sessionId, method, params });
             return true;
         },
-        getSnapshot: () => snapshot,
+        getSnapshot: (known) => {
+            snapshotKnownSeen = known;
+            return snapshot;
+        },
         // A daemon that cannot check a proof refuses the routes that need one rather than accepting
         // them on the machine key alone, so the check is part of the surface these tests exercise.
         accountProof: {
@@ -1188,6 +1192,37 @@ describe('lanServer read-only API', () => {
             snapshot = [];
 
             expect(JSON.parse(first)).toEqual({ event: 'update', payload: envelope });
+        });
+
+        it('waits for a deferred reader to say what it already holds before replaying state', async () => {
+            await start();
+            const envelope = { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 1 };
+            snapshot = [{ event: 'update', payload: envelope }];
+            snapshotKnownSeen = undefined;
+            const { nonce } = await (await fetch(url('/lan/challenge'), { method: 'POST' })).json() as { nonce: string };
+            const socket = new WebSocket(
+                `ws://127.0.0.1:${server!.port}/lan/socket?nonce=${encodeURIComponent(nonce)}&proof=${encodeURIComponent(lanProofFor(SECRET, nonce))}&snapshot=deferred`,
+            );
+            const received: string[] = [];
+            socket.addEventListener('message', (event) => received.push(String(event.data)));
+            await new Promise<void>((resolve, reject) => {
+                socket.addEventListener('open', () => resolve());
+                socket.addEventListener('close', () => reject(new Error('socket refused')));
+            });
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            expect(received).toEqual([]);
+            expect(snapshotKnownSeen).toBeUndefined();
+
+            socket.send(JSON.stringify({
+                event: 'snapshot',
+                payload: { known: { 'sess-1': { metadataVersion: 4, agentStateVersion: 2 } } },
+            }));
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            socket.close();
+            snapshot = [];
+
+            expect(received.map((raw) => JSON.parse(raw))).toEqual([{ event: 'update', payload: envelope }]);
+            expect(snapshotKnownSeen).toEqual({ 'sess-1': { metadataVersion: 4, agentStateVersion: 2 } });
         });
 
         it('ignores a frame that is not a send, and a send that is missing fields', async () => {

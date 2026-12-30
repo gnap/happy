@@ -85,6 +85,7 @@ import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
 import { directoryRows, type DirectorySession } from './relay/directory';
+import { filterLanSnapshotState, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { buildSessionScopeUnitName, resolveSessionScopeMode, scopeUnitFromProcCgroup, signalSession, spawnHappyCLIInSessionScope } from './linux/sessionScope';
 
 /**
@@ -5110,7 +5111,7 @@ export async function startDaemon(): Promise<void> {
               };
             },
             port: configuration.lanPort,
-            getSnapshot: () => {
+            getSnapshot: (known?: LanSnapshotKnownVersions) => {
               // The mirror is keyed by the address readers use, which for a local-first session
               // is the uid even after the server names it. Collecting only `happySessionId`
               // made the snapshot prune exactly those rows, so a connecting reader lost the
@@ -5128,16 +5129,22 @@ export async function startDaemon(): Promise<void> {
                   lanSessionState.delete(id);
                   continue;
                 }
-                const { activity, ...stateOnly } = state;
-                frames.push({
-                  event: 'update',
-                  payload: {
-                    id: `lan-${++lanEventCounter}`,
-                    seq: 0,
-                    body: { t: 'update-session', id, ...stateOnly },
-                    createdAt: Date.now(),
-                  },
-                });
+                const { activity } = state;
+                // A reader that told us which versions it already holds gets only what moved.
+                // Nothing left to send means no update frame at all; its activity, when present,
+                // is still delivered as the tiny ephemeral below.
+                const stateToSend = filterLanSnapshotState(state, known?.[id]);
+                if (stateToSend.metadata || stateToSend.agentState) {
+                  frames.push({
+                    event: 'update',
+                    payload: {
+                      id: `lan-${++lanEventCounter}`,
+                      seq: 0,
+                      body: { t: 'update-session', id, ...stateToSend },
+                      createdAt: Date.now(),
+                    },
+                  });
+                }
                 // The activity is an ephemeral on the live channel, so a late reader gets it in
                 // the same shape and the App's existing handler applies it unchanged.
                 if (activity) {

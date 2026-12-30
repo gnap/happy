@@ -31,6 +31,7 @@ import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import { legacyLifecycleEnabled } from './legacySurface';
+import { parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
 import {
   handleMemoryV0Assertion,
@@ -583,7 +584,7 @@ export type LanServerOptions = {
    * A reader that joins after a session changed its state would otherwise never see that change:
    * the live mirror only carries what happens while it is listening.
    */
-  getSnapshot?: () => Array<{ event: 'update' | 'ephemeral'; payload: unknown }>;
+  getSnapshot?: (known?: LanSnapshotKnownVersions) => Array<{ event: 'update' | 'ephemeral'; payload: unknown }>;
   /** Defaults to all interfaces. See the binding caveat in the module docs. */
   host?: string;
   /** Defaults to 0 — the OS assigns one, and mDNS advertises it. */
@@ -3147,8 +3148,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
 
     subscribers.add(socket);
     logger.debug('[lan] socket reader connected', { readers: subscribers.size });
-    for (const frame of opts.getSnapshot?.() ?? []) {
-      socket.send(JSON.stringify(frame));
+    // A reader that can tell us what it already holds asks after the open with a `snapshot`
+    // frame, so the daemon does not push the full mirrored state twice on every reconnect.
+    // Older clients do not ask and keep receiving the immediate snapshot below.
+    const deferredSnapshot = (request.query as { snapshot?: string }).snapshot === 'deferred';
+    if (!deferredSnapshot) {
+      for (const frame of opts.getSnapshot?.() ?? []) {
+        socket.send(JSON.stringify(frame));
+      }
     }
     socket.on('close', (code: number, reason: Buffer) => {
       subscribers.delete(socket);
@@ -3199,6 +3206,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       // path, not a quiet one.
       if (frame.event === 'ping') {
         socket.send(JSON.stringify({ event: 'pong' }));
+        return;
+      }
+      if (frame.event === 'snapshot') {
+        const payload = frame.payload as { known?: unknown } | undefined;
+        const known = parseLanSnapshotKnown(payload?.known);
+        for (const snapshotFrame of opts.getSnapshot?.(known) ?? []) {
+          socket.send(JSON.stringify(snapshotFrame));
+        }
         return;
       }
       if (frame.event !== 'send' || typeof frame.payload !== 'object' || frame.payload === null) {
