@@ -23,6 +23,7 @@ import Animated, {
     type AnimatedStyle,
     type SharedValue,
 } from 'react-native-reanimated';
+import { splitShimmerTextStyle } from './shimmerTextStyle';
 
 export type ShimmerTextProps = {
     children: React.ReactNode;
@@ -35,23 +36,8 @@ export type ShimmerTextProps = {
     highlightColor?: string;
 };
 
-const LAYOUT_KEYS = [
-    'flex', 'flexGrow', 'flexShrink', 'flexBasis', 'alignSelf',
-    'width', 'minWidth', 'maxWidth', 'height', 'minHeight', 'maxHeight',
-    'margin', 'marginHorizontal', 'marginVertical', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight',
-] as const;
-
 function splitStyle(style: StyleProp<TextStyle>): { layout: ViewStyle; text: TextStyle } {
-    const flat = (StyleSheet.flatten(style) ?? {}) as TextStyle & ViewStyle;
-    const layout: Record<string, unknown> = {};
-    const text: Record<string, unknown> = { ...flat };
-    for (const key of LAYOUT_KEYS) {
-        if (key in text) {
-            layout[key] = text[key];
-            delete text[key];
-        }
-    }
-    return { layout: layout as ViewStyle, text: text as TextStyle };
+    return splitShimmerTextStyle(StyleSheet.flatten(style));
 }
 
 function parseColor(value: string): [number, number, number] | null {
@@ -147,7 +133,7 @@ const MAC_SLICES = [
  */
 function MacShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
     const { theme } = useUnistyles();
-    const { layout, text } = React.useMemo(() => splitStyle(style), [style]);
+    const { layout, text } = React.useMemo(() => splitStyle(style), [style, theme]);
     const [width, setWidth] = React.useState(0);
     const progress = React.useRef(new RNAnimated.Value(0)).current;
     const duration = durationMs ?? 1600;
@@ -234,7 +220,7 @@ function MacShimmerText({ children, style, numberOfLines, testID, durationMs, hi
 
 function ReanimatedShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
     const { theme } = useUnistyles();
-    const { layout, text } = React.useMemo(() => splitStyle(style), [style]);
+    const { layout, text } = React.useMemo(() => splitStyle(style), [style, theme]);
     const [width, setWidth] = React.useState(0);
     const progress = useSharedValue(0);
     const duration = durationMs ?? 1600;

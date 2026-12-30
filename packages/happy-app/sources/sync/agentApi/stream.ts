@@ -116,10 +116,9 @@ export class AgentApiEventStream {
         this.closed = true;
         this.attemptSeq += 1;
         this.clearTimers();
+        this.cancelActiveReader();
         this.abortController?.abort();
         this.abortController = null;
-        try { void this.reader?.cancel(); } catch { /* already closed */ }
-        this.reader = null;
         this.setState('closed');
     }
 
@@ -130,11 +129,30 @@ export class AgentApiEventStream {
         // rejection must not schedule a retry that fights the fresh connection.
         this.attemptSeq += 1;
         this.clearTimers();
+        this.cancelActiveReader();
         this.abortController?.abort();
         this.abortController = null;
-        this.reader = null;
         this.attempt = 0;
         this.beginAttempt();
+    }
+
+    /**
+     * Cancel the active body reader without leaving its Promise unhandled.
+     *
+     * Expo's fetch errors the response stream when its AbortSignal fires. Cancelling a reader on
+     * an already-errored stream rejects with that stored AbortError, so a bare
+     * `void reader.cancel()` reported one uncaught rejection per stream close. Cancel before
+     * aborting the request, and swallow a late rejection in either case.
+     */
+    private cancelActiveReader(): void {
+        const reader = this.reader;
+        this.reader = null;
+        if (!reader) return;
+        try {
+            void reader.cancel().catch(() => { /* stream already errored or closed */ });
+        } catch {
+            /* already closed */
+        }
     }
 
     private get lastEventId(): string | null {
@@ -203,6 +221,7 @@ export class AgentApiEventStream {
         this.closed = true;
         this.attemptSeq += 1;
         this.clearTimers();
+        this.cancelActiveReader();
         this.abortController?.abort();
         this.abortController = null;
         this.setState('unsupported');
@@ -309,6 +328,7 @@ export class AgentApiEventStream {
         } finally {
             if (this.reader === reader) this.reader = null;
             try { await reader.cancel(); } catch { /* already closed */ }
+            try { reader.releaseLock(); } catch { /* lock already released */ }
             if (this.abortController === controller) {
                 this.abortController = null;
                 this.clearIdleTimer();

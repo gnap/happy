@@ -2761,7 +2761,7 @@ class Sync {
         // via WebSocket). Without this, a message arriving within the 30s cooldown
         // window would be silently dropped with no path to recovery.
         const now = Date.now();
-        if (!force && !this._forceFullRefreshPending && now - this.lastSessionRefreshAt < Sync.SESSION_REFRESH_COOLDOWN_MS) {
+        if (!force && now - this.lastSessionRefreshAt < Sync.SESSION_REFRESH_COOLDOWN_MS) {
             log.log(`⏱️ fetchSessions: skipped — cooldown (${now - this.lastSessionRefreshAt}ms since last)`);
             return;
         }
@@ -2858,7 +2858,14 @@ class Sync {
                 log.log(`📥 fetchSessions: GET ${API_ENDPOINT}/v2/sessions?${qs}`);
                 const fetchStart = performance.now();
                 const bodyController = new AbortController();
-                const bodyDeadline = setTimeout(() => bodyController.abort(), 30_000);
+                // A full session list is ~1.1MB and takes 18–30s to arrive on a phone; the
+                // ordinary 30s budget aborted healthy bodies, which left the pending full
+                // refresh set and turned every reconnect into another huge GET. Use the same
+                // platform-scaled budget as instrumentedFetch for the response body.
+                const bodyDeadline = setTimeout(
+                    () => bodyController.abort(),
+                    30_000 * getIosNativeNetworkTimeoutMultiplier(),
+                );
                 try {
                     const response = await this.instrumentedFetch(`${API_ENDPOINT}/v2/sessions?${qs}`, {
                         headers: {
@@ -3055,7 +3062,13 @@ class Sync {
             // should clear the flag — the stale in-flight fetch must not overwrite
             // the delta base or the flag.
             if (this._forceFullRefreshPending) {
-                if (!fullRefresh) return; // stale fetch: don't overwrite anything
+                if (!fullRefresh) {
+                    // This delta fetch began before the pending full refresh was requested.
+                    // Let the queued follow-up start without waiting out the cooldown that
+                    // this fetch's own start timestamp would otherwise impose.
+                    this.lastSessionRefreshAt = 0;
+                    return; // stale fetch: don't overwrite anything
+                }
                 this._forceFullRefreshPending = false; // real full refresh succeeded
             }
             this.lastSessionRefreshNonDeltaAt = Date.now();

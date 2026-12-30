@@ -21,16 +21,28 @@ export async function readResponseTextCooperatively(response: Response): Promise
     }
     const decoder = new TextDecoder();
     let text = '';
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) {
-            break;
+    let finished = false;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+                finished = true;
+                break;
+            }
+            if (value) {
+                text += decoder.decode(value, { stream: true });
+            }
+            await yieldTask();
         }
-        if (value) {
-            text += decoder.decode(value, { stream: true });
+        text += decoder.decode();
+        return { text, streamed: true };
+    } finally {
+        // On an aborted body the reader is left locked and the native request keeps unwinding
+        // unless we release it here. Cancel may itself reject with the stream's stored AbortError;
+        // swallow that so cleanup cannot become a second unhandled rejection.
+        if (!finished) {
+            try { await reader.cancel(); } catch { /* stream already errored */ }
         }
-        await yieldTask();
+        try { reader.releaseLock(); } catch { /* lock already released */ }
     }
-    text += decoder.decode();
-    return { text, streamed: true };
 }
