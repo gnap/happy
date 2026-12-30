@@ -31,6 +31,7 @@ const { state } = vi.hoisted(() => ({
         failOnceRequests: 0,
         realForeignHarnesses: false,
         usageObservations: [] as any[],
+        providerSessionOptions: [] as any[],
     },
 }));
 
@@ -162,7 +163,7 @@ vi.mock('./foreignHarnesses', async (importOriginal) => {
 });
 
 import { runHappyAgent } from './runHappyAgent';
-import { forwardAgentApiEventToDaemon, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, listDaemonProfiles, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -186,6 +187,7 @@ class FakeProvider extends BaseProvider {
     }
 
     async session(id: string, options: any): Promise<BaseSession> {
+        state.providerSessionOptions.push(options);
         return new FakeBaseSession(id, options, this.onRun);
     }
 }
@@ -765,6 +767,7 @@ describe('runHappyAgent integration', () => {
         state.foreignEnvCalls = [];
         state.realForeignHarnesses = false;
         state.usageObservations = [];
+        state.providerSessionOptions = [];
         vi.mocked(resolveDaemonProfile).mockReset();
         vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
         state.foreignHarnesses = [];
@@ -1197,6 +1200,22 @@ describe('runHappyAgent integration', () => {
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-explicit-fallback');
         expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('vault-main');
         expect(vi.mocked(notifyDaemonSessionStarted).mock.calls.at(-1)?.[1]).toMatchObject({ profileId: 'vault-main' });
+    });
+
+    it('refreshes daemon vault profile names before building the create_agent tool description', async () => {
+        vi.mocked(listDaemonProfiles).mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return [{ id: 'profile-name-new', name: 'Renamed Profile' }];
+        });
+        startAgent();
+        await waitForReady();
+
+        session.sendUserMessage({ type: 'text', text: 'list profiles now' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'list profiles now:model-a');
+
+        const options = state.providerSessionOptions.at(-1);
+        const createAgent = options?.tools?.find((tool: any) => tool.name === 'create_agent');
+        expect(createAgent?.description).toContain('profile-name-new (Renamed Profile)');
     });
 
     it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {

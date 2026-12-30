@@ -801,7 +801,11 @@ export class ApiMachineClient {
                 status: 'running',
                 pid: process.pid,
                 httpPort: this.machine.daemonState?.httpPort,
-                startedAt: Date.now()
+                startedAt: Date.now(),
+                // Capability, not runtime state: an existing machine record created by an older
+                // CLI does not have it, and without it Apps fall back to sending full profile
+                // env on every message instead of resolving the profile from this daemon's vault.
+                profileIdResolution: true,
             }));
 
 

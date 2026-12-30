@@ -487,12 +487,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
     };
 
-    const refreshVaultProfiles = () => {
-        void listDaemonProfiles().then((profiles) => {
+    const refreshVaultProfiles = async (): Promise<void> => {
+        try {
+            const profiles = await listDaemonProfiles();
             if (profiles) {
                 vaultProfileSummaries = profiles.map((profile) => ({ id: profile.id, name: profile.name }));
+                logger.debug(`[happy-agent] vault profiles refreshed: ${vaultProfileSummaries.map((profile) => `${profile.id.slice(0, 8)} (${profile.name})`).join(', ')}`);
             }
-        }).catch((error) => logger.debug('[happy-agent] could not list vault profiles:', error));
+        } catch (error) {
+            logger.debug('[happy-agent] could not list vault profiles:', error);
+        }
     };
 
     const sendLocalNotice = (text: string) => {
@@ -606,7 +610,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 method: `${session.sessionId}:${rpc.method}`,
                 params: rpc.params ?? '',
             });
-        }, () => session.getPresence(), refreshVaultProfiles,
+        }, () => session.getPresence(), () => { void refreshVaultProfiles(); },
         (request) => agentApiHandler
             ? agentApiHandler(request as AgentApiRequest)
             : Promise.resolve<AgentApiResponse>({ ok: false, error: 'agent api is not ready', reason: 'error' }));
@@ -1116,12 +1120,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     inboxScheduler?.markAccepted();
                 }
             },
-            beforeTurn: (_hookCtx, scope) => {
+            beforeTurn: async (_hookCtx, scope) => {
                 turnAgentState.set(scope.agent.id, { hadInference: false, compacted: false });
                 const route = routeForAgent(scope.agent.id);
                 if (route) {
                     sendEnvelopes(route.target.startTurn());
-                    if (route.main) refreshVaultProfiles();
+                    // The sub-agent tool description is built from this list; refresh before
+                    // inference so a renamed/edited profile is visible on this turn instead of
+                    // trailing one request behind.
+                    if (route.main) await refreshVaultProfiles();
                 }
                 return undefined;
             },
