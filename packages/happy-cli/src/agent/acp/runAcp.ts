@@ -360,39 +360,47 @@ function flattenSelectOptions(options: unknown): AcpSelectableOption[] {
   return flattened;
 }
 
+function matchesConfigCategoryFallback(
+  option: SessionConfigOption,
+  category: 'mode' | 'model' | 'thought_level',
+): boolean {
+  const id = normalizeComparable(option.id);
+  const name = normalizeComparable(option.name);
+  const tokens = (value: string) => value.split(/[^a-z0-9]+/).filter(Boolean);
+  const hasToken = (words: readonly string[]) =>
+    tokens(id).some((token) => words.includes(token))
+    || tokens(name).some((token) => words.includes(token));
+
+  if (category === 'model') {
+    return hasToken(['model', 'models']);
+  }
+  if (category === 'thought_level') {
+    return hasToken(['thought', 'thoughts', 'effort', 'efforts', 'reasoning']);
+  }
+  return hasToken(['mode', 'modes', 'permission', 'permissions']);
+}
+
 function extractConfigSelector(
   configOptions: SessionConfigOption[],
   category: 'mode' | 'model' | 'thought_level',
 ): AcpConfigSelector | null {
-  const optionMatchesCategory = (option: SessionConfigOption): boolean => {
-    if (option.category === category) {
-      return true;
-    }
-    // Some ACP providers omit category; fallback to id/name heuristics.
-    const id = normalizeComparable(option.id);
-    const name = normalizeComparable(option.name);
-    if (category === 'model') {
-      return id.includes('model') || name.includes('model');
-    }
-    if (category === 'thought_level') {
-      const matchesEffort = (value: string) =>
-        value.includes('thought') || value.includes('effort') || value.includes('reasoning');
-      return matchesEffort(id) || matchesEffort(name);
-    }
-    return id.includes('mode') || id.includes('permission') || name.includes('mode') || name.includes('permission');
-  };
+  const selectable = configOptions.filter((option) => option.type === 'select');
 
-  for (const option of configOptions) {
-    if (option.type !== 'select' || !optionMatchesCategory(option)) {
-      continue;
-    }
-    return {
-      configId: option.id,
-      currentCode: option.currentValue,
-      options: flattenSelectOptions(option.options),
-    };
+  // Prefer an explicit category match before any heuristic. Providers such as Antigravity
+  // publish `model` before `mode`; a substring heuristic like `"model".includes("mode")` would
+  // otherwise select the model option as the permission-mode selector.
+  const exact = selectable.find((option) => option.category === category);
+  const option = exact ?? selectable.find((candidate) =>
+    !candidate.category && matchesConfigCategoryFallback(candidate, category),
+  );
+  if (!option) {
+    return null;
   }
-  return null;
+  return {
+    configId: option.id,
+    currentCode: option.currentValue,
+    options: flattenSelectOptions(option.options),
+  };
 }
 
 function normalizeComparable(value: string): string {
@@ -631,6 +639,7 @@ export interface RunAcpOptions {
 
 export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const verbose = opts.verbose === true;
+  const isAntigravity = opts.agentName === 'agy' || opts.agentName === 'antigravity';
   // When daemon restarts an acp-cursor session, it passes --resume-session-tag so we
   // reconnect to the same server session instead of creating a new one.
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
@@ -834,6 +843,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let permissionHandler: GenericAcpPermissionHandler;
   /** Re-seeds Antigravity activity state after local-first adoption (see below). */
   let resetAntigravityState: ((target: ApiSessionClient) => void) | null = null;
+  /** Restores the last chosen permission mode when an existing session is adopted. */
+  let restorePermissionModeFromMetadata: ((target: ApiSessionClient) => void) | null = null;
   // Forward reference so onSessionSwap can re-register the callback on the new session.
   let userMessageHandler: ((message: UserMessage) => void) | null = null;
   /**
@@ -894,6 +905,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       reportSessionToDaemon(newSession.sessionId);
       startLanSocket();
       resetAntigravityState?.(newSession);
+      restorePermissionModeFromMetadata?.(newSession);
       if (reportToDaemonInterval === null) {
         reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
       }
@@ -906,7 +918,6 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
   }
 
-  const isAntigravity = opts.agentName === 'agy' || opts.agentName === 'antigravity';
   const publishSubagent = (record: import('./AcpSessionManager').AcpSubagentSnapshot) => {
     session.updateSubagent({
       id: record.id,
@@ -977,6 +988,54 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let sawSlashCommands = false;
   let sawModes = false;
   let sawModels = false;
+
+  /**
+   * Antigravity's `yolo` and `safe-yolo` are Happy-level modes put on top of ACP's
+   * `accept-edits`. They must survive ACP's config updates and process restarts, because the
+   * native config can only report `accept-edits`.
+   */
+  const virtualPermissionModeForMetadata = (mode: string | undefined): 'yolo' | 'safe-yolo' | undefined => {
+    if (!isAntigravity) return undefined;
+    const normalized = mode?.trim().toLowerCase();
+    if (normalized === 'yolo') return 'yolo';
+    if (normalized === 'safe-yolo') return 'safe-yolo';
+    return undefined;
+  };
+
+  const persistPermissionModeMetadata = (mode: string): void => {
+    if (!isAntigravity) return;
+    void session.updateMetadata((currentMetadata) =>
+      currentMetadata.currentOperatingModeCode === mode
+        ? currentMetadata
+        : { ...currentMetadata, currentOperatingModeCode: mode },
+    ).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist permission mode:`, error));
+  };
+
+  const persistEffectivePermissionMode = (requestedMode: string, nativeMode: string | undefined): void => {
+    const displayMode = virtualPermissionModeForMetadata(requestedMode) ?? virtualPermissionModeForMetadata(nativeMode) ?? nativeMode;
+    if (displayMode) {
+      persistPermissionModeMetadata(displayMode);
+    }
+  };
+
+  const withActiveVirtualPermissionMode = (metadata: Metadata): Metadata => {
+    const virtual = virtualPermissionModeForMetadata(currentPermissionMode);
+    if (!virtual || metadata.currentOperatingModeCode === virtual) {
+      return metadata;
+    }
+    return { ...metadata, currentOperatingModeCode: virtual };
+  };
+
+  const restorePermissionMode = (target: ApiSessionClient): void => {
+    if (!isAntigravity || currentPermissionMode !== undefined) return;
+    const stored = target.getMetadata?.()?.currentOperatingModeCode;
+    if (typeof stored === 'string' && stored.trim().length > 0) {
+      currentPermissionMode = stored.trim();
+      logger.debug(`[${opts.agentName}] Restored permission mode from session metadata: ${currentPermissionMode}`);
+    }
+  };
+  restorePermissionModeFromMetadata = restorePermissionMode;
+  restorePermissionModeFromMetadata(session);
 
   const bridgeTurns = createBridgeTurnDeduper();
   let bridgeAdapter: BridgeSessionAdapter | null = null;
@@ -1177,6 +1236,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         return;
       }
       if (resolved === modeSelector.currentCode) {
+        persistEffectivePermissionMode(requestedMode, resolved);
         return;
       }
       const switched =
@@ -1185,6 +1245,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           : false;
       if (switched) {
         modeSelector.currentCode = resolved;
+        persistEffectivePermissionMode(requestedMode, resolved);
         return;
       }
     }
@@ -1207,6 +1268,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       return;
     }
     if (resolvedLegacyMode === legacyModes.currentModeId) {
+      persistEffectivePermissionMode(requestedMode, resolvedLegacyMode);
       return;
     }
 
@@ -1219,6 +1281,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         ...legacyModes,
         currentModeId: resolvedLegacyMode,
       };
+      persistEffectivePermissionMode(requestedMode, resolvedLegacyMode);
     }
   };
 
@@ -1379,9 +1442,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           }
         }
         session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { configOptions }),
+          withActiveVirtualPermissionMode(
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { configOptions }),
+          ),
         );
-        if (opts.agentName === 'cursor' && currentPermissionMode && !appliedInitialPermissionMode) {
+        if ((opts.agentName === 'cursor' || isAntigravity) && currentPermissionMode && !appliedInitialPermissionMode) {
           appliedInitialPermissionMode = true;
           void switchPermissionModeIfRequested(currentPermissionMode);
         }
@@ -1404,9 +1469,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           }
         }
         session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { modes }),
+          withActiveVirtualPermissionMode(
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { modes }),
+          ),
         );
-        if (opts.agentName === 'cursor' && currentPermissionMode && !appliedInitialPermissionMode) {
+        if ((opts.agentName === 'cursor' || isAntigravity) && currentPermissionMode && !appliedInitialPermissionMode) {
           appliedInitialPermissionMode = true;
           void switchPermissionModeIfRequested(currentPermissionMode);
         }
@@ -1456,7 +1523,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           };
         }
         session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { currentModeId }),
+          withActiveVirtualPermissionMode(
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { currentModeId }),
+          ),
         );
       }
     }

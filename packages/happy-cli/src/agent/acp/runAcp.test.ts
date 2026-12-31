@@ -8,9 +8,11 @@ const mocks = vi.hoisted(() => {
   let userMessageHandler: ((message: any) => void) | null = null;
   let killHandler: (() => Promise<void>) | null = null;
   let agentState: Record<string, unknown> = {};
+  let sessionMetadata: Record<string, unknown> | null = null;
 
   const mockSession = {
     sessionId: 'session-1',
+    getMetadata: vi.fn(() => sessionMetadata),
     onUserMessage: vi.fn((handler: (message: any) => void) => {
       userMessageHandler = handler;
     }),
@@ -74,6 +76,7 @@ const mocks = vi.hoisted(() => {
     mockReportLanDelivery: vi.fn(),
     getAgentState: () => agentState,
     resetAgentState: () => { agentState = {}; },
+    setSessionMetadata: (metadata: Record<string, unknown> | null) => { sessionMetadata = metadata; },
     mockLoggerDebug: vi.fn(),
     mockConsoleLog: vi.spyOn(console, 'log').mockImplementation(() => {}),
     sessionHandlers,
@@ -255,6 +258,7 @@ describe('runAcp', () => {
     mocks.setUserMessageHandler(null);
     mocks.setKillHandler(null);
     mocks.resetAgentState();
+    mocks.setSessionMetadata(null);
     mocks.backendState.listeners = [];
     mocks.backendState.prompts = [];
     mocks.backendState.setConfigOptionCalls = [];
@@ -969,6 +973,324 @@ describe('runAcp', () => {
       role: 'user',
       content: { type: 'text', text: 'Edit this' },
       meta: { permissionMode: 'safe-yolo' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+    ]);
+  });
+
+  it('selects Antigravity mode even when model config option is listed first', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'gemini-4-neon',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'thought_level',
+              name: 'Thinking Level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'default',
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'accept-edits', name: 'Accept edits' },
+                { value: 'plan', name: 'Plan' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Edit this' },
+      meta: { permissionMode: 'acceptEdits', model: 'gemini-4-carbon' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+      { configId: 'model', value: 'gemini-4-carbon' },
+    ]);
+  });
+
+  it('persists Antigravity yolo in metadata and does not let native accept-edits overwrite it', async () => {
+    const configOptions = [
+      {
+        type: 'select',
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+        ],
+      },
+      {
+        type: 'select',
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: { configOptions },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Run freely' },
+      meta: { permissionMode: 'yolo' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    const metadataHandlers = () => mocks.mockSession.updateMetadata.mock.calls.map((call: any[]) => call[0]);
+    const applyMetadata = () => {
+      let metadata: Record<string, unknown> = {
+        path: '/repo',
+        host: 'host',
+        homeDir: '/home/user',
+        happyHomeDir: '/home/user/.happy',
+        happyLibDir: '/repo/.happy/lib',
+        happyToolsDir: '/repo/.happy/tools',
+      };
+      for (const handler of metadataHandlers()) {
+        metadata = handler(metadata);
+      }
+      return metadata;
+    };
+
+    await vi.waitFor(() => {
+      expect(applyMetadata().currentOperatingModeCode).toBe('yolo');
+    });
+
+    for (const listener of mocks.backendState.listeners) {
+      listener({
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: configOptions.map((option) =>
+            option.id === 'mode' ? { ...option, currentValue: 'accept-edits' } : option,
+          ),
+        },
+      });
+    }
+
+    expect(applyMetadata().currentOperatingModeCode).toBe('yolo');
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+    ]);
+  });
+
+  it.each(['yolo', 'safe-yolo'] as const)(
+    'restores Antigravity %s permission mode from session metadata after restart',
+    async (restoredMode) => {
+      mocks.setSessionMetadata({ currentOperatingModeCode: restoredMode });
+      mocks.backendState.startSessionMessages = [
+        {
+          type: 'event',
+          name: 'config_options_update',
+          payload: {
+            configOptions: [
+              {
+                type: 'select',
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                ],
+              },
+              {
+                type: 'select',
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                currentValue: 'default',
+                options: [
+                  { value: 'default', name: 'Default' },
+                  { value: 'accept-edits', name: 'Accept edits' },
+                  { value: 'plan', name: 'Plan' },
+                ],
+              },
+            ],
+          },
+        },
+      ];
+
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.setConfigOptionCalls).toEqual([
+          { configId: 'mode', value: 'accept-edits' },
+        ]);
+      });
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Continue after restart' },
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(1);
+      });
+
+      let metadata: Record<string, unknown> = {
+        path: '/repo',
+        host: 'host',
+        homeDir: '/home/user',
+        happyHomeDir: '/home/user/.happy',
+        happyLibDir: '/repo/.happy/lib',
+        happyToolsDir: '/repo/.happy/tools',
+      };
+      for (const call of mocks.mockSession.updateMetadata.mock.calls) {
+        metadata = call[0](metadata);
+      }
+      expect(metadata.currentOperatingModeCode).toBe(restoredMode);
+
+      await mocks.getKillHandler()!();
+      await runPromise;
+
+      expect(mocks.backendState.setConfigOptionCalls).toEqual([
+        { configId: 'mode', value: 'accept-edits' },
+      ]);
+    },
+  );
+
+  it('selects uncategorized mode config option without confusing it with model', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'model',
+              name: 'Model',
+              currentValue: 'claude-sonnet',
+              options: [
+                { value: 'claude-sonnet', name: 'Claude Sonnet' },
+                { value: 'claude-opus', name: 'Claude Opus' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'mode',
+              name: 'Mode',
+              currentValue: 'default',
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'accept-edits', name: 'Accept edits' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Edit this' },
+      meta: { permissionMode: 'acceptEdits' },
     });
 
     await vi.waitFor(() => {
