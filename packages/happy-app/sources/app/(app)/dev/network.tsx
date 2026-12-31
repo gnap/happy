@@ -240,9 +240,9 @@ export default React.memo(function NetworkDiagnosticsScreen() {
                 <Item
                     title="Status"
                     subtitle={relay
-                        ? `connected=${relay.connected} · socket=${relay.socketReadyState ?? 'none'} · machines=${relay.machines} · streams=${relay.streams}`
+                        ? `connected=${relay.connected} · socket=${relay.socketReadyState ?? 'none'} · machines=${relay.machines} · streams=${relay.streams} · http=${relay.httpRequests} · sse=${relay.httpStreams}`
                         : 'relay hub not configured'}
-                    detail={relay ? `backoff ${relay.backoff}ms${relay.reconnectScheduled ? ' · retry scheduled' : ''}` : undefined}
+                    detail={relay ? `features ${relay.features.join(', ') || 'none'} · backoff ${relay.backoff}ms${relay.reconnectScheduled ? ' · retry scheduled' : ''}` : undefined}
                     showChevron={false}
                 />
                 <Item

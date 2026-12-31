@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RelayHub, relayHubUrl, relayMachinesUrl, relayOriginOf, type SocketLike } from './relayHub';
+import { fetchThroughDaemonTransport, resetActiveRelayTransportForTests, setActiveRelayTransport } from '../transport/daemonTransport';
+import { AgentApiEventStream } from '../agentApi/stream';
 
 /**
  * A WebSocket the test drives by hand.
@@ -33,17 +35,17 @@ class FakeSocket {
     }
 
     /** The relay accepted the connection, with the directory as a frame (the older shape). */
-    accept(machines: { tag: string; sessions: unknown[] }[] = []): void {
+    accept(machines: { tag: string; sessions: unknown[] }[] = [], features?: string[]): void {
         this.readyState = 1;
         this.onopen?.();
-        this.onmessage?.({ data: JSON.stringify({ t: 'ok', machines }) });
+        this.onmessage?.({ data: JSON.stringify({ t: 'ok', machines, ...(features ? { features } : {}) }) });
     }
 
     /** The relay accepted the connection and serves the directory over HTTP (the newer shape). */
-    acceptHttp(etag: string): void {
+    acceptHttp(etag: string, features?: string[]): void {
         this.readyState = 1;
         this.onopen?.();
-        this.onmessage?.({ data: JSON.stringify({ t: 'ok', etag }) });
+        this.onmessage?.({ data: JSON.stringify({ t: 'ok', etag, ...(features ? { features } : {}) }) });
     }
 
     /** A frame from the relay. */
@@ -62,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    resetActiveRelayTransportForTests();
     vi.unstubAllGlobals();
     vi.useRealTimers();
 });
@@ -115,6 +118,173 @@ describe('relay hub handshake', () => {
         expect(hub.isConnected()).toBe(false);
         FakeSocket.last!.accept();
         expect(hub.isConnected()).toBe(true);
+        hub.close();
+    });
+});
+
+describe('relay hub transport', () => {
+    const tag = 'a'.repeat(32);
+
+    it('negotiates hub HTTP features and carries unary requests over the hub', async () => {
+        const { hub, socket } = hubWith();
+        expect(hub.supportsHttp()).toBe(false);
+        socket.acceptHttp('"v1"', ['hub-http', 'hub-http-stream']);
+        expect(hub.supportsHttp()).toBe(true);
+        expect(hub.supportsHttpStream()).toBe(true);
+        expect(hub.matchesOrigin('https://relay.example')).toBe(true);
+        expect(hub.matchesOrigin('https://other.example')).toBe(false);
+
+        const pending = hub.fetchHttp(tag, '/lan/sessions?x=1', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer t' },
+            body: '{"hello":1}',
+        });
+        await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'http')).toBe(true));
+        const frame = socket.frames().find((item) => item.t === 'http');
+        expect(frame).toMatchObject({
+            tag,
+            path: '/lan/sessions?x=1',
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer t' },
+        });
+        expect(Buffer.from(frame.body, 'base64').toString()).toBe('{"hello":1}');
+        expect(hub.getDiagnostics().httpRequests).toBe(1);
+
+        socket.deliver({
+            t: 'http-res',
+            id: frame.id,
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ ok: true })).toString('base64'),
+        });
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true });
+        expect(hub.getDiagnostics().httpRequests).toBe(0);
+        hub.close();
+    });
+
+    it('multiplexes a streaming response, returns credit, and handles pre-head errors', async () => {
+        const { hub, socket } = hubWith();
+        socket.acceptHttp('"v1"', ['hub-http', 'hub-http-stream']);
+        const pending = hub.openHttpStream(tag, '/v0/events/stream?agentId=a1', {
+            headers: { accept: 'text/event-stream', 'last-event-id': '7' },
+        });
+        await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'stream-open')).toBe(true));
+        const open = socket.frames().find((frame) => frame.t === 'stream-open');
+        expect(open).toMatchObject({
+            tag,
+            path: '/v0/events/stream?agentId=a1',
+            method: 'GET',
+            headers: { accept: 'text/event-stream', 'last-event-id': '7' },
+            credit: 256 * 1024,
+        });
+
+        socket.deliver({
+            t: 'stream-head',
+            id: open.id,
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+        });
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toBe('text/event-stream');
+        const reader = response.body!.getReader();
+        socket.deliver({ t: 'stream-data', id: open.id, d: Buffer.from('hello\n').toString('base64') });
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        expect(new TextDecoder().decode(first.value)).toBe('hello\n');
+        await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'stream-credit')).toBe(true));
+        expect(socket.frames().find((frame) => frame.t === 'stream-credit')).toMatchObject({ id: open.id, n: 6 });
+        socket.deliver({ t: 'stream-end', id: open.id });
+        expect((await reader.read()).done).toBe(true);
+
+        const rejected = hub.openHttpStream(tag, '/agentwire/v1/sessions/s1/events', {
+            headers: { accept: 'text/event-stream' },
+        });
+        await vi.waitFor(() => expect(socket.frames().filter((frame) => frame.t === 'stream-open').length).toBe(2));
+        const second = socket.frames().filter((frame) => frame.t === 'stream-open')[1];
+        socket.deliver({
+            t: 'stream-error',
+            id: second.id,
+            status: 501,
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ error: 'agentwire-sse-unsupported' })).toString('base64'),
+        });
+        const failed = await rejected;
+        expect(failed.status).toBe(501);
+        expect(await failed.json()).toEqual({ error: 'agentwire-sse-unsupported' });
+        hub.close();
+    });
+
+    it('feeds an Agent API SSE reader through the hub stream and returns credit', async () => {
+        const { hub, socket } = hubWith();
+        socket.acceptHttp('"v1"', ['hub-http', 'hub-http-stream']);
+        setActiveRelayTransport(hub);
+        const events: unknown[] = [];
+        const stream = new AgentApiEventStream({
+            baseUrl: `https://relay.example/r/${tag}`,
+            agentId: 'a1',
+            machineKey: new Uint8Array(32),
+            fetchImpl: (input, init) => fetchThroughDaemonTransport(
+                input,
+                init,
+                async () => new Response('direct', { status: 500 }),
+            ),
+            getToken: async () => ({ token: 't1' }),
+            invalidateToken: () => {},
+            onEvent: (event) => events.push(event),
+            reconnectMinMs: 5,
+            reconnectMaxMs: 10,
+            connectTimeoutMs: 200,
+            idleTimeoutMs: 1_000,
+        });
+        try {
+            stream.start();
+            await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'stream-open')).toBe(true));
+            const open = socket.frames().find((frame) => frame.t === 'stream-open');
+            expect(open).toMatchObject({ tag, path: '/v0/events/stream?agentId=a1' });
+            socket.deliver({
+                t: 'stream-head',
+                id: open.id,
+                status: 200,
+                headers: { 'content-type': 'text/event-stream' },
+            });
+            await vi.waitFor(() => expect(stream.getDiagnostics().state).toBe('live'));
+            const frame = 'id: 7\n'
+                + 'event: message.delta\n'
+                + 'data: {"type":"message.delta","cursor":"7","payload":{"agentId":"agent-1","runId":"turn:t1","messageId":"a1","blockIndex":0,"offset":0,"append":"hi"}}\n\n';
+            socket.deliver({
+                t: 'stream-data',
+                id: open.id,
+                d: Buffer.from(frame).toString('base64'),
+            });
+            await vi.waitFor(() => expect(events.length).toBe(1));
+            expect(events[0]).toMatchObject({ type: 'message.delta', cursor: '7', payload: { append: 'hi' } });
+            await vi.waitFor(() => expect(socket.frames().some((item) => item.t === 'stream-credit')).toBe(true));
+            expect(socket.frames().find((item) => item.t === 'stream-credit')).toMatchObject({
+                id: open.id,
+                n: Buffer.byteLength(frame),
+            });
+        } finally {
+            stream.close();
+            hub.close();
+        }
+    });
+
+    it('fails pending hub requests and streams when the hub connection resets', async () => {
+        const { hub, socket } = hubWith();
+        socket.acceptHttp('"v1"', ['hub-http', 'hub-http-stream']);
+        const request = hub.fetchHttp(tag, '/lan/sessions');
+        const stream = hub.openHttpStream(tag, '/agentwire/v1/sessions/s1/events', {
+            headers: { accept: 'text/event-stream' },
+        });
+        await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'stream-open')).toBe(true));
+        socket.close();
+        await expect(request).rejects.toThrow('relay hub closed');
+        await expect(stream).rejects.toThrow('relay hub closed');
+        expect(hub.getDiagnostics().httpRequests).toBe(0);
+        expect(hub.getDiagnostics().httpStreams).toBe(0);
         hub.close();
     });
 });

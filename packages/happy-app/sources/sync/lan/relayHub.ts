@@ -23,6 +23,8 @@
  * Nothing here is a credential.
  */
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { encodeUTF8 } from '@/encryption/text';
 
 /** A machine the relay is holding, and what it published about itself. */
 export type HubMachine = {
@@ -290,9 +292,197 @@ export function relayMachinesUrl(hubUrl: string): string {
     return hubUrl.replace(/\?.*$/, '').replace(/^ws/, 'http').replace(/\/client$/, '') + '/machines';
 }
 
+/** Hub capability names acknowledging that HTTP requests / streaming responses can ride the hub WS. */
+export const RELAY_HUB_HTTP_FEATURE = 'hub-http';
+export const RELAY_HUB_STREAM_FEATURE = 'hub-http-stream';
+/** Must match the relay/daemon SSE credit window for multiplexed stream responses. */
+export const RELAY_HUB_STREAM_WINDOW_BYTES = 256 * 1024;
+const RELAY_HUB_STREAM_MAX_QUEUE_BYTES = RELAY_HUB_STREAM_WINDOW_BYTES * 2;
+
+export function canEncodeRelayRequestBody(body: unknown): boolean {
+    if (body === undefined || body === null) return true;
+    if (typeof body === 'string') return true;
+    if (typeof Uint8Array !== 'undefined' && body instanceof Uint8Array) return true;
+    if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer) return true;
+    if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(body)) return true;
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) return true;
+    if (typeof Blob !== 'undefined' && body instanceof Blob) return true;
+    return false;
+}
+
+function headerRecord(headers: HeadersInit | undefined): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!headers) return out;
+    if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+        headers.forEach((value, key) => { out[key] = value; });
+        return out;
+    }
+    if (Array.isArray(headers)) {
+        for (const [key, value] of headers) out[String(key).toLowerCase()] = String(value);
+        return out;
+    }
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+        if (value !== undefined && value !== null) out[key] = String(value);
+    }
+    return out;
+}
+
+async function encodeRelayRequestBody(body: unknown): Promise<string | null> {
+    if (body === undefined || body === null) return null;
+    if (typeof body === 'string') return encodeBase64(encodeUTF8(body));
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+        return encodeBase64(encodeUTF8(body.toString()));
+    }
+    if (body instanceof Uint8Array) return encodeBase64(body);
+    if (body instanceof ArrayBuffer) return encodeBase64(new Uint8Array(body));
+    if (ArrayBuffer.isView(body)) {
+        const view = body as ArrayBufferView;
+        return encodeBase64(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+    }
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+        return encodeBase64(new Uint8Array(await body.arrayBuffer()));
+    }
+    throw new Error('relay hub request body type is not supported');
+}
+
+function responseHeaders(raw: unknown): Headers {
+    const headers = new Headers();
+    if (raw && typeof raw === 'object') {
+        for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+            if (typeof value !== 'string') continue;
+            try { headers.set(key, value); } catch { /* ignore invalid header */ }
+        }
+    }
+    headers.delete('content-length');
+    return headers;
+}
+
+function responseFromRelayFrame(frame: RelayFrame): Response {
+    const status = typeof frame.status === 'number' && frame.status >= 200 && frame.status <= 599
+        ? frame.status
+        : 502;
+    const headers = responseHeaders(frame.headers);
+    if (status === 204 || status === 205 || status === 304) {
+        return new Response(null, { status, headers });
+    }
+    const body = typeof frame.body === 'string' && frame.body.length > 0
+        ? decodeBase64(frame.body)
+        : null;
+    return new Response(body as unknown as BodyInit | null, { status, headers });
+}
+
+function abortError(message = 'Request aborted'): Error {
+    const error = new Error(message);
+    error.name = 'AbortError';
+    return error;
+}
+
+/**
+ * A Response-shaped view over a hub stream.
+ *
+ * React Native's global Response is the whatwg-fetch polyfill, which does not preserve an
+ * arbitrary ReadableStream body. The SSE readers only need `status`/`headers`/`body.getReader()`,
+ * so keep the stream directly on a Response-compatible object instead of letting that polyfill
+ * stringify it. Unary hub responses still use a real Response backed by decoded bytes.
+ */
+function streamingResponse(status: number, headers: Headers, stream: ReadableStream<Uint8Array>): Response {
+    let consumed: Promise<Uint8Array> | null = null;
+    const readAll = (): Promise<Uint8Array> => {
+        if (!consumed) {
+            consumed = (async () => {
+                const reader = stream.getReader();
+                const chunks: Uint8Array[] = [];
+                let total = 0;
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (value) {
+                        chunks.push(value);
+                        total += value.byteLength;
+                    }
+                }
+                const out = new Uint8Array(total);
+                let offset = 0;
+                for (const chunk of chunks) {
+                    out.set(chunk, offset);
+                    offset += chunk.byteLength;
+                }
+                return out;
+            })();
+        }
+        return consumed;
+    };
+    const response = {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: '',
+        headers,
+        body: stream,
+        bodyUsed: false,
+        url: '',
+        redirected: false,
+        type: 'basic',
+        arrayBuffer: async () => {
+            const bytes = await readAll();
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        },
+        blob: async () => new Blob([await readAll() as unknown as BlobPart], { type: headers.get('content-type') ?? '' }),
+        json: async () => JSON.parse(new TextDecoder().decode(await readAll())),
+        text: async () => new TextDecoder().decode(await readAll()),
+    };
+    return response as unknown as Response;
+}
+
+type RelayFrame = {
+    t?: string;
+    id?: number;
+    data?: string;
+    d?: string;
+    tag?: string;
+    path?: string;
+    method?: string;
+    status?: number;
+    headers?: Record<string, string>;
+    body?: string | null;
+    message?: string;
+    m?: unknown;
+    machines?: HubMachine[];
+    etag?: string;
+    code?: number;
+    reason?: string;
+    features?: unknown;
+};
+
+type PendingHttpRequest = {
+    tag: string;
+    resolve: (response: Response) => void;
+    reject: (error: Error) => void;
+    cleanup: () => void;
+};
+
+type HubHttpStream = {
+    id: number;
+    tag: string;
+    path: string;
+    stream: ReadableStream<Uint8Array>;
+    controller: ReadableStreamDefaultController<Uint8Array> | null;
+    queue: Uint8Array[];
+    queuedBytes: number;
+    started: boolean;
+    ended: boolean;
+    closed: boolean;
+    pulling: boolean;
+    resolve: (response: Response) => void;
+    reject: (error: Error) => void;
+    cleanup: () => void;
+};
+
 export class RelayHub {
     private socket: WebSocket | null = null;
     private streams = new Map<number, HubSocket>();
+    private pendingHttp = new Map<number, PendingHttpRequest>();
+    private httpStreams = new Map<number, HubHttpStream>();
+    private hubFeatures = new Set<string>();
     private nextId = 1;
     private connected = false;
     private known: HubMachine[] = [];
@@ -317,6 +507,8 @@ export class RelayHub {
     private lastReconnectAttemptAt: number | null = null;
     /** Where the directory is read from when the relay serves it over HTTP. */
     private readonly machinesUrl: string;
+    /** The HTTP origin of this relay, used to match `/r/<tag>/...` URLs to this hub. */
+    private readonly originUrl: string;
     /** Whether this connection's relay answered with an etag, i.e. it serves the directory over HTTP. */
     private directoryOverHttp = false;
     /** The version of the directory this client holds; null when it has to read the body. */
@@ -333,10 +525,37 @@ export class RelayHub {
         private readonly log: (message: string) => void = () => {},
     ) {
         this.machinesUrl = relayMachinesUrl(url);
+        this.originUrl = new URL(this.machinesUrl).origin;
     }
 
     isConnected(): boolean {
         return this.connected;
+    }
+
+    /** The relay origin whose `/r/<tag>/...` routes belong to this hub. */
+    getOrigin(): string {
+        return this.originUrl;
+    }
+
+    matchesOrigin(origin: string): boolean {
+        return origin === this.originUrl;
+    }
+
+    supportsFeature(feature: string): boolean {
+        return this.hubFeatures.has(feature);
+    }
+
+    /** Whether the connected relay advertised the multiplexed hub request transports. */
+    supportsHttp(): boolean {
+        return this.hubFeatures.has(RELAY_HUB_HTTP_FEATURE);
+    }
+
+    supportsHttpStream(): boolean {
+        return this.hubFeatures.has(RELAY_HUB_STREAM_FEATURE);
+    }
+
+    getFeatures(): string[] {
+        return [...this.hubFeatures];
     }
 
     getDiagnostics(): {
@@ -351,6 +570,9 @@ export class RelayHub {
         directoryOverHttp: boolean;
         machines: number;
         streams: number;
+        httpRequests: number;
+        httpStreams: number;
+        features: string[];
         lastConnectedAt: number | null;
         lastDisconnectedAt: number | null;
         lastFailureAt: number | null;
@@ -372,6 +594,9 @@ export class RelayHub {
             directoryOverHttp: this.directoryOverHttp,
             machines: this.known.length,
             streams: this.streams.size,
+            httpRequests: this.pendingHttp.size,
+            httpStreams: this.httpStreams.size,
+            features: [...this.hubFeatures],
             lastConnectedAt: this.lastConnectedAt,
             lastDisconnectedAt: this.lastDisconnectedAt,
             lastFailureAt: this.lastFailureAt,
@@ -482,9 +707,9 @@ export class RelayHub {
             if (typeof event.data !== 'string') {
                 return;
             }
-            let frame: { t?: string; id?: number; data?: string; machines?: HubMachine[]; etag?: string; code?: number; reason?: string };
+            let frame: RelayFrame;
             try {
-                frame = JSON.parse(event.data) as typeof frame;
+                frame = JSON.parse(event.data) as RelayFrame;
             } catch {
                 return;
             }
@@ -492,6 +717,12 @@ export class RelayHub {
                 this.awaitingBeatSince = null;
                 this.clearBeatTimeout();
                 return;
+            }
+            if (frame.t === 'ok') {
+                const features = Array.isArray(frame.features)
+                    ? frame.features.filter((value): value is string => typeof value === 'string')
+                    : [];
+                this.hubFeatures = new Set(features);
             }
             if (frame.t === 'ok' || frame.t === 'machines') {
                 if (this.acceptTimer) {
@@ -553,6 +784,9 @@ export class RelayHub {
             if (typeof frame.id !== 'number') {
                 return;
             }
+            if (this.handleHttpFrame(frame)) {
+                return;
+            }
             const stream = this.streams.get(frame.id);
             if (!stream) {
                 return;
@@ -593,6 +827,7 @@ export class RelayHub {
             // reconnect per machine rather than a set of sockets that look alive and deliver
             // nothing.
             this.failAllStreams(1006, 'relay hub closed');
+            this.failAllHttpTransfers('relay hub closed');
             // The last directory stays. This socket going away is *this side's* interface — a
             // network change, a relay restart of the hub endpoint — and says nothing about what the
             // relay still holds; the machine's daemon is connected to the relay, not to us. Only a
@@ -662,6 +897,7 @@ export class RelayHub {
         this.endDirectoryReads();
         this.markDisconnected();
         this.failAllStreams(1006, 'relay hub connection reset');
+        this.failAllHttpTransfers('relay hub connection reset');
         this.connect();
     }
 
@@ -769,6 +1005,208 @@ export class RelayHub {
         this.streams.delete(id);
     }
 
+    /**
+     * Unary HTTP through the one hub connection.
+     *
+     * The relay proxies this to the daemon's ordinary `http` frame. Keeping it on the hub means a
+     * read, a handshake and the live sockets all share the same liveness and reset boundary.
+     */
+    async fetchHttp(tag: string, path: string, init: RequestInit = {}): Promise<Response> {
+        if (!canEncodeRelayRequestBody(init.body)) {
+            throw new Error('relay hub request body type is not supported');
+        }
+        if (!this.connected || !this.socket || this.socket.readyState !== 1) {
+            throw new Error('relay hub is not connected');
+        }
+        const signal = init.signal;
+        if (signal?.aborted) throw abortError();
+        const body = await encodeRelayRequestBody(init.body);
+        if (!this.connected || !this.socket || this.socket.readyState !== 1) {
+            throw new Error('relay hub is not connected');
+        }
+        if (signal?.aborted) throw abortError();
+        const id = this.nextId++;
+        return await new Promise<Response>((resolve, reject) => {
+            const onAbort = () => {
+                const pending = this.pendingHttp.get(id);
+                if (!pending) return;
+                this.pendingHttp.delete(id);
+                pending.cleanup();
+                reject(abortError());
+            };
+            const cleanup = () => signal?.removeEventListener('abort', onAbort);
+            const pending: PendingHttpRequest = { tag, resolve, reject, cleanup };
+            this.pendingHttp.set(id, pending);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            const sent = this.send({
+                t: 'http',
+                id,
+                tag,
+                method: init.method ?? 'GET',
+                path,
+                headers: headerRecord(init.headers),
+                body,
+            });
+            if (!sent) {
+                if (this.pendingHttp.delete(id)) {
+                    cleanup();
+                    reject(new Error('relay hub is not connected'));
+                }
+            }
+        });
+    }
+
+    /**
+     * A multiplexed streaming HTTP request (SSE) through the one hub connection.
+     *
+     * The returned Response carries a ReadableStream body fed by `stream-data` frames, with credit
+     * returned to the relay as the consumer pulls chunks. It uses the same connection and
+     * generation as the hub, so a hub reset aborts the stream with the rest of the transport.
+     */
+    openHttpStream(tag: string, path: string, init: RequestInit = {}): Promise<Response> {
+        if (!canEncodeRelayRequestBody(init.body)) {
+            return Promise.reject(new Error('relay hub request body type is not supported'));
+        }
+        if (!this.connected || !this.socket || this.socket.readyState !== 1) {
+            return Promise.reject(new Error('relay hub is not connected'));
+        }
+        const signal = init.signal;
+        if (signal?.aborted) return Promise.reject(abortError());
+        return encodeRelayRequestBody(init.body).then((body) => {
+            if (!this.connected || !this.socket || this.socket.readyState !== 1) {
+                throw new Error('relay hub is not connected');
+            }
+            if (signal?.aborted) throw abortError();
+            const id = this.nextId++;
+            return new Promise<Response>((resolve, reject) => {
+                let initialController: ReadableStreamDefaultController<Uint8Array> | null = null;
+                let state: HubHttpStream | null = null;
+                const onAbort = () => {
+                    this.abortHttpStream(id, 'client aborted');
+                };
+                const cleanup = () => signal?.removeEventListener('abort', onAbort);
+                const stream = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        initialController = controller;
+                    },
+                    pull: () => {
+                        if (!state) return;
+                        state.pulling = true;
+                        this.drainHttpStream(state);
+                    },
+                    cancel: (reason) => {
+                        this.abortHttpStream(id, `client cancelled:${String(reason ?? '')}`);
+                    },
+                }, { highWaterMark: 0 });
+                state = {
+                    id,
+                    tag,
+                    path,
+                    stream,
+                    controller: initialController,
+                    queue: [],
+                    queuedBytes: 0,
+                    started: false,
+                    ended: false,
+                    closed: false,
+                    pulling: false,
+                    resolve,
+                    reject,
+                    cleanup,
+                };
+                this.httpStreams.set(id, state);
+                signal?.addEventListener('abort', onAbort, { once: true });
+                const sent = this.send({
+                    t: 'stream-open',
+                    id,
+                    tag,
+                    method: init.method ?? 'GET',
+                    path,
+                    headers: headerRecord(init.headers),
+                    body,
+                    credit: RELAY_HUB_STREAM_WINDOW_BYTES,
+                });
+                if (!sent) {
+                    const current = this.httpStreams.get(id);
+                    if (current) {
+                        this.httpStreams.delete(id);
+                        current.closed = true;
+                        current.cleanup();
+                        reject(new Error('relay hub is not connected'));
+                    }
+                }
+            });
+        });
+    }
+
+    private drainHttpStream(state: HubHttpStream): void {
+        if (state.closed || !state.started) return;
+        if (state.pulling && state.controller && state.queue.length > 0) {
+            const chunk = state.queue.shift()!;
+            state.queuedBytes -= chunk.byteLength;
+            state.pulling = false;
+            try {
+                state.controller.enqueue(chunk);
+            } catch {
+                this.abortHttpStream(state.id, 'enqueue failed');
+                return;
+            }
+            if (!this.send({ t: 'stream-credit', id: state.id, n: chunk.byteLength })) {
+                this.abortHttpStream(state.id, 'relay hub is not connected');
+                return;
+            }
+            if (state.ended && state.queue.length === 0) {
+                this.finishHttpStream(state);
+            }
+            return;
+        }
+        if (state.ended && state.queue.length === 0) {
+            this.finishHttpStream(state);
+        }
+    }
+
+    private finishHttpStream(state: HubHttpStream): void {
+        if (state.closed) return;
+        state.closed = true;
+        this.httpStreams.delete(state.id);
+        state.cleanup();
+        try { state.controller?.close(); } catch { /* already closed */ }
+    }
+
+    private abortHttpStream(id: number, reason: string): void {
+        const state = this.httpStreams.get(id);
+        if (!state || state.closed) return;
+        this.httpStreams.delete(id);
+        state.closed = true;
+        state.cleanup();
+        this.send({ t: 'stream-abort', id, reason });
+        const error = abortError(`relay stream aborted: ${reason}`);
+        if (!state.started) {
+            state.reject(error);
+        } else {
+            try { state.controller?.error(error); } catch { /* already closed */ }
+        }
+    }
+
+    private failAllHttpTransfers(reason: string): void {
+        const error = new Error(reason);
+        for (const [id, pending] of this.pendingHttp) {
+            this.pendingHttp.delete(id);
+            pending.cleanup();
+            pending.reject(error);
+        }
+        for (const [id, state] of this.httpStreams) {
+            this.httpStreams.delete(id);
+            state.closed = true;
+            state.cleanup();
+            if (!state.started) {
+                state.reject(error);
+            } else {
+                try { state.controller?.error(error); } catch { /* already closed */ }
+            }
+        }
+    }
+
     send(frame: unknown): boolean {
         const socket = this.socket;
         if (!socket || socket.readyState !== 1) {
@@ -806,6 +1244,7 @@ export class RelayHub {
         }
         this.markDisconnected();
         this.failAllStreams(1006, 'relay hub closed');
+        this.failAllHttpTransfers('relay hub closed');
     }
 
     /**
@@ -1027,9 +1466,100 @@ export class RelayHub {
                 stream.fail(4502, 'machine is offline');
             }
         }
+        for (const [id, pending] of this.pendingHttp) {
+            if (!held.has(pending.tag)) {
+                this.pendingHttp.delete(id);
+                pending.cleanup();
+                pending.reject(new Error('machine is offline'));
+            }
+        }
+        for (const [id, state] of this.httpStreams) {
+            if (!held.has(state.tag)) {
+                this.abortHttpStream(id, 'machine is offline');
+            }
+        }
         for (const listener of this.listeners) {
             listener(machines);
         }
+    }
+
+    private handleHttpFrame(frame: RelayFrame): boolean {
+        if (frame.t === 'http-res' && typeof frame.id === 'number') {
+            const pending = this.pendingHttp.get(frame.id);
+            if (!pending) return true;
+            this.pendingHttp.delete(frame.id);
+            pending.cleanup();
+            pending.resolve(responseFromRelayFrame(frame));
+            return true;
+        }
+        if (frame.t === 'stream-head' && typeof frame.id === 'number') {
+            const state = this.httpStreams.get(frame.id);
+            if (!state || state.closed) return true;
+            const status = typeof frame.status === 'number' && frame.status >= 200 && frame.status <= 599
+                ? frame.status
+                : 502;
+            const headers = responseHeaders(frame.headers);
+            state.started = true;
+            if (status === 204 || status === 205 || status === 304) {
+                state.closed = true;
+                this.httpStreams.delete(frame.id);
+                state.cleanup();
+                state.resolve(new Response(null, { status, headers }));
+                return true;
+            }
+            state.resolve(streamingResponse(status, headers, state.stream));
+            return true;
+        }
+        if (frame.t === 'stream-data' && typeof frame.id === 'number') {
+            const state = this.httpStreams.get(frame.id);
+            if (!state || state.closed || state.ended || typeof frame.d !== 'string' || frame.d.length === 0) {
+                return true;
+            }
+            const bytes = decodeBase64(frame.d);
+            if (bytes.byteLength === 0) return true;
+            if (state.queuedBytes + bytes.byteLength > RELAY_HUB_STREAM_MAX_QUEUE_BYTES) {
+                this.abortHttpStream(frame.id, 'flow-control violation');
+                return true;
+            }
+            state.queue.push(bytes);
+            state.queuedBytes += bytes.byteLength;
+            this.drainHttpStream(state);
+            return true;
+        }
+        if (frame.t === 'stream-end' && typeof frame.id === 'number') {
+            const state = this.httpStreams.get(frame.id);
+            if (!state || state.closed) return true;
+            if (!state.started) {
+                this.httpStreams.delete(frame.id);
+                state.closed = true;
+                state.cleanup();
+                state.reject(new Error('relay stream ended before headers'));
+                return true;
+            }
+            state.ended = true;
+            this.drainHttpStream(state);
+            return true;
+        }
+        if (frame.t === 'stream-error' && typeof frame.id === 'number') {
+            const state = this.httpStreams.get(frame.id);
+            if (!state || state.closed) return true;
+            this.httpStreams.delete(frame.id);
+            state.closed = true;
+            state.cleanup();
+            if (!state.started) {
+                if (typeof frame.status === 'number') {
+                    state.resolve(responseFromRelayFrame(frame));
+                } else {
+                    state.reject(new Error(frame.message ?? 'relay stream failed'));
+                }
+            } else {
+                try {
+                    state.controller?.error(new Error(frame.message ?? 'relay stream failed'));
+                } catch { /* already closed */ }
+            }
+            return true;
+        }
+        return false;
     }
 
     private scheduleReconnect(): void {
