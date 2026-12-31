@@ -41,8 +41,8 @@ let lastProbeProfile: { profileId: string; harness: 'claude' | 'codex' | 'agy' }
 
 import { loadOrCreateVaultKeyPair } from '@/daemon/profileVault';
 import { deriveRelayIdentity } from '@/daemon/relay/identity';
-import { buildUsageRelayContext, createProviderUsageRelayManager, fetchUsageRelayDocument, isProviderUsageRelayPayload, type UsageRelayContext } from './providerUsageRelay';
-import { peekCachedProviderUsage, providerProfileSignature } from './providerUsage';
+import { buildUsageRelayContext, createProviderUsageRelayManager, fetchUsageRelayDocument, isProviderUsageRelayPayload, usageLeaseIdFor, type UsageRelayContext } from './providerUsageRelay';
+import { getProviderUsage, peekCachedProviderUsage, providerProfileSignature, resetProviderUsageCacheForTest } from './providerUsage';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -114,7 +114,11 @@ function fakeRelay() {
     return { docs, leases, fetchImpl };
 }
 
-function managers(profile: { profileId: string; harness: 'claude'; environmentVariables: Record<string, string> }, relay: ReturnType<typeof fakeRelay>) {
+function managers(
+    profile: { profileId: string; harness: 'claude'; environmentVariables: Record<string, string> },
+    relay: ReturnType<typeof fakeRelay>,
+    clocks: { a?: () => number } = {},
+) {
     const homeA = tempHome();
     const homeB = tempHome();
     const keyA = loadOrCreateVaultKeyPair(homeA);
@@ -127,7 +131,8 @@ function managers(profile: { profileId: string; harness: 'claude'; environmentVa
         [tagOf(deriveRelayIdentity(machineKeyA).publicKey)]: Buffer.from(keyA.publicKey).toString('base64'),
         [tagOf(deriveRelayIdentity(machineKeyB).publicKey)]: Buffer.from(keyB.publicKey).toString('base64'),
     };
-    const build = (home: string, machineKey: Uint8Array, machineId: string) => createProviderUsageRelayManager({
+    const build = (home: string, machineKey: Uint8Array, machineId: string, now?: () => number) => createProviderUsageRelayManager({
+        ...(now ? { now } : {}),
         context: {
             happyHomeDir: home,
             relayUrl: 'https://relay.example.test',
@@ -153,7 +158,7 @@ function managers(profile: { profileId: string; harness: 'claude'; environmentVa
         fetcher: relay.fetchImpl as unknown as typeof fetch,
     });
     return {
-        a: build(homeA, machineKeyA, 'machine-a'),
+        a: build(homeA, machineKeyA, 'machine-a', clocks.a),
         b: build(homeB, machineKeyB, 'machine-b'),
         fetchA,
         tags: {
@@ -271,6 +276,133 @@ describe('provider usage relay document', () => {
             expect(mocks.probeCount).toBe(before + 1);
         } finally {
             mocks.capturedAgoMs = 0;
+        }
+    });
+
+    it('a restarted daemon takes back the lease it died holding; another daemon still waits', async () => {
+        const relay = fakeRelay();
+        const profile = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token' },
+        };
+        lastProbeProfile = profile;
+        const { a, b, fetchA } = managers(profile, relay);
+        const ctxA = fetchA() as UsageRelayContext;
+        const refreshId = createHash('sha256')
+            .update(`happy-usage-refresh-v1\n${ctxA.vaultId}\n${profile.profileId}\n${providerProfileSignature(profile)}`)
+            .digest('hex');
+        // The previous process of daemon A died mid-refresh: its lease is still held on the relay.
+        relay.leases.set(`${ctxA.vaultId}:${refreshId}`, usageLeaseIdFor(ctxA, refreshId));
+
+        // Daemon B cannot take it inside its wait.
+        await b.ensureFresh([profile], { waitMs: 600 });
+        expect(mocks.probeCount).toBe(0);
+
+        // The restarted daemon A (a fresh manager, same machine key) gets it at once.
+        const startedAt = Date.now();
+        await a.ensureFresh([profile], { waitMs: 5_000 });
+        expect(mocks.probeCount).toBe(1);
+        expect(Date.now() - startedAt).toBeLessThan(2_000);
+    });
+
+    it('ensureUsable ranks on a recent reading at once and refreshes it in the background', async () => {
+        const relay = fakeRelay();
+        const profile = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token' },
+        };
+        lastProbeProfile = profile;
+        // Daemon A checked the profile 3 minutes ago: past fresh, inside the stale window.
+        const threeMinutes = 3 * 60_000;
+        mocks.capturedAgoMs = threeMinutes;
+        let release: () => void = () => undefined;
+        try {
+            const { a, b } = managers(profile, relay, { a: () => Date.now() - threeMinutes });
+            await a.ensureFresh([profile]);
+            mocks.capturedAgoMs = 0;
+            expect(mocks.probeCount).toBe(1);
+            // Daemon B is another process: nothing cached locally.
+            resetProviderUsageCacheForTest();
+
+            const gate = new Promise<void>((resolve) => { release = resolve; });
+            vi.mocked(getProviderUsage).mockImplementationOnce(async () => {
+                mocks.probeCount += 1;
+                await gate;
+                return { providers: [{
+                    providerId: `claude:${profile.profileId}`,
+                    profileId: profile.profileId,
+                    harness: 'claude',
+                    windows: [{ id: 'five-hour', kind: 'session' as const, usedPercent: 20 }],
+                    refreshedAt: Date.now(),
+                }] };
+            });
+            const startedAt = Date.now();
+            await b.ensureUsable([profile]);
+            // Returned at once with the relay's reading, before the probe finished.
+            expect(Date.now() - startedAt).toBeLessThan(1_000);
+            expect(peekCachedProviderUsage(profile.profileId)?.windows[0]?.usedPercent).toBe(10);
+            // The background refresh is running, not awaited, and lands afterwards.
+            await vi.waitFor(() => expect(mocks.probeCount).toBe(2));
+            release();
+            await vi.waitFor(() => expect(peekCachedProviderUsage(profile.profileId)?.windows[0]?.usedPercent).toBe(20));
+        } finally {
+            release();
+            mocks.capturedAgoMs = 0;
+        }
+    });
+
+    it('ensureUsable waits for a member with no reading at all', async () => {
+        const relay = fakeRelay();
+        const profile = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token' },
+        };
+        lastProbeProfile = profile;
+        resetProviderUsageCacheForTest();
+        const { a } = managers(profile, relay);
+        await a.ensureUsable([profile]);
+        expect(mocks.probeCount).toBe(1);
+        expect(peekCachedProviderUsage(profile.profileId)).not.toBeNull();
+    });
+
+    it('ensureUsable does not wait again for a member recently tried without a reading', async () => {
+        const relay = fakeRelay();
+        const profile = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'key', ANTHROPIC_BASE_URL: 'https://api.example.test' },
+        };
+        lastProbeProfile = profile;
+        resetProviderUsageCacheForTest();
+        // A tried it a minute ago: past the failure-retry window, inside the recent window.
+        const { a, b } = managers(profile, relay, { a: () => Date.now() - 60_000 });
+        // First attempt: no usage endpoint for this profile, so no reading.
+        vi.mocked(getProviderUsage).mockImplementationOnce(async () => {
+            mocks.probeCount += 1;
+            return { providers: [] };
+        });
+        await a.ensureUsable([profile]);
+        expect(mocks.probeCount).toBe(1);
+
+        // Another daemon selecting a moment later does not block on it.
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        vi.mocked(getProviderUsage).mockImplementationOnce(async () => {
+            mocks.probeCount += 1;
+            await gate;
+            return { providers: [] };
+        });
+        try {
+            const startedAt = Date.now();
+            await b.ensureUsable([profile]);
+            expect(Date.now() - startedAt).toBeLessThan(1_000);
+            // It is still retried, in the background.
+            await vi.waitFor(() => expect(mocks.probeCount).toBe(2));
+        } finally {
+            release();
         }
     });
 });

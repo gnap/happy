@@ -3538,8 +3538,9 @@ export async function startDaemon(): Promise<void> {
     };
 
     /**
-     * Make Smart Profile member usage fresh before ranking. Reads the shared relay document
-     * first; only a daemon that wins the per-profile lease probes and writes it.
+     * Make Smart Profile members rankable. Reads the shared relay document first; a member with
+     * a recent reading is ranked on it and refreshed in the background, and only members with no
+     * reading are waited for. Probing is done by whichever daemon wins the per-profile lease.
      */
     const warmSmartProfileUsage = async (
       group: { memberProfileIds: readonly string[] },
@@ -3552,6 +3553,10 @@ export async function startDaemon(): Promise<void> {
       const profiles = group.memberProfileIds.flatMap((profileId) => {
         const profile = profileVaultClient?.profile(profileId);
         if (!profile || !isSmartProfileCompatibleWithHarness(profile, normalized)) return [];
+        // Only a member whose account reports usage for this harness can be probed. An API-key
+        // profile shared by several harnesses has no usage endpoint in any of them; probing it
+        // once per harness only made the harnesses overwrite each other's relay record.
+        if (usageHarnessForVaultProfile(profile) !== probeHarness) return [];
         return [{
           profileId: profile.id,
           harness: probeHarness,
@@ -3561,7 +3566,9 @@ export async function startDaemon(): Promise<void> {
       if (profiles.length === 0) return;
       try {
         const manager = getUsageRelayManager();
-        if (manager) await manager.ensureFresh(profiles, { waitMs: 45_000 });
+        // Rank on any recent reading (refreshed in the background); wait only for members with
+        // none, since those cannot be ranked at all.
+        if (manager) await manager.ensureUsable(profiles, { waitMs: 45_000 });
         else await getProviderUsage({ profiles }, providerUsageContext());
         logger.debug(
           '[DAEMON RUN] Smart Profile usage warm: '

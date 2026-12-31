@@ -30,6 +30,7 @@ import {
     getProviderUsage,
     peekCachedProviderUsage,
     providerProfileSignature,
+    peekUsableProviderUsage,
     seedProviderUsageEntry,
     type ProviderUsageContext,
     type ProviderUsageEntry,
@@ -129,6 +130,18 @@ function unb64(text: string): Uint8Array {
 
 function sha256Hex(input: string): string {
     return createHash('sha256').update(input).digest('hex');
+}
+
+/**
+ * This daemon's lease id for one refresh: stable across restarts, secret to this machine.
+ * The relay re-grants a lease to the id that holds it, so a daemon that died holding a lease
+ * (crash, SIGKILL, restart) takes it straight back instead of waiting out the TTL; other
+ * daemons cannot derive it.
+ */
+export function usageLeaseIdFor(ctx: Pick<UsageRelayContext, 'providerContext'>, refreshId: string): string {
+    const machineKey = ctx.providerContext.machineKey;
+    const secret = machineKey ? Buffer.from(machineKey).toString('base64') : '';
+    return sha256Hex(`happy-usage-lease-v1\n${secret}\n${refreshId}`).slice(0, 32);
 }
 
 export type UsageRelayContext = AccountAuthRelayContext & {
@@ -469,6 +482,13 @@ export type UsageRelayManager = {
     syncFromRelay(): Promise<ProviderUsageRelayPayload | null>;
     /** Make the relay document fresh for these profiles, probing only when this daemon wins. */
     ensureFresh(profiles: readonly ProviderUsageProfile[], options?: { waitMs?: number }): Promise<void>;
+    /**
+     * Make every profile selectable as soon as possible: seed from the relay, wait only for
+     * profiles with neither a recent reading nor a recent attempt, and refresh the rest in the
+     * background. For ranking, where a reading a few minutes old is good enough and a minute of
+     * probing is not.
+     */
+    ensureUsable(profiles: readonly ProviderUsageProfile[], options?: { waitMs?: number }): Promise<void>;
     /** Note that a profile is in use here; refreshes it and marks this daemon as its recent user. */
     noteProfileUsed(profileId: string): void;
     /** Push a live observation from a local session into the shared document. */
@@ -597,7 +617,7 @@ export function createProviderUsageRelayManager(options: {
                 }
             }
             const refreshId = sha256Hex(`happy-usage-refresh-v1\n${ctx.vaultId}\n${profile.profileId}\n${signature}`);
-            const leaseId = randomBytes(16).toString('hex');
+            const leaseId = usageLeaseIdFor(ctx, refreshId);
             const deadline = now() + waitMs;
             let lease: 'granted' | 'held' | 'unsupported' | 'failed' = 'held';
             while (now() < deadline) {
@@ -681,6 +701,36 @@ export function createProviderUsageRelayManager(options: {
         }
     };
 
+    const ensureUsable = async (
+        profiles: readonly ProviderUsageProfile[],
+        ensureOptions: { waitMs?: number } = {},
+    ): Promise<void> => {
+        const ctx = relayCtx();
+        if (!ctx || profiles.length === 0) return;
+        const current = await fetchUsageRelayDocument(ctx, now()).catch(() => null);
+        if (current) seedFromPayload(ctx, current.payload, profiles, now());
+        const at = now();
+        // Waiting only helps a member that might get a reading now. One with a recent reading is
+        // ranked on it; one recently tried without a reading (an API-key profile with no usage
+        // endpoint, or a probe that just failed) would only make the caller wait for "unknown".
+        // Both are refreshed in the background.
+        const settled = profiles.filter((profile) => {
+            if (peekUsableProviderUsage(profile.profileId) !== null) return true;
+            const record = current?.payload.profiles[profile.profileId];
+            return !!record
+                && record.signature === providerProfileSignature(profile)
+                && typeof record.attemptedAt === 'number'
+                && at - record.attemptedAt < USAGE_RECENT_WINDOW_MS;
+        });
+        const missing = profiles.filter((profile) => !settled.includes(profile));
+        if (settled.length > 0) {
+            void ensureFresh(settled).catch((error) => {
+                log(`background refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+        }
+        if (missing.length > 0) await ensureFresh(missing, ensureOptions);
+    };
+
     return {
         async syncFromRelay() {
             const ctx = relayCtx();
@@ -691,6 +741,7 @@ export function createProviderUsageRelayManager(options: {
             return fetched.payload;
         },
         ensureFresh,
+        ensureUsable,
         noteProfileUsed(profileId: string) {
             const at = now();
             lastUsed.set(profileId, at);

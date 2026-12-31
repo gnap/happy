@@ -289,6 +289,18 @@ export class ProviderUsageProbeCache {
     }
 
     /** Latest cached reading for a profile, without starting a probe. */
+    /** Latest reading for a profile that is still inside its stale window, without probing. */
+    peekUsableByProfileId(profileId: string): ProviderUsageEntry | null {
+        const at = this.now();
+        let best: ProviderUsageEntry | null = null;
+        for (const record of this.records.values()) {
+            const entry = record.entry;
+            if (!entry || entry.profileId !== profileId || record.staleUntil <= at) continue;
+            if (!best || entry.refreshedAt > best.refreshedAt) best = entry;
+        }
+        return best;
+    }
+
     peekByProfileId(profileId: string): ProviderUsageEntry | null {
         let best: ProviderUsageEntry | null = null;
         for (const record of this.records.values()) {
@@ -1513,6 +1525,16 @@ export async function getProviderUsage(
 /** Cache-only lookup used by Smart Profile selection; never starts a probe. */
 export function peekCachedProviderUsage(profileId: string): ProviderUsageEntry | null {
     return providerUsageCache.peekByProfileId(profileId);
+}
+
+/** Test hook: forget every cached reading, as a fresh daemon process would. */
+export function resetProviderUsageCacheForTest(): void {
+    providerUsageCache.clear();
+}
+
+/** A cached reading recent enough to act on (inside the stale window), or null. */
+export function peekUsableProviderUsage(profileId: string): ProviderUsageEntry | null {
+    return providerUsageCache.peekUsableByProfileId(profileId);
 }
 
 /** Seed the daemon cache with a reading pulled from the shared relay document. */
