@@ -1185,10 +1185,14 @@ class Sync {
         // session refresh: a weak cellular link can silently stall without any network-path change,
         // and waiting up to five minutes before probing or retrying left the channel stuck. The
         // relay hub is the primary transport, so it gets the same foreground reset a background
-        // wake performs; the server socket (the backup channel) is maintained alongside it.
+        // wake performs; the server socket (the backup channel) and the per-session Agent SSE
+        // streams are maintained alongside it. Agent streams are independent fetch connections
+        // (not multiplexed on the hub yet), so hub health alone cannot recover them.
         this.connectionHealthInterval = setInterval(() => {
             this.relayHub?.maintainConnection();
             apiSocket.maintainConnection();
+            this.agentApi.maintainConnection();
+            this.agentWire.maintainConnection();
         }, Sync.CONNECTION_HEALTH_INTERVAL_MS);
 
         this.sessionsRefreshInterval = setInterval(() => {
@@ -4541,6 +4545,8 @@ class Sync {
             nativeNetwork: getIosNativeNetworkDiagnostics(),
             server: apiSocket.getDiagnostics(),
             relay: this.relayHub?.getDiagnostics() ?? null,
+            agentApi: this.agentApi.getDiagnostics(),
+            agentWire: this.agentWire.getDiagnostics(),
             daemonSockets: state.daemonSockets,
             lanSightings: state.lanSightings,
             lanEndpoints: state.lanEndpoints,
@@ -11344,8 +11350,22 @@ class Sync {
             this.relayDirectoryRaw = machines;
             this.mapRelayDirectory();
         });
+        let relayWasConnected = hub.isConnected();
         const statusWatch = hub.onStatus((connected) => {
+            const recovered = connected && !relayWasConnected;
+            relayWasConnected = connected;
             storage.getState().setRelayHubConnected(connected);
+            if (recovered) {
+                // The hub is the primary relay link. A fresh reset or reconnect can leave the
+                // independent Agent SSE fetch connections pointing at a dead mobile socket; treat
+                // hub recovery as the generation boundary for them as well and reconcile pending
+                // sends from a snapshot instead of waiting for an event that will not arrive.
+                recordNetworkEvent('relay-hub', 'connected; resetting agent streams and snapshots');
+                this.agentWire.reconnectNow();
+                this.agentApi.reconnectNow();
+                this.agentApi.reconcilePending();
+                this.readScheduler.markStale();
+            }
             if (connected) {
                 void this.refreshRelayRoutes();
             }

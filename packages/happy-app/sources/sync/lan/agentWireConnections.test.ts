@@ -44,6 +44,8 @@ function harness(options: { cooldownMs?: number } = {}) {
                 start: vi.fn(),
                 close: vi.fn(),
                 reconnectNow: vi.fn(),
+                maintainConnection: vi.fn(() => false),
+                getDiagnostics: vi.fn(() => ({ state: 'live' })),
                 emitState: (state) => streamOptions.onState?.(state),
                 emitReady: (resumed = false) => streamOptions.onReady?.({
                     v: 1,
@@ -76,6 +78,17 @@ describe('AgentWireConnections', () => {
 
         h.created[0]!.emitUpdate({ body: { t: 'log-grew', id: 's1' } });
         expect(h.onUpdate).toHaveBeenCalledWith(target(), { body: { t: 'log-grew', id: 's1' } });
+    });
+
+    it('passes the watchdog clock through to every held stream', () => {
+        const h = harness();
+        h.connections.wantOnly([target({ sessionId: 's1' }), target({ sessionId: 's2' })]);
+        h.connections.maintainConnection(999);
+        expect(h.created[0]!.maintainConnection).toHaveBeenCalledWith(999);
+        expect(h.created[1]!.maintainConnection).toHaveBeenCalledWith(999);
+        const diagnostics = h.connections.getDiagnostics();
+        expect(diagnostics).toHaveLength(2);
+        expect(diagnostics[0]!.stream).toEqual({ state: 'live' });
     });
 
     it('reports live only on transition and starts no stream while an unsupported endpoint cools down', async () => {

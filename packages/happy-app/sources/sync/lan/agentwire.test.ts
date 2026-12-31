@@ -347,4 +347,31 @@ describe('AgentWireStream', () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(call).toBe(2);
     });
+
+    it('forces a fresh stream when a live connection stops producing bytes', async () => {
+        const first = streamResponse();
+        const second = streamResponse();
+        let call = 0;
+        const ready = vi.fn();
+        const fetchImpl = vi.fn(async () => (++call === 1 ? first.response : second.response)) as unknown as AgentWireFetch;
+        const stream = new AgentWireStream(streamOptions({
+            fetchImpl,
+            onReady: ready,
+            staleTimeoutMs: 50,
+            idleTimeoutMs: 10_000,
+            connectTimeoutMs: 10_000,
+        }));
+        stream.start();
+        await waitFor(() => call === 1);
+        first.push(readyFrame({ cursor: 3 }));
+        await waitFor(() => ready.mock.calls.length === 1);
+        expect(stream.getDiagnostics().state).toBe('live');
+
+        expect(stream.maintainConnection(Date.now() + 60)).toBe(true);
+        await waitFor(() => call === 2);
+        second.push(readyFrame({ cursor: 3, resumed: true }));
+        await waitFor(() => ready.mock.calls.length === 2);
+        expect(stream.getDiagnostics().maintenanceResets).toBe(1);
+        stream.close();
+    });
 });
