@@ -13,7 +13,9 @@ import { getSyncStore, type HotWindowStore } from '../cache/hotWindow';
  * is memory-mapped and synchronous, so the first frame of the transcript is the one we already had;
  * the controller's fresh snapshot then replaces it as usual.
  */
-const VERSION = 1;
+// v1 snapshots could contain Latin-1 mojibake from hub-http unary responses (whatwg-fetch
+// `Response.text()` on a Uint8Array). Retire them so devices refetch clean UTF-8 snapshots.
+const VERSION = 2;
 const KEY_PREFIX = 'agent-api-state:';
 const INDEX_KEY = 'agent-api-state-index';
 const MAX_STATE_BYTES_WEB = 1_000_000;

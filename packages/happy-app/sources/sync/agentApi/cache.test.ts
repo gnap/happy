@@ -64,6 +64,29 @@ describe('Agent API snapshot cache', () => {
         overrideHotWindowStore(null);
     });
 
+    it('retires v1 snapshots that may contain Latin-1 mojibake', () => {
+        const store = memoryStore();
+        overrideHotWindowStore(store);
+        store.data.set('agent-api-state:s1', JSON.stringify({
+            v: 1,
+            savedAt: 1,
+            state: {
+                sessionId: 's1',
+                availability: 'available',
+                bootstrap: state('s1', []).bootstrap,
+                runs: [],
+                pending: [],
+                questions: {},
+                lastCursor: '1',
+                lastSyncedAt: 1,
+                messageEventSeq: {},
+                hasMore: false,
+            },
+        }));
+        expect(loadAgentApiCachedState('s1')).toBeNull();
+        overrideHotWindowStore(null);
+    });
+
     it('drops older runs when a snapshot exceeds its per-session budget', () => {
         const store = memoryStore();
         overrideHotWindowStore(store);
