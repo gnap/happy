@@ -120,6 +120,30 @@ const MAX_PROFILES = 16;
 const PROBE_TIMEOUT_MS = 30_000;
 /** The account probe may traverse the profile's model route; a relay hop can take tens of seconds. */
 const AGY_PROBE_TIMEOUT_MS = 45_000;
+/** Codex's daily-token read is optional detail and is slow upstream; don't hold the windows on it. */
+const CODEX_USAGE_READ_TIMEOUT_MS = 8_000;
+/** Across all callers, at most this many usage probes run at once; the rest wait their turn. */
+const PROBE_MAX_CONCURRENCY = 4;
+let activeProbes = 0;
+const probeSlotWaiters: Array<() => void> = [];
+
+function acquireProbeSlot(): Promise<() => void> {
+    return new Promise((resolve) => {
+        const grant = () => {
+            activeProbes += 1;
+            let released = false;
+            resolve(() => {
+                if (released) return;
+                released = true;
+                activeProbes -= 1;
+                const next = probeSlotWaiters.shift();
+                if (next) next();
+            });
+        };
+        if (activeProbes < PROBE_MAX_CONCURRENCY) grant();
+        else probeSlotWaiters.push(grant);
+    });
+}
 
 /**
  * One daemon-owned reading per authenticated profile. The App's usage screen is a trigger, not a
@@ -355,7 +379,7 @@ function claudeUsageEndpointBlocked(key: string, now = Date.now()): boolean {
     return false;
 }
 
-function mergeProviderUsageEntries(
+export function mergeProviderUsageEntries(
     existing: ProviderUsageEntry,
     incoming: ProviderUsageEntry,
 ): ProviderUsageEntry {
@@ -645,14 +669,14 @@ async function probeCodexAccount(
     // Prevent unhandled rejection if the process dies after all requests have settled.
     exitError.catch(() => undefined);
 
-    const request = (method: string, params?: unknown): Promise<unknown> => {
+    const request = (method: string, params?: unknown, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<unknown> => {
         return new Promise((resolve, reject) => {
             const id = nextId++;
             const timer = setTimeout(() => {
                 if (pending.delete(id)) {
-                    reject(new Error(`${method}: timed out after ${PROBE_TIMEOUT_MS}ms`));
+                    reject(new Error(`${method}: timed out after ${timeoutMs}ms`));
                 }
-            }, PROBE_TIMEOUT_MS);
+            }, timeoutMs);
             pending.set(id, {
                 method,
                 resolve: (value) => {
@@ -682,35 +706,32 @@ async function probeCodexAccount(
         ]);
         notify('initialized');
 
-        let account: Record<string, unknown> | null = null;
-        let rateLimits: Record<string, unknown> | null = null;
-        let usage: Record<string, unknown> | null = null;
-        const result = await Promise.race([
-            request('account/read', { refreshToken: false }),
-            exitError,
+        // Send all three reads at once: each has its own timeout, and a slow optional read
+        // (daily tokens takes ~10s or times out upstream) must not add to the windows read.
+        const [accountResult, limitsResult, usageResult] = await Promise.allSettled([
+            Promise.race([request('account/read', { refreshToken: false }), exitError]),
+            Promise.race([request('account/rateLimits/read', { excludeResetCreditDetails: true }), exitError]),
+            Promise.race([request('account/usage/read', {}, CODEX_USAGE_READ_TIMEOUT_MS), exitError]),
         ]);
-        if (result && typeof result === 'object') {
-            account = result as Record<string, unknown>;
+        if (accountResult.status === 'rejected') {
+            throw accountResult.reason;
         }
+        const account = accountResult.value && typeof accountResult.value === 'object'
+            ? accountResult.value as Record<string, unknown>
+            : null;
         // Rate limits and account usage are the optional halves; an older app-server or a
         // failed read should not hide the account identity if another read worked.
-        try {
-            const limits = await Promise.race([
-                request('account/rateLimits/read', { excludeResetCreditDetails: true }),
-                exitError,
-            ]);
-            if (limits && typeof limits === 'object') rateLimits = limits as Record<string, unknown>;
-        } catch (error) {
-            logger.debug('[provider-usage] Codex rate limits read failed:', error);
+        let rateLimits: Record<string, unknown> | null = null;
+        if (limitsResult.status === 'fulfilled' && limitsResult.value && typeof limitsResult.value === 'object') {
+            rateLimits = limitsResult.value as Record<string, unknown>;
+        } else if (limitsResult.status === 'rejected') {
+            logger.debug('[provider-usage] Codex rate limits read failed:', limitsResult.reason instanceof Error ? limitsResult.reason.message : String(limitsResult.reason));
         }
-        try {
-            const usageResult = await Promise.race([
-                request('account/usage/read', {}),
-                exitError,
-            ]);
-            if (usageResult && typeof usageResult === 'object') usage = usageResult as Record<string, unknown>;
-        } catch (error) {
-            logger.debug('[provider-usage] Codex account usage read failed:', error);
+        let usage: Record<string, unknown> | null = null;
+        if (usageResult.status === 'fulfilled' && usageResult.value && typeof usageResult.value === 'object') {
+            usage = usageResult.value as Record<string, unknown>;
+        } else if (usageResult.status === 'rejected') {
+            logger.debug('[provider-usage] Codex account usage read failed:', usageResult.reason instanceof Error ? usageResult.reason.message : String(usageResult.reason));
         }
         return { account, rateLimits, usage };
     } catch (error) {
@@ -1510,7 +1531,14 @@ export async function getProviderUsage(
             const profile = profiles[index]!;
             providers[index] = await providerUsageCache.read(
                 providerUsageCacheKey(profile, context),
-                () => fetchOneProviderUsage(profile, context),
+                async () => {
+                    const releaseSlot = await acquireProbeSlot();
+                    try {
+                        return await fetchOneProviderUsage(profile, context);
+                    } finally {
+                        releaseSlot();
+                    }
+                },
             );
         }
     });
@@ -1551,6 +1579,8 @@ export function seedProviderUsageEntry(
 
 // Exported for unit tests of the pure normalizers (no harness processes needed).
 export const __providerUsageTest = {
+    acquireProbeSlot,
+    probeConcurrency: () => ({ active: activeProbes, waiting: probeSlotWaiters.length }),
     clampPercent,
     windowKindFromMinutes,
     kindFromWindowString,

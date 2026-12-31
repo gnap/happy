@@ -115,10 +115,11 @@ function fakeRelay() {
 }
 
 function managers(
-    profile: { profileId: string; harness: 'claude'; environmentVariables: Record<string, string> },
+    profile: { profileId: string; harness: 'claude'; environmentVariables: Record<string, string> } | Array<{ profileId: string; harness: 'claude'; environmentVariables: Record<string, string> }>,
     relay: ReturnType<typeof fakeRelay>,
     clocks: { a?: () => number } = {},
 ) {
+    const profileList = Array.isArray(profile) ? profile : [profile];
     const homeA = tempHome();
     const homeB = tempHome();
     const keyA = loadOrCreateVaultKeyPair(homeA);
@@ -141,7 +142,7 @@ function managers(
             accountContentPublicKey: content,
             machineId,
         },
-        getProfiles: () => [profile],
+        getProfiles: () => profileList,
         getMachineKeys: () => machineKeys,
         fetcher: relay.fetchImpl as unknown as typeof fetch,
     });
@@ -405,4 +406,163 @@ describe('provider usage relay document', () => {
             release();
         }
     });
+
+    it('ensureUsable returns at once when one member has a recent reading, even if another has none', async () => {
+        const relay = fakeRelay();
+        const known = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token-a' },
+        };
+        const missing = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token-b' },
+        };
+        lastProbeProfile = known;
+        const { a, b } = managers([known, missing], relay);
+        await a.ensureFresh([known]);
+        expect(mocks.probeCount).toBe(1);
+        resetProviderUsageCacheForTest();
+
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        vi.mocked(getProviderUsage).mockImplementationOnce(async (request) => {
+            const profile = request?.profiles?.[0]!;
+            mocks.probeCount += 1;
+            await gate;
+            return { providers: [{
+                providerId: `claude:${profile.profileId}`,
+                profileId: profile.profileId,
+                harness: 'claude',
+                windows: [{ id: 'five-hour', kind: 'session' as const, usedPercent: 30 }],
+                refreshedAt: Date.now(),
+            }] };
+        });
+        try {
+            const startedAt = Date.now();
+            await b.ensureUsable([known, missing]);
+            expect(Date.now() - startedAt).toBeLessThan(1_000);
+            // The missing member is still being probed in the background.
+            await vi.waitFor(() => expect(mocks.probeCount).toBe(2));
+        } finally {
+            release();
+        }
+    });
+
+    it('ensureUsable stops waiting at waitMs while the probe continues in the background', async () => {
+        const relay = fakeRelay();
+        const profile = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token' },
+        };
+        lastProbeProfile = profile;
+        resetProviderUsageCacheForTest();
+        const { a } = managers(profile, relay);
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        vi.mocked(getProviderUsage).mockImplementationOnce(async () => {
+            mocks.probeCount += 1;
+            await gate;
+            return { providers: [{
+                providerId: `claude:${profile.profileId}`,
+                profileId: profile.profileId,
+                harness: 'claude',
+                windows: [{ id: 'five-hour', kind: 'session' as const, usedPercent: 40 }],
+                refreshedAt: Date.now(),
+            }] };
+        });
+        try {
+            const startedAt = Date.now();
+            await a.ensureUsable([profile], { waitMs: 250 });
+            const elapsed = Date.now() - startedAt;
+            expect(elapsed).toBeGreaterThanOrEqual(200);
+            expect(elapsed).toBeLessThan(1_000);
+            expect(mocks.probeCount).toBe(1);
+            expect(peekCachedProviderUsage(profile.profileId)).toBeNull();
+            // The probe was not cancelled: releasing it fills the cache and the shared document.
+            release();
+            await vi.waitFor(() => expect(peekCachedProviderUsage(profile.profileId)?.windows[0]?.usedPercent).toBe(40));
+        } finally {
+            release();
+        }
+    });
+
+    it('ensureFresh refreshes several profiles in parallel', async () => {
+        const relay = fakeRelay();
+        const profiles = Array.from({ length: 3 }, () => ({
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token' },
+        }));
+        let inFlight = 0;
+        let peak = 0;
+        const gates: Array<() => void> = [];
+        vi.mocked(getProviderUsage).mockImplementation(async (request) => {
+            const batch = request?.profiles ?? [];
+            inFlight += 1;
+            peak = Math.max(peak, inFlight);
+            mocks.probeCount += 1;
+            await new Promise<void>((resolve) => gates.push(resolve));
+            inFlight -= 1;
+            return { providers: batch.map((profile) => ({
+                providerId: `claude:${profile.profileId}`,
+                profileId: profile.profileId,
+                harness: profile.harness,
+                windows: [{ id: 'five-hour', kind: 'session' as const, usedPercent: 10 }],
+                refreshedAt: Date.now(),
+            })) };
+        });
+        const { a } = managers(profiles, relay);
+        const pending = a.ensureFresh(profiles);
+        await vi.waitFor(() => expect(gates).toHaveLength(3));
+        expect(peak).toBe(3);
+        for (const release of gates) release();
+        await pending;
+    });
+
+    it('a failed probe with only daily tokens does not erase known windows in the shared document', async () => {
+        const relay = fakeRelay();
+        const profile = {
+            profileId: `claude-${Math.random().toString(36).slice(2)}`,
+            harness: 'claude' as const,
+            environmentVariables: { CLAUDE_CODE_OAUTH_TOKEN: 'token' },
+        };
+        lastProbeProfile = profile;
+        resetProviderUsageCacheForTest();
+        let shift = 0;
+        const { a, fetchA } = managers(profile, relay, { a: () => Date.now() + shift });
+        vi.mocked(getProviderUsage).mockImplementationOnce(async () => ({
+            providers: [{
+                providerId: `claude:${profile.profileId}`,
+                profileId: profile.profileId,
+                harness: 'claude',
+                windows: [{ id: 'five-hour', kind: 'session' as const, usedPercent: 10 }],
+                refreshedAt: Date.now(),
+            }],
+        }));
+        await a.ensureFresh([profile]);
+        const ctx = fetchA() as UsageRelayContext;
+        expect((await fetchUsageRelayDocument(ctx))?.payload.profiles[profile.profileId]?.entry?.windows[0]?.usedPercent).toBe(10);
+
+        // Now a later probe comes back with only daily tokens (rate limits failed).
+        shift = 60_000;
+        resetProviderUsageCacheForTest();
+        vi.mocked(getProviderUsage).mockImplementationOnce(async () => ({
+            providers: [{
+                providerId: `claude:${profile.profileId}`,
+                profileId: profile.profileId,
+                harness: 'claude',
+                windows: [],
+                dailyUsage: [{ date: '2026-12-31', tokens: 1234 }],
+                refreshedAt: Date.now(),
+            }],
+        }));
+        await a.ensureFresh([profile]);
+        const record = (await fetchUsageRelayDocument(ctx))?.payload.profiles[profile.profileId];
+        expect(record?.entry?.windows[0]?.usedPercent).toBe(10);
+        expect(record?.entry?.dailyUsage).toEqual([{ date: '2026-12-31', tokens: 1234 }]);
+    });
 });
+

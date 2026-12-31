@@ -28,6 +28,7 @@ import { deriveRelayIdentity } from '@/daemon/relay/identity';
 import { loadOrCreateVaultKeyPair, type VaultKeyPair } from '@/daemon/profileVault';
 import {
     getProviderUsage,
+    mergeProviderUsageEntries,
     peekCachedProviderUsage,
     providerProfileSignature,
     peekUsableProviderUsage,
@@ -343,14 +344,21 @@ function mergeRecord(
     next: ProviderUsageRelayProfileRecord,
 ): ProviderUsageRelayProfileRecord {
     if (!previous) return next;
+    // A parsed reading only adds or updates windows; a partial one (for example a failed
+    // rate-limit read that still returned daily tokens) must not erase known windows.
+    const sameSignature = previous.signature === next.signature;
+    const entry = next.entry !== undefined
+        ? (sameSignature && previous.entry !== undefined
+            ? mergeProviderUsageEntries(previous.entry, next.entry)
+            : next.entry)
+        : (sameSignature ? previous.entry : undefined);
     const merged: ProviderUsageRelayProfileRecord = {
         ...previous,
         ...next,
         signature: next.signature,
-        ...(next.entry === undefined && previous.signature === next.signature && previous.entry !== undefined
-            ? { entry: previous.entry }
-            : {}),
     };
+    if (entry !== undefined) merged.entry = entry;
+    else delete merged.entry;
     // Keep the freshest last-used hint from both sides.
     const previousUsed = previous.lastUsedAt ?? -1;
     const nextUsed = next.lastUsedAt ?? -1;
@@ -582,13 +590,33 @@ export function createProviderUsageRelayManager(options: {
         });
     };
 
-    const refreshProfile = async (profile: ProviderUsageProfile, waitMs: number): Promise<void> => {
-        const existing = ensureInFlight.get(profile.profileId);
-        if (existing) {
-            await existing;
-            return;
+    /** Resolves once `promise` settles or `ms` elapses, whichever is first. */
+    const waitAtMost = async (ms: number, promise: Promise<unknown>): Promise<void> => {
+        if (ms <= 0) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                promise.catch(() => undefined),
+                new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, ms);
+                    timer.unref?.();
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
         }
-        const task = (async () => {
+    };
+
+    /**
+     * Start (or join) one profile's refresh: read the relay, take the lease, probe, write.
+     * Deduplicated per profile; a caller never starts a second probe while one is in flight.
+     * Never rejects, so a timed-out caller can leave it running in the background.
+     */
+    const refreshProfile = (profile: ProviderUsageProfile, leaseWaitMs: number): Promise<void> => {
+        const existing = ensureInFlight.get(profile.profileId);
+        if (existing) return existing;
+        let task!: Promise<void>;
+        task = (async () => {
             const ctx = relayCtx();
             if (!ctx) return;
             const signature = providerProfileSignature(profile);
@@ -618,7 +646,7 @@ export function createProviderUsageRelayManager(options: {
             }
             const refreshId = sha256Hex(`happy-usage-refresh-v1\n${ctx.vaultId}\n${profile.profileId}\n${signature}`);
             const leaseId = usageLeaseIdFor(ctx, refreshId);
-            const deadline = now() + waitMs;
+            const deadline = now() + leaseWaitMs;
             let lease: 'granted' | 'held' | 'unsupported' | 'failed' = 'held';
             while (now() < deadline) {
                 lease = await acquireUsageLease(ctx, refreshId, leaseId, now());
@@ -670,15 +698,20 @@ export function createProviderUsageRelayManager(options: {
             } finally {
                 await releaseUsageLease(ctx, refreshId, leaseId, now());
             }
-        })();
+        })().catch((error) => {
+            log(`refresh ${profile.harness}:${profile.profileId.slice(0, 8)} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }).finally(() => {
+            if (ensureInFlight.get(profile.profileId) === task) ensureInFlight.delete(profile.profileId);
+        });
         ensureInFlight.set(profile.profileId, task);
-        try {
-            await task;
-        } finally {
-            ensureInFlight.delete(profile.profileId);
-        }
+        return task;
     };
 
+    /**
+     * Make these profiles fresh. Profiles needing a probe are refreshed in parallel (the probe
+     * layer caps how many run at once) and this resolves when they settle. Callers that must not
+     * wait for a slow probe race this against their own budget; the refresh keeps running.
+     */
     const ensureFresh = async (
         profiles: readonly ProviderUsageProfile[],
         ensureOptions: { waitMs?: number } = {},
@@ -686,19 +719,19 @@ export function createProviderUsageRelayManager(options: {
         const ctx = relayCtx();
         if (!ctx || profiles.length === 0) return;
         const current = await fetchUsageRelayDocument(ctx, now()).catch(() => null);
-        const currentNow = now();
-        if (current) seedFromPayload(ctx, current.payload, profiles, currentNow);
+        if (current) seedFromPayload(ctx, current.payload, profiles, now());
         const waitMs = ensureOptions.waitMs ?? DEFAULT_WAIT_MS;
+        const tasks: Promise<void>[] = [];
         for (const profile of profiles) {
             const signature = providerProfileSignature(profile);
-            let payload = current?.payload ?? null;
-            // Re-read per profile because a previous refresh may have updated the document.
-            if (payload && recordIsFresh(payload.profiles[profile.profileId], signature, now())) {
-                seedFromPayload(ctx, payload, [profile], now());
+            const record = current?.payload.profiles[profile.profileId];
+            if (record && recordIsFresh(record, signature, now())) {
+                seedFromPayload(ctx, current!.payload, [profile], now());
                 continue;
             }
-            await refreshProfile(profile, waitMs);
+            tasks.push(refreshProfile(profile, waitMs));
         }
+        await Promise.allSettled(tasks);
     };
 
     const ensureUsable = async (
@@ -710,25 +743,38 @@ export function createProviderUsageRelayManager(options: {
         const current = await fetchUsageRelayDocument(ctx, now()).catch(() => null);
         if (current) seedFromPayload(ctx, current.payload, profiles, now());
         const at = now();
-        // Waiting only helps a member that might get a reading now. One with a recent reading is
-        // ranked on it; one recently tried without a reading (an API-key profile with no usage
-        // endpoint, or a probe that just failed) would only make the caller wait for "unknown".
-        // Both are refreshed in the background.
-        const settled = profiles.filter((profile) => {
-            if (peekUsableProviderUsage(profile.profileId) !== null) return true;
+        // A member with a recent reading can be ranked now; everything is refreshed in the
+        // background so the caller is not held up by a slow probe.
+        if (profiles.some((profile) => peekUsableProviderUsage(profile.profileId) !== null)) {
+            void ensureFresh(profiles, ensureOptions).catch((error) => {
+                log(`background refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+            return;
+        }
+        // Nothing usable yet. Waiting only helps a member that has not been tried recently: a
+        // recent attempt without a reading (no usage endpoint, probe just failed) would only
+        // make the caller wait for "unknown". Those are retried in the background.
+        const recentlyAttempted = (profile: ProviderUsageProfile): boolean => {
             const record = current?.payload.profiles[profile.profileId];
             return !!record
                 && record.signature === providerProfileSignature(profile)
                 && typeof record.attemptedAt === 'number'
                 && at - record.attemptedAt < USAGE_RECENT_WINDOW_MS;
-        });
-        const missing = profiles.filter((profile) => !settled.includes(profile));
-        if (settled.length > 0) {
-            void ensureFresh(settled).catch((error) => {
+        };
+        const waitable = profiles.filter((profile) => !recentlyAttempted(profile));
+        const rest = profiles.filter((profile) => recentlyAttempted(profile));
+        if (rest.length > 0) {
+            void ensureFresh(rest, ensureOptions).catch((error) => {
                 log(`background refresh failed: ${error instanceof Error ? error.message : String(error)}`);
             });
         }
-        if (missing.length > 0) await ensureFresh(missing, ensureOptions);
+        if (waitable.length > 0) {
+            const waitMs = ensureOptions.waitMs ?? DEFAULT_WAIT_MS;
+            const pending = ensureFresh(waitable, { waitMs }).catch((error) => {
+                log(`usage wait failed: ${error instanceof Error ? error.message : String(error)}`);
+            });
+            await waitAtMost(waitMs, pending);
+        }
     };
 
     return {
@@ -771,7 +817,10 @@ export function createProviderUsageRelayManager(options: {
         },
         start() {
             if (timer) return;
+            let loopRunning = false;
             timer = setInterval(() => {
+                if (loopRunning) return;
+                loopRunning = true;
                 void (async () => {
                     const payload = await this.syncFromRelay().catch(() => null);
                     if (!payload) return;
@@ -784,12 +833,10 @@ export function createProviderUsageRelayManager(options: {
                         const owner = record?.lastUsedTag;
                         return owner === undefined || owner === relayCtx()?.machineTag;
                     });
-                    for (const profile of recentlyUsed) {
-                        if (profileNeedsRefresh(payload.profiles[profile.profileId], providerProfileSignature(profile), at)) {
-                            await refreshProfile(profile, 5_000).catch(() => undefined);
-                        }
-                    }
-                })();
+                    await Promise.allSettled(recentlyUsed
+                        .filter((profile) => profileNeedsRefresh(payload.profiles[profile.profileId], providerProfileSignature(profile), at))
+                        .map((profile) => refreshProfile(profile, 5_000)));
+                })().catch(() => undefined).finally(() => { loopRunning = false; });
             }, 30_000);
             timer.unref?.();
         },

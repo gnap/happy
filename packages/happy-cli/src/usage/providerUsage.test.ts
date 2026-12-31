@@ -500,3 +500,30 @@ describe('live provider usage observations', () => {
         ]);
     });
 });
+
+describe('probe concurrency cap', () => {
+    it('runs at most four probes at once and queues the rest', async () => {
+        const { acquireProbeSlot, probeConcurrency } = __providerUsageTest;
+        expect(probeConcurrency()).toEqual({ active: 0, waiting: 0 });
+        const releases = await Promise.all([
+            acquireProbeSlot(), acquireProbeSlot(), acquireProbeSlot(), acquireProbeSlot(),
+        ]);
+        expect(probeConcurrency()).toEqual({ active: 4, waiting: 0 });
+        let granted = false;
+        const fifth = acquireProbeSlot().then((release) => {
+            granted = true;
+            return release;
+        });
+        await Promise.resolve();
+        expect(granted).toBe(false);
+        expect(probeConcurrency()).toEqual({ active: 4, waiting: 1 });
+        releases[0]!();
+        const fifthRelease = await fifth;
+        expect(granted).toBe(true);
+        expect(probeConcurrency()).toEqual({ active: 4, waiting: 0 });
+        fifthRelease();
+        for (const release of releases.slice(1)) release();
+        expect(probeConcurrency()).toEqual({ active: 0, waiting: 0 });
+    });
+});
+

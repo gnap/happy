@@ -3571,9 +3571,21 @@ export async function startDaemon(): Promise<void> {
       try {
         const manager = getUsageRelayManager();
         // Rank on any recent reading (refreshed in the background); wait only for members with
-        // none, since those cannot be ranked at all.
-        if (manager) await manager.ensureUsable(profiles, { waitMs: 45_000 });
-        else await getProviderUsage({ profiles }, providerUsageContext());
+        // none, since those cannot be ranked at all, and bound that wait: probes run through the
+        // profile's route and can legitimately take tens of seconds. Whatever is still running
+        // keeps going in the background and lands in the shared document for the next attempt.
+        const waitMs = 15_000;
+        if (manager) await manager.ensureUsable(profiles, { waitMs });
+        else {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            getProviderUsage({ profiles }, providerUsageContext()).catch(() => undefined),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, waitMs);
+              timer.unref?.();
+            }),
+          ]).finally(() => { if (timer) clearTimeout(timer); });
+        }
         logger.debug(
           '[DAEMON RUN] Smart Profile usage warm: '
           + (profiles.map((profile) => {
