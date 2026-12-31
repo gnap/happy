@@ -14,7 +14,7 @@ import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
 import { systemPrompt } from "./utils/systemPrompt";
 import { PermissionResult } from "./sdk/types";
 import type { JsRuntime } from "./runClaude";
-import { normalizeClaudeModelForSdk } from "./utils/model";
+import { claudeModelForSdk, normalizeClaudeModelForSdk } from "./utils/model";
 import { cronIdFromCreateResult } from "./utils/cronResult";
 import { claudeUserContent, type MessageFile } from "./utils/attachments";
 import { readModelRefusalFallback } from "./utils/sessionProtocolMapper";
@@ -649,8 +649,10 @@ export class ClaudeSession {
 
     // Prepare SDK options — build against @anthropic-ai/claude-agent-sdk Options type.
     let mode = initial.mode;
-    const model = normalizeClaudeModelForSdk(initial.mode.model);
+    const model = claudeModelForSdk(initial.mode.model);
     const fallbackModel = normalizeClaudeModelForSdk(initial.mode.fallbackModel);
+    /** The model the live process is currently set to; updated when a later turn changes it. */
+    let currentModel = model;
 
     // Build system prompt: customPrompt → use it + our additions, otherwise our additions as plain string.
     const effectiveSystemPrompt = initial.mode.customSystemPrompt
@@ -765,7 +767,12 @@ export class ClaudeSession {
                         recurring: c.recurring,
                         prompt: c.prompt,
                     })));
-                    return { continue: crons.length > 0 };
+                    // Always continue: Claude Code reads continue:false as "a Stop hook prevented
+                    // continuation" (terminal_reason stop_hook_prevented) and leaves a
+                    // hook_stopped_continuation attachment in the transcript, which later turns
+                    // mistake for a hook still blocking them. This hook only observes; ending the
+                    // turn is the model's own end_turn.
+                    return { continue: true };
                 }],
             }],
             // The session is going away: its schedules are session-scoped and will never fire
@@ -1105,6 +1112,16 @@ export class ClaudeSession {
             }
             currentGeneration = latestGeneration;
             mode = next.mode;
+            const nextModel = claudeModelForSdk(next.mode.model);
+            if (nextModel !== currentModel) {
+                logger.debug(`[claudeRemote] Model changed (${currentModel ?? 'unset'} → ${nextModel ?? 'unset'}), applying to live process`);
+                try {
+                    await session.response?.setModel(nextModel);
+                    currentModel = nextModel;
+                } catch (error) {
+                    logger.debug('[claudeRemote] Failed to apply model change to live process:', error);
+                }
+            }
             updateThinking(true);
             const nextFiles = (next as any).files as MessageFile[] | undefined;
             const meta = next.meta as Record<string, unknown> | undefined;
