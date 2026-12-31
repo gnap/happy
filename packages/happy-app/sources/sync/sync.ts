@@ -4099,11 +4099,26 @@ class Sync {
         // queue: what leaving it means, and what each outcome settles.
         const controller = new AbortController();
         this.sendAbortControllers.set(sessionId, controller);
+        const selectedChannel = this.preferredChannel(sessionId);
+        const daemon = this.daemonSendTarget(sessionId)?.handle ?? null;
+        const pinned = storage.getState().channelOverride[sessionId] !== undefined;
+        // A relay (or LAN) session whose live stream is retrying still reads over the daemon's HTTP
+        // route, but a daemon socket is the only way to send on that channel. Keep the session's
+        // read channel and deliver this batch through the server instead of leaving it stuck in the
+        // outbox while the stream reconnects. A pinned channel stays deliberate, and a server
+        // switched off in the channel priority is not a fallback.
+        const allowServerFallback = selectedChannel !== 'server'
+            && !pinned
+            && daemon === null
+            && enabledChannels(this.channelPriority()).server;
         let result: SendResult;
         try {
+            if (allowServerFallback) {
+                log.log(`📮 send ${sessionId}: ${selectedChannel} has no writable socket; sending via server`);
+            }
             result = await sendBatch({
-                channel: this.preferredChannel(sessionId),
-                daemon: this.daemonSendTarget(sessionId)?.handle ?? null,
+                channel: selectedChannel,
+                daemon,
                 server: apiSocket,
                 sessionId: this.daemonSessionIdForRow(sessionId),
                 // The server channel uses its own name for a local-first row; the daemon path
@@ -4111,6 +4126,7 @@ class Sync {
                 serverSessionId: this.serverIdForRow(sessionId),
                 batch,
                 signal: controller.signal,
+                allowServerFallback,
             });
         } finally {
             this.sendAbortControllers.delete(sessionId);

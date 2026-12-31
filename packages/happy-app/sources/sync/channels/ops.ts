@@ -206,9 +206,48 @@ export async function sendBatch(args: {
     serverSessionId?: string;
     batch: readonly OutgoingMessage[];
     signal?: AbortSignal;
+    /**
+     * Whether a selected daemon channel with no writable socket may hand this batch to the server
+     * instead of keeping it queued. Only the auto-resolved, non-pinned path enables this: a pinned
+     * daemon channel remains a deliberate choice, and the server must be enabled to be used.
+     */
+    allowServerFallback?: boolean;
 }): Promise<SendResult> {
+    const sendThroughServer = async (): Promise<SendResult> => {
+        // A local-first row is addressed by uid on the wire; the server knows it by its own id.
+        const serverSessionId = args.serverSessionId ?? args.sessionId;
+        const overSocket = sendOverServerSocket({
+            transport: args.server,
+            sessionId: serverSessionId,
+            batch: args.batch,
+        });
+        if (overSocket.kind === 'acked') {
+            return { kind: 'acked', over: 'socket' };
+        }
+
+        // Never connected, or the write threw part-way. The route below is idempotent on `localId`, so
+        // repeating a partial batch there is safe — a genuinely unusable server is reported by that
+        // attempt failing, not by this one declining to try.
+        const overHttp = await sendOverServerHttp({
+            transport: args.server,
+            sessionId: serverSessionId,
+            batch: args.batch,
+            signal: args.signal,
+        });
+        if (overHttp.kind !== 'acked') {
+            return {
+                kind: 'failed',
+                error: overHttp.kind === 'failed' ? overHttp.error : new Error('send: the HTTP route did not acknowledge'),
+            };
+        }
+        return { kind: 'acked', over: 'http', advanceTo: overHttp.advanceTo, advanceFrom: overHttp.advanceFrom };
+    };
+
     if (args.channel !== 'server') {
         if (!args.daemon) {
+            if (args.allowServerFallback === true) {
+                return sendThroughServer();
+            }
             return { kind: 'channel-unavailable', channel: args.channel };
         }
         const overDaemon = sendOverDaemonSocket({
@@ -230,31 +269,5 @@ export async function sendBatch(args: {
         return { kind: 'channel-unavailable', channel: args.channel };
     }
 
-    // A local-first row is addressed by uid on the wire; the server knows it by its own id.
-    const serverSessionId = args.serverSessionId ?? args.sessionId;
-    const overSocket = sendOverServerSocket({
-        transport: args.server,
-        sessionId: serverSessionId,
-        batch: args.batch,
-    });
-    if (overSocket.kind === 'acked') {
-        return { kind: 'acked', over: 'socket' };
-    }
-
-    // Never connected, or the write threw part-way. The route below is idempotent on `localId`, so
-    // repeating a partial batch there is safe — a genuinely unusable server is reported by that
-    // attempt failing, not by this one declining to try.
-    const overHttp = await sendOverServerHttp({
-        transport: args.server,
-        sessionId: serverSessionId,
-        batch: args.batch,
-        signal: args.signal,
-    });
-    if (overHttp.kind !== 'acked') {
-        return {
-            kind: 'failed',
-            error: overHttp.kind === 'failed' ? overHttp.error : new Error('send: the HTTP route did not acknowledge'),
-        };
-    }
-    return { kind: 'acked', over: 'http', advanceTo: overHttp.advanceTo, advanceFrom: overHttp.advanceFrom };
+    return sendThroughServer();
 }

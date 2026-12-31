@@ -233,11 +233,11 @@ describe('what the drivers say about a machine', () => {
         expect(machineOf({}, 'relay')).toBeNull();
     });
 
-    it('stops reaching a carried machine whose relay stream this device could not open', () => {
-        // The relay really is holding the machine; the directory is not wrong. But a daemon
-        // channel's send rides the per-machine stream, and this device has just failed to open it —
-        // so the channel cannot take the message, and saying it can is what leaves the outbox
-        // retrying the relay while the server is idle. An open in flight is not a failure yet.
+    it('keeps a carried machine reachable while its relay stream retries', () => {
+        // A retrying per-machine stream is a push/send transport problem, not a read outage: the
+        // relay still holds the machine and its HTTP route is still there. Demoting the whole
+        // channel here flipped a relay session onto the stale server copy during a transient
+        // reconnect; sends fall back to the server in the send path instead.
         const carried = {
             relayDirectory: { 'machine-1': { at: 0, sessions: [] } },
             relayEndpoints: { 'machine-1': { baseUrl: RELAY, source: 'published' } },
@@ -247,13 +247,12 @@ describe('what the drivers say about a machine', () => {
         expect(machineOf({ ...carried, daemonSockets: { 'machine-1:relay': socket('relay', 'opening') } }, 'relay'))
             .toEqual({ reachable: true, alive: true });
         expect(machineOf({ ...carried, daemonSockets: { 'machine-1:relay': socket('relay', 'retrying') } }, 'relay'))
-            .toEqual({ reachable: false, alive: false });
+            .toEqual({ reachable: true, alive: true });
     });
 
-    it('hands a machine with a retrying relay stream to the server instead', () => {
-        // The decision itself: the resolver is what a send asks, and the answer must change while
-        // the outbox still has the message. The channel returns once the stream does, because the
-        // health here is the connection manager's own phase rather than a second clock.
+    it('keeps a machine with a retrying relay stream on the relay instead of the server', () => {
+        // The relay directory is the read route's reachability; the resolver should not hand the
+        // session to the server just because the live stream is in reconnect backoff.
         const carried = {
             relayDirectory: { 'machine-1': { at: 0, sessions: [] } },
             relayEndpoints: { 'machine-1': { baseUrl: RELAY, source: 'published' } },
@@ -266,11 +265,11 @@ describe('what the drivers say about a machine', () => {
                 now: 0,
             }).relay;
         expect(relayAvailable({})).toBe(true);
-        expect(relayAvailable({ daemonSockets: { 'machine-1:relay': socket('relay', 'retrying') } })).toBe(false);
+        expect(relayAvailable({ daemonSockets: { 'machine-1:relay': socket('relay', 'retrying') } })).toBe(true);
         expect(pickChannel(['relay', 'server'], {
             relay: relayAvailable({ daemonSockets: { 'machine-1:relay': socket('relay', 'retrying') } }),
             server: true,
-        })).toEqual({ channel: 'server', reachable: true });
+        })).toEqual({ channel: 'relay', reachable: true });
     });
 
     it('separates what the server can route from what it knows about the machine', () => {
