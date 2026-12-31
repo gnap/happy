@@ -35,14 +35,23 @@ export type AgentApiEventStreamOptions = {
     log?: (message: string) => void;
     connectTimeoutMs?: number;
     idleTimeoutMs?: number;
+    /**
+     * How long a live stream may go without a single byte before the foreground watchdog forces
+     * a fresh attempt. The daemon sends a keepalive every 15s, so missing two of them means the
+     * socket is stuck even if an abort has not settled yet.
+     */
+    staleTimeoutMs?: number;
     reconnectMinMs?: number;
     reconnectMaxMs?: number;
 };
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
+const DEFAULT_STALE_TIMEOUT_MS = 35_000;
 const DEFAULT_RECONNECT_MIN_MS = 2_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
+/** Slack before the watchdog overrides timers that may be frozen or an abort that never settles. */
+const MAINTENANCE_GRACE_MS = 5_000;
 
 function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
     (timer as unknown as { unref?: () => void }).unref?.();
@@ -83,9 +92,88 @@ export class AgentApiEventStream {
     private retryTimer: ReturnType<typeof setTimeout> | null = null;
     private connectTimer: ReturnType<typeof setTimeout> | null = null;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Last byte received on the current stream, including comment-only keepalives. */
+    private lastByteAt: number | null = null;
+    private liveSince: number | null = null;
+    private lastEventAt: number | null = null;
+    private attemptStartedAt: number | null = null;
+    private retryDueAt: number | null = null;
+    private maintenanceResets = 0;
+    private lastMaintenanceResetAt: number | null = null;
 
     constructor(private readonly options: AgentApiEventStreamOptions) {
         this.lastCursor = options.initialCursor ?? null;
+    }
+
+    /** What the foreground watchdog and Network Diagnostics need to tell a stuck stream from a healthy one. */
+    getDiagnostics(): {
+        state: AgentApiStreamState;
+        cursor: string | null;
+        attemptSeq: number;
+        attemptStartedAt: number | null;
+        retryDueAt: number | null;
+        liveSince: number | null;
+        lastByteAt: number | null;
+        lastEventAt: number | null;
+        maintenanceResets: number;
+        lastMaintenanceResetAt: number | null;
+    } {
+        return {
+            state: this.state,
+            cursor: this.lastCursor,
+            attemptSeq: this.attemptSeq,
+            attemptStartedAt: this.attemptStartedAt,
+            retryDueAt: this.retryDueAt,
+            liveSince: this.liveSince,
+            lastByteAt: this.lastByteAt,
+            lastEventAt: this.lastEventAt,
+            maintenanceResets: this.maintenanceResets,
+            lastMaintenanceResetAt: this.lastMaintenanceResetAt,
+        };
+    }
+
+    /**
+     * Foreground liveness check. A black-holed TCP stream can stay "live" with an abort that never
+     * settles, or sit in connecting/retrying after the JS timers were frozen. The watchdog bound
+     * this explicitly instead of trusting those timers.
+     *
+     * Returns true when a fresh attempt was forced.
+     */
+    maintainConnection(now = Date.now()): boolean {
+        if (this.closedByUser || this.state === 'closed' || this.state === 'unsupported') {
+            return false;
+        }
+        if (this.state === 'live') {
+            const reference = this.lastByteAt ?? this.liveSince;
+            const staleAfter = this.options.staleTimeoutMs ?? DEFAULT_STALE_TIMEOUT_MS;
+            if (reference !== null && now - reference >= staleAfter) {
+                this.forceMaintenanceReset(`stream silent for ${Math.round(now - reference)}ms`);
+                return true;
+            }
+            return false;
+        }
+        if (this.state === 'connecting') {
+            const connectTimeout = this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+            if (this.attemptStartedAt !== null && now - this.attemptStartedAt >= connectTimeout + MAINTENANCE_GRACE_MS) {
+                this.forceMaintenanceReset(`stream still connecting after ${Math.round(now - this.attemptStartedAt)}ms`);
+                return true;
+            }
+            return false;
+        }
+        if (this.state === 'retrying') {
+            if (this.retryDueAt !== null && now - this.retryDueAt >= MAINTENANCE_GRACE_MS) {
+                this.forceMaintenanceReset(`retry overdue by ${Math.round(now - this.retryDueAt)}ms`);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private forceMaintenanceReset(reason: string): void {
+        this.maintenanceResets += 1;
+        this.lastMaintenanceResetAt = Date.now();
+        this.options.log?.(`[agent-api] ${reason}; forcing fresh stream`);
+        this.reconnectNow();
     }
 
     start(): void {
@@ -103,6 +191,10 @@ export class AgentApiEventStream {
         this.clearTimers();
         this.attemptSeq += 1;
         const seq = this.attemptSeq;
+        this.attemptStartedAt = Date.now();
+        this.retryDueAt = null;
+        this.lastByteAt = null;
+        this.liveSince = null;
         this.setState('connecting');
         void this.connectOnce(seq).catch((error) => {
             if (!this.isCurrent(seq)) return;
@@ -126,7 +218,8 @@ export class AgentApiEventStream {
     reconnectNow(): void {
         if (this.closedByUser) return;
         // Abort the connection being replaced and advance the generation first: its cancellation
-        // rejection must not schedule a retry that fights the fresh connection.
+        // rejection must not schedule a retry that fights the fresh connection. Reader cancellation
+        // is fire-and-forget; a native stream whose abort never settles must not delay the fresh one.
         this.attemptSeq += 1;
         this.clearTimers();
         this.cancelActiveReader();
@@ -207,6 +300,7 @@ export class AgentApiEventStream {
         const max = this.options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
         const delay = Math.min(max, min * 2 ** Math.min(this.attempt, 8));
         this.attempt += 1;
+        this.retryDueAt = Date.now() + delay;
         this.options.log?.(`[agent-api] ${reason ?? 'stream lost'}; retrying in ${delay}ms`);
         if (this.retryTimer !== null) clearTimeout(this.retryTimer);
         this.retryTimer = setTimeout(() => {
@@ -286,6 +380,8 @@ export class AgentApiEventStream {
         }
         this.reader = reader;
         this.attempt = 0;
+        this.liveSince = Date.now();
+        this.lastByteAt = this.liveSince;
         this.setState('live');
         const reconnected = this.everLive;
         this.everLive = true;
@@ -298,6 +394,7 @@ export class AgentApiEventStream {
                 const { done, value } = await reader.read();
                 if (this.closedByUser || !this.isCurrent(seq)) return;
                 if (done) break;
+                this.lastByteAt = Date.now();
                 this.armIdleTimeout(controller);
                 const frames = parser.feed(decoder.decode(value, { stream: true }));
                 for (const frame of frames) {
@@ -315,6 +412,7 @@ export class AgentApiEventStream {
                     }
                     const parsed = agentWireEventEnvelopeSchema.safeParse(payload);
                     if (!parsed.success) continue;
+                    this.lastEventAt = Date.now();
                     if (typeof parsed.data.cursor === 'string') {
                         this.lastCursor = parsed.data.cursor;
                     }

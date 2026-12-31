@@ -225,4 +225,60 @@ describe('AgentApiEventStream', () => {
         expect(states).not.toContain('retrying');
         stream.close();
     });
+
+    it('forces a fresh stream when a live connection stops producing bytes', async () => {
+        const sockets: Array<ReturnType<typeof streamResponse>> = [];
+        const fetchImpl = vi.fn(async () => {
+            const socket = streamResponse();
+            sockets.push(socket);
+            return socket.response;
+        }) as unknown as AgentApiFetch;
+        const live: boolean[] = [];
+        const stream = new AgentApiEventStream(options({
+            fetchImpl,
+            staleTimeoutMs: 50,
+            idleTimeoutMs: 10_000,
+            connectTimeoutMs: 10_000,
+            onLive: (reconnected) => live.push(reconnected),
+        }));
+        stream.start();
+        await waitFor(() => sockets.length === 1);
+        await waitFor(() => stream.getDiagnostics().state === 'live');
+        expect(stream.getDiagnostics().lastByteAt).not.toBeNull();
+
+        // A black-holed TCP flow can leave the old abort unsettled. The watchdog must replace the
+        // stream by generation anyway.
+        expect(stream.maintainConnection(Date.now() + 60)).toBe(true);
+        await waitFor(() => sockets.length === 2);
+        await waitFor(() => live.length === 2);
+        expect(live).toEqual([false, true]);
+        expect(stream.getDiagnostics().maintenanceResets).toBe(1);
+        expect(stream.getDiagnostics().lastMaintenanceResetAt).not.toBeNull();
+        stream.close();
+    });
+
+    it('forces a fresh stream when connecting is stuck past the timeout', async () => {
+        let calls = 0;
+        const sockets: Array<ReturnType<typeof streamResponse>> = [];
+        const fetchImpl = vi.fn(async () => {
+            calls += 1;
+            if (calls === 1) {
+                return await new Promise<Response>(() => undefined);
+            }
+            const socket = streamResponse();
+            sockets.push(socket);
+            return socket.response;
+        }) as unknown as AgentApiFetch;
+        const stream = new AgentApiEventStream(options({
+            fetchImpl,
+            connectTimeoutMs: 50,
+            staleTimeoutMs: 10_000,
+        }));
+        stream.start();
+        await waitFor(() => calls === 1);
+        expect(stream.maintainConnection(Date.now() + 60_000)).toBe(true);
+        await waitFor(() => calls === 2);
+        await waitFor(() => stream.getDiagnostics().state === 'live');
+        stream.close();
+    });
 });

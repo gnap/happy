@@ -31,7 +31,7 @@ export type AgentApiSessionControllerOptions = {
     createStream?: (options: AgentApiEventStreamOptions) => AgentApiEventStream;
     streamOptions?: Partial<Pick<
         AgentApiEventStreamOptions,
-        'connectTimeoutMs' | 'idleTimeoutMs' | 'reconnectMinMs' | 'reconnectMaxMs' | 'log'
+        'connectTimeoutMs' | 'idleTimeoutMs' | 'staleTimeoutMs' | 'reconnectMinMs' | 'reconnectMaxMs' | 'log'
     >>;
     onUnsupported?: (reason: string) => void;
     now?: () => number;
@@ -61,10 +61,19 @@ function clientOptionsFor(target: AgentApiSessionTarget): AgentApiClientOptions 
 export class AgentApiSessionController {
     readonly store: AgentApiSessionStore;
     private readonly client: HappyAgentApiClient;
+    private static readonly PENDING_RECONCILE_INTERVAL_MS = 10_000;
+    private static readonly PENDING_RECONCILE_DELAY_MS = 1_000;
     private stream: AgentApiEventStream | null = null;
     private streamState: AgentApiStreamState = 'closed';
     private started = false;
     private stopped = false;
+    private pendingRefreshInFlight = false;
+    private lastPendingReconcileAt = 0;
+    private pendingReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+
+    private now(): number {
+        return this.options.now ? this.options.now() : Date.now();
+    }
 
     constructor(
         private readonly target: AgentApiSessionTarget,
@@ -92,6 +101,71 @@ export class AgentApiSessionController {
     reconnectNow(): void {
         if (this.stopped) return;
         this.stream?.reconnectNow();
+    }
+
+    /**
+     * Foreground health pass: hard-reset a silent/stuck SSE stream, and reconcile pending user
+     * bubbles through a snapshot even when the stream never delivers an acceptance event.
+     */
+    maintainConnection(now = this.now()): void {
+        if (this.stopped) return;
+        this.stream?.maintainConnection(now);
+        this.reconcilePending(now);
+    }
+
+    private schedulePendingReconcile(delayMs = AgentApiSessionController.PENDING_RECONCILE_DELAY_MS): void {
+        if (this.stopped || this.pendingReconcileTimer !== null) return;
+        const timer = setTimeout(() => {
+            this.pendingReconcileTimer = null;
+            this.reconcilePending();
+        }, delayMs);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        this.pendingReconcileTimer = timer;
+    }
+
+    private reconcilePending(now = this.now(), force = false): void {
+        if (this.stopped || this.pendingRefreshInFlight) return;
+        const state = this.store.getState();
+        if (state.availability !== 'available' || state.pending.length === 0) return;
+        const elapsed = now - this.lastPendingReconcileAt;
+        if (!force && elapsed < AgentApiSessionController.PENDING_RECONCILE_INTERVAL_MS) {
+            if (this.pendingReconcileTimer === null) {
+                this.schedulePendingReconcile(AgentApiSessionController.PENDING_RECONCILE_INTERVAL_MS - elapsed);
+            }
+            return;
+        }
+        this.lastPendingReconcileAt = now;
+        this.pendingRefreshInFlight = true;
+        void this.store.refreshMessages().catch(() => undefined).finally(() => {
+            this.pendingRefreshInFlight = false;
+            if (!this.stopped && this.store.getState().pending.length > 0) {
+                this.schedulePendingReconcile(AgentApiSessionController.PENDING_RECONCILE_INTERVAL_MS);
+            }
+        });
+    }
+
+    /** Force an immediate pending reconciliation (e.g. after relay recovery), bypassing the throttle. */
+    reconcilePendingNow(): void {
+        this.reconcilePending(this.now(), true);
+    }
+
+    /** What the foreground watchdog and Network Diagnostics need to tell a stuck stream from a healthy one. */
+    getDiagnostics(): {
+        state: AgentApiStreamState;
+        pending: number;
+        pendingRefreshInFlight: boolean;
+        lastPendingReconcileAt: number | null;
+        pendingReconcileScheduled: boolean;
+        stream: ReturnType<AgentApiEventStream['getDiagnostics']> | null;
+    } {
+        return {
+            state: this.streamState,
+            pending: this.store.getState().pending.length,
+            pendingRefreshInFlight: this.pendingRefreshInFlight,
+            lastPendingReconcileAt: this.lastPendingReconcileAt > 0 ? this.lastPendingReconcileAt : null,
+            pendingReconcileScheduled: this.pendingReconcileTimer !== null,
+            stream: this.stream?.getDiagnostics() ?? null,
+        };
     }
 
     /**
@@ -138,6 +212,7 @@ export class AgentApiSessionController {
                 // The daemon replays from Last-Event-ID inside its ring; a reconnect that fell
                 // outside the replay window has no signal, so refreshing the snapshot closes it.
                 if (reconnected) {
+                    this.lastPendingReconcileAt = this.now();
                     void this.store.refreshMessages();
                 }
             },
@@ -152,11 +227,19 @@ export class AgentApiSessionController {
     }
 
     async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
-        return await this.store.send(body);
+        const result = await this.store.send(body);
+        if (this.store.getState().pending.length > 0) {
+            this.schedulePendingReconcile();
+        }
+        return result;
     }
 
     async retrySend(messageId: string): Promise<AgentWireMessage | null> {
-        return await this.store.retrySend(messageId);
+        const result = await this.store.retrySend(messageId);
+        if (this.store.getState().pending.length > 0) {
+            this.schedulePendingReconcile();
+        }
+        return result;
     }
 
     async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
@@ -189,6 +272,7 @@ export class AgentApiSessionController {
 
     async refresh(): Promise<void> {
         await this.store.refreshMessages();
+        this.lastPendingReconcileAt = this.now();
     }
 
     async loadOlder(): Promise<void> {
@@ -197,6 +281,10 @@ export class AgentApiSessionController {
 
     stop(): void {
         this.stopped = true;
+        if (this.pendingReconcileTimer !== null) {
+            clearTimeout(this.pendingReconcileTimer);
+            this.pendingReconcileTimer = null;
+        }
         this.stream?.close();
         this.stream = null;
         this.streamState = 'closed';
@@ -247,7 +335,12 @@ type BlockedEntry = {
 };
 
 export class AgentApiSessions {
-    private active = new Map<string, { key: string; controller: AgentApiSessionController; unsubscribeStore: () => void }>();
+    private active = new Map<string, {
+        key: string;
+        target: AgentApiTarget;
+        controller: AgentApiSessionController;
+        unsubscribeStore: () => void;
+    }>();
     private blocked = new Map<string, BlockedEntry>();
     /**
      * Last rendered snapshot per session, kept after the controller is dropped on navigation.
@@ -441,7 +534,7 @@ export class AgentApiSessions {
                     this.notify();
                 }
             });
-            this.active.set(target.sessionId, { key, controller: startedController, unsubscribeStore });
+            this.active.set(target.sessionId, { key, target, controller: startedController, unsubscribeStore });
             this.notify();
             void startedController.start().then((availability) => {
                 if (this.active.get(target.sessionId)?.controller !== startedController) return;
@@ -580,6 +673,30 @@ export class AgentApiSessions {
         }
     }
 
+    /** Foreground health pass for every active Agent API controller. */
+    maintainConnection(now = Date.now()): void {
+        for (const entry of this.active.values()) {
+            entry.controller.maintainConnection(now);
+        }
+    }
+
+    /** Live stream and pending reconciliation state for Network Diagnostics. */
+    getDiagnostics(): Array<{
+        sessionId: string;
+        machineId: string;
+        route: string;
+        baseUrl: string;
+        controller: ReturnType<AgentApiSessionController['getDiagnostics']> | null;
+    }> {
+        return [...this.active.entries()].map(([sessionId, entry]) => ({
+            sessionId,
+            machineId: entry.target.machineId,
+            route: entry.target.route,
+            baseUrl: entry.target.baseUrl,
+            controller: (entry.controller as { getDiagnostics?: () => ReturnType<AgentApiSessionController['getDiagnostics']> }).getDiagnostics?.() ?? null,
+        }));
+    }
+
     private refreshController(controller: AgentApiSessionController): void {
         // A freshly-created controller is still running its initial snapshot load; refreshing it
         // here would fetch the same large transcript twice at once and slow the open down.
@@ -599,6 +716,13 @@ export class AgentApiSessions {
     refreshActive(): void {
         for (const active of this.active.values()) {
             this.refreshController(active.controller);
+        }
+    }
+
+    /** Retry pending snapshot reconciliation for every active session (after relay recovery). */
+    reconcilePending(): void {
+        for (const active of this.active.values()) {
+            active.controller.reconcilePendingNow();
         }
     }
 

@@ -1,5 +1,5 @@
 import { lanProofFor } from './client';
-import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
+import { fetchThroughDaemonTransport } from '@/sync/transport/daemonTransport';
 import type { SocketLike } from './relayHub';
 import type { LanSnapshotKnownVersions } from './types';
 import { bump } from '@/sync/metrics';
@@ -173,8 +173,19 @@ export async function openLanSocket(options: {
     try {
         // Bounded: the socket below has a 5s open timeout, but this request happens *before* the
         // socket exists, so an unreachable daemon would otherwise leave one request pending per
-        // attempt — the same shape as a socket left connecting.
-        const response = await fetchWithTimeout(`${options.baseUrl}/lan/challenge`, { method: 'POST' }, 10_000);
+        // attempt — the same shape as a socket left connecting. Relay routes go through the hub
+        // transport when it is supported, so the challenge shares the hub's one connection too.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        let response: Response;
+        try {
+            response = await fetchThroughDaemonTransport(`${options.baseUrl}/lan/challenge`, {
+                method: 'POST',
+                signal: controller.signal,
+            });
+        } finally {
+            clearTimeout(timer);
+        }
         if (!response.ok) {
             return null;
         }

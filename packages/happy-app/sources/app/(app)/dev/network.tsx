@@ -54,6 +54,8 @@ export default React.memo(function NetworkDiagnosticsScreen() {
     const now = diagnostics.now;
     const server = diagnostics.server;
     const relay = diagnostics.relay;
+    const agentApiStreams = diagnostics.agentApi;
+    const agentWireStreams = diagnostics.agentWire;
     const lanSockets = Object.values(diagnostics.daemonSockets).filter((socket) => socket.route === 'lan');
     const lanLive = lanSockets.filter((socket) => socket.phase === 'live').length;
     const lanRetrying = lanSockets.filter((socket) => socket.phase === 'retrying').length;
@@ -238,9 +240,9 @@ export default React.memo(function NetworkDiagnosticsScreen() {
                 <Item
                     title="Status"
                     subtitle={relay
-                        ? `connected=${relay.connected} · socket=${relay.socketReadyState ?? 'none'} · machines=${relay.machines} · streams=${relay.streams}`
+                        ? `connected=${relay.connected} · socket=${relay.socketReadyState ?? 'none'} · machines=${relay.machines} · streams=${relay.streams} · http=${relay.httpRequests} · sse=${relay.httpStreams}`
                         : 'relay hub not configured'}
-                    detail={relay ? `backoff ${relay.backoff}ms${relay.reconnectScheduled ? ' · retry scheduled' : ''}` : undefined}
+                    detail={relay ? `features ${relay.features.join(', ') || 'none'} · backoff ${relay.backoff}ms${relay.reconnectScheduled ? ' · retry scheduled' : ''}` : undefined}
                     showChevron={false}
                 />
                 <Item
@@ -261,6 +263,51 @@ export default React.memo(function NetworkDiagnosticsScreen() {
                         : undefined}
                     showChevron={false}
                 />
+            </ItemGroup>
+
+            <ItemGroup
+                title="Agent SSE streams"
+                footer="Agent API and AgentWire are independent fetch/SSE connections today. The foreground watchdog now hard-resets a silent stream and reconciles pending sends from a snapshot; relay recovery resets both streams."
+            >
+                {agentApiStreams.length === 0 ? (
+                    <Item
+                        title="Agent API streams"
+                        subtitle="none active"
+                        showChevron={false}
+                    />
+                ) : agentApiStreams.map((entry) => {
+                    const controller = entry.controller;
+                    const stream = controller?.stream ?? null;
+                    return (
+                        <Item
+                            key={`agent-api-${entry.sessionId}`}
+                            title={`Agent API · ${entry.sessionId.slice(-8)}`}
+                            subtitle={`${stream?.state ?? controller?.state ?? 'unknown'} · pending=${controller?.pending ?? 0} · byte ${formatAge(stream?.lastByteAt ?? null, now)} · resets=${stream?.maintenanceResets ?? 0}`}
+                            detail={`${entry.route} · ${entry.baseUrl}${stream?.cursor ? ` · cursor=${stream.cursor}` : ''}${controller?.pendingReconcileScheduled ? ' · reconcile scheduled' : ''}`}
+                            subtitleLines={3}
+                            showChevron={false}
+                        />
+                    );
+                })}
+                {agentWireStreams.length === 0 ? (
+                    <Item
+                        title="AgentWire streams"
+                        subtitle="none active"
+                        showChevron={false}
+                    />
+                ) : agentWireStreams.map((entry) => {
+                    const stream = entry.stream;
+                    return (
+                        <Item
+                            key={`agent-wire-${entry.sessionId}`}
+                            title={`AgentWire · ${entry.sessionId.slice(-8)}`}
+                            subtitle={`${stream?.state ?? (entry.live ? 'live' : 'offline')} · byte ${formatAge(stream?.lastByteAt ?? null, now)} · resets=${stream?.maintenanceResets ?? 0}`}
+                            detail={`${entry.route} · ${entry.baseUrl}${stream?.cursor ? ` · cursor=${stream.cursor}` : ''}`}
+                            subtitleLines={3}
+                            showChevron={false}
+                        />
+                    );
+                })}
             </ItemGroup>
 
             <ItemGroup title="LAN channel">

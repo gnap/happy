@@ -180,6 +180,20 @@ test('the isolated account boots the App shell', async ({ context, page }) => {
     expect(pageErrors).toEqual([]);
 });
 
+test('network diagnostics exposes agent stream health', async ({ context, page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/network');
+
+    await expect(page.getByTestId('dev-network-diagnostics')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Agent SSE streams', { exact: true })).toBeVisible();
+    await expect(page.getByText('Agent API streams', { exact: true })).toBeVisible();
+    await expect(page.getByText('AgentWire streams', { exact: true })).toBeVisible();
+    await screenshot(page, 'network-diagnostics');
+    expect(pageErrors).toEqual([]);
+});
+
 test('the sidebar session row keeps the desktop rhythm', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/');

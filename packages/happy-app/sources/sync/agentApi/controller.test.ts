@@ -101,6 +101,80 @@ describe('AgentApiSessionController', () => {
         }
     });
 
+    it('reconciles pending sends from a snapshot when the SSE stream delivers no acceptance event', async () => {
+        let latestRuns: AgentApiSessionState['runs'] = [];
+        const stream = streamResponse();
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push(url);
+            const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.includes('/bootstrap')) return new Response(JSON.stringify(bootstrap), { status: 200 });
+            if (url.includes('/messages')) {
+                return new Response(JSON.stringify({ runs: latestRuns, hasMore: false, cursor: '5' }), { status: 200 });
+            }
+            if (url.endsWith('/send')) {
+                return new Response(JSON.stringify({
+                    message: {
+                        id: body?.id,
+                        role: 'user',
+                        createdAt: 100,
+                        metadata: {},
+                        content: [{ type: 'text', text: 'hello' }],
+                        status: 'pending',
+                        delivery: 'queue',
+                        mode,
+                        runId: null,
+                    },
+                }), { status: 200 });
+            }
+            return stream.response;
+        }) as unknown as AgentApiFetch;
+        const controller = new AgentApiSessionController(target(fetchImpl), {
+            streamOptions: {
+                connectTimeoutMs: 200,
+                idleTimeoutMs: 10_000,
+                staleTimeoutMs: 10_000,
+                reconnectMinMs: 5,
+                reconnectMaxMs: 10,
+            },
+        });
+        try {
+            expect(await controller.start()).toBe('available');
+            await waitFor(() => calls.some((call) => call.includes('/v0/events/stream')));
+            await waitFor(() => controller.getStreamState() === 'live');
+            await controller.send({ id: 'local-pending', text: 'hello', delivery: 'queue', mode });
+            expect(controller.store.getState().pending.map((message) => message.id)).toEqual(['local-pending']);
+
+            // The send reached the daemon and appears in the run snapshot; the SSE stream never
+            // delivered run.started, so only the watchdog reconciliation can clear pending.
+            latestRuns = [{
+                id: 'turn:t1',
+                status: 'completed',
+                startedAt: 100,
+                endedAt: 101,
+                messages: [{
+                    id: 'local-pending',
+                    role: 'user',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'hello' }],
+                    status: 'accepted',
+                    delivery: 'queue',
+                    mode,
+                    runId: 'turn:t1',
+                }],
+            }];
+            const before = calls.filter((call) => call.includes('/messages')).length;
+            controller.maintainConnection(Date.now() + 20_000);
+            await waitFor(() => controller.store.getState().pending.length === 0);
+            expect(calls.filter((call) => call.includes('/messages')).length).toBeGreaterThan(before);
+            expect(controller.store.getState().runs[0]?.messages?.[0]?.id).toBe('local-pending');
+        } finally {
+            controller.stop();
+        }
+    });
+
     it('addresses the daemon by its agent alias while keeping the App row key for state', async () => {
         const stream = streamResponse();
         const calls: string[] = [];
@@ -187,6 +261,32 @@ describe('AgentApiSessions', () => {
         sessions.closeAll('done');
         expect(stopped).toEqual(['agent-1', 'agent-1']);
         expect(sessions.activeSessionIds()).toEqual([]);
+    });
+
+    it('passes the watchdog clock through to every active controller', async () => {
+        const maintainConnection = vi.fn();
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            createController: (() => ({
+                store: { subscribe: vi.fn(() => () => {}), getState: () => createAgentApiInitialState('agent-1') },
+                start: vi.fn(async () => 'available' as const),
+                stop: vi.fn(),
+                maintainConnection,
+            })) as never,
+        });
+        sessions.wantOnly([{
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'relay',
+            baseUrl: 'https://relay.example/r/' + 'a'.repeat(32),
+            machineKey: new Uint8Array(32),
+        }]);
+        await waitFor(() => sessions.activeSessionIds().length === 1);
+        sessions.maintainConnection(123456);
+        expect(maintainConnection).toHaveBeenCalledWith(123456);
+        sessions.closeAll('done');
     });
 
     it('cools down an unsupported target and lets reconciliation retry', async () => {
