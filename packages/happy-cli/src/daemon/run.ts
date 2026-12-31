@@ -80,7 +80,8 @@ import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublish
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { getProviderUsage, observeProviderUsage, peekCachedProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
+import { getProviderUsage, observeProviderUsage, peekCachedProviderUsage, type ProviderUsageObservation, type ProviderUsageProfile } from '@/usage/providerUsage';
+import { createProviderUsageRelayManager, type UsageRelayManager } from '@/usage/providerUsageRelay';
 import { isSmartProfileCompatibleWithHarness, normalizeSmartProfileHarness, resolveSmartProfileFromVault, resolveSmartProfileGroupForRequest } from '@/smartProfile/resolve';
 import { getHarnessSupport } from '@/harnessSupport';
 import { getUsageActivity } from '@/usage/usageActivity';
@@ -506,6 +507,8 @@ export async function startDaemon(): Promise<void> {
           ? {
               machineKey: encryption.machineKey,
               accountSigningPublicKey: encryption.signPublicKey,
+              accountContentPublicKey: encryption.publicKey,
+              machineId,
             }
           : {}),
       };
@@ -1874,6 +1877,7 @@ export async function startDaemon(): Promise<void> {
           if (!resolved.ok) {
             return { type: 'error', errorMessage: resolved.error };
           }
+          getUsageRelayManager()?.noteProfileUsed(resolved.profile.id);
           initialProfileId = resolved.profile.id;
           explicitProfileId = resolved.profile.id;
           if (resolved.profile.proxyViaRelay !== undefined) localProfileViaRelay = resolved.profile.proxyViaRelay;
@@ -3476,6 +3480,67 @@ export async function startDaemon(): Promise<void> {
      * unknown readings and could fall back to an account that cannot report quota at all. The
      * probe is bounded/cached by providerUsage and failures leave the member unknown.
      */
+    /** Which usage harness one vault profile represents, or null when none applies. */
+    const usageHarnessForVaultProfile = (profile: VaultProfile): 'claude' | 'codex' | 'agy' | null => {
+      const env = profile.environmentVariables ?? {};
+      const compat = profile.compatibility ?? {};
+      const has = (key: string) => typeof env[key] === 'string' && env[key].trim().length > 0;
+      const codexAuth = has('CODEX_AUTH_ACCOUNT_ID') || has('CODEX_AUTH_JSON');
+      const agyAuth = has('AGY_AUTH_ACCOUNT_ID') || has('AGY_AUTH_JSON');
+      const agyApi = has('GEMINI_API_KEY') || has('GOOGLE_GEMINI_BASE_URL') || has('AGY_ADC_AUTH');
+      const claudeOauth = has('CLAUDE_CODE_OAUTH_TOKEN');
+      const claudeBase = has('ANTHROPIC_BASE_URL');
+      const claudeApi = has('ANTHROPIC_AUTH_TOKEN') || has('ANTHROPIC_API_KEY') || claudeBase;
+      const enabled = (['claude', 'codex', 'agy'] as const).filter((agent) => (
+        agent === 'agy' ? compat.agy === true || compat.gemini === true : compat[agent] === true
+      ));
+      const agent = enabled.length === 1
+        ? enabled[0]
+        : codexAuth ? 'codex'
+          : agyAuth || (!agyApi && (compat.agy === true || compat.gemini === true)) ? 'agy'
+            : (claudeOauth && !claudeBase) || (!claudeApi && (compat.claude === true || enabled.length === 0)) ? 'claude'
+              : undefined;
+      if (!agent) return null;
+      if (agent === 'codex') return codexAuth ? 'codex' : null;
+      if (agent === 'agy') return agyAuth || !agyApi ? 'agy' : null;
+      return (claudeOauth && !claudeBase) || !claudeApi ? 'claude' : null;
+    };
+
+    const vaultUsageProfiles = (): ProviderUsageProfile[] => {
+      if (!profileVaultClient) return [];
+      const profiles: ProviderUsageProfile[] = [];
+      for (const profile of profileVaultClient.profiles()) {
+        const harness = usageHarnessForVaultProfile(profile);
+        if (!harness) continue;
+        profiles.push({
+          profileId: profile.id,
+          harness,
+          environmentVariables: profile.environmentVariables ?? {},
+        });
+      }
+      return profiles;
+    };
+
+    let usageRelayManager: UsageRelayManager | null = null;
+    const getUsageRelayManager = (): UsageRelayManager | null => {
+      if (usageRelayManager) return usageRelayManager;
+      if (!profileVaultClient || !configuration.relayUrl) return null;
+      const ctx = providerUsageContext();
+      if (!ctx.accountContentPublicKey) return null;
+      usageRelayManager = createProviderUsageRelayManager({
+        context: ctx,
+        getProfiles: vaultUsageProfiles,
+        getMachineKeys: () => profileVaultClient?.snapshot()?.payload.machineKeys ?? {},
+        log: (message) => logger.debug(`[usage-relay] ${message}`),
+      });
+      usageRelayManager.start();
+      return usageRelayManager;
+    };
+
+    /**
+     * Make Smart Profile member usage fresh before ranking. Reads the shared relay document
+     * first; only a daemon that wins the per-profile lease probes and writes it.
+     */
     const warmSmartProfileUsage = async (
       group: { memberProfileIds: readonly string[] },
       harness: string,
@@ -3495,12 +3560,17 @@ export async function startDaemon(): Promise<void> {
       });
       if (profiles.length === 0) return;
       try {
-        const warmed = await getProviderUsage({ profiles }, providerUsageContext());
+        const manager = getUsageRelayManager();
+        if (manager) await manager.ensureFresh(profiles, { waitMs: 45_000 });
+        else await getProviderUsage({ profiles }, providerUsageContext());
         logger.debug(
           '[DAEMON RUN] Smart Profile usage warm: '
-          + (warmed.providers.map((entry) => (
-            `${(entry.profileId ?? entry.providerId).slice(0, 8)}:${entry.windows.map((window) => window.usedPercent).join('/') || '-'}:exhausted=${entry.exhausted === true}:credits=${JSON.stringify(entry.credits ?? null)}`
-          )).join(', ') || '(none)'),
+          + (profiles.map((profile) => {
+            const entry = peekCachedProviderUsage(profile.profileId);
+            return entry
+              ? `${profile.profileId.slice(0, 8)}:${entry.windows.map((window) => window.usedPercent).join('/') || '-'}:exhausted=${entry.exhausted === true}`
+              : `${profile.profileId.slice(0, 8)}:unknown`;
+          }).join(', ') || '(none)'),
         );
       } catch (error) {
         logger.debug('[DAEMON RUN] Smart Profile usage warm failed:', error instanceof Error ? error.message : String(error));
@@ -4446,6 +4516,7 @@ export async function startDaemon(): Promise<void> {
         if (request.method === 'resolve' && typeof request.profileId === 'string') {
           const profile = client.profile(request.profileId);
           if (!profile) return { ok: false, error: 'profile not found' };
+          getUsageRelayManager()?.noteProfileUsed(profile.id);
           return { ok: true, profile: profileResponse(profile) };
         }
         if (request.method === 'smart-select' && typeof request.smartProfileId === 'string') {
@@ -4480,6 +4551,7 @@ export async function startDaemon(): Promise<void> {
               ...(resolved.blocked ? { blocked: resolved.blocked } : {}),
             };
           }
+          getUsageRelayManager()?.noteProfileUsed(resolved.profile.id);
           return {
             ok: true,
             selection: {
@@ -4515,6 +4587,7 @@ export async function startDaemon(): Promise<void> {
         );
         if (entry) {
           logger.debug(`[provider-usage] live ${entry.harness}:${(entry.profileId ?? '').slice(0, 8)} windows=${entry.windows.length}`);
+          getUsageRelayManager()?.observeLive(entry.profileId ?? observation.profileId);
         }
       },
       onSessionEvent(sessionId, event) {
@@ -6252,6 +6325,13 @@ export async function startDaemon(): Promise<void> {
       archiveSession,
       restartSession,
       getProviderUsage: async (request) => {
+        const requested = Array.isArray(request?.profiles) ? request.profiles : [];
+        const manager = getUsageRelayManager();
+        if (manager && requested.length > 0) {
+          await manager.ensureFresh(requested).catch((error) => {
+            logger.debug('[usage-relay] ensure before getProviderUsage failed:', error instanceof Error ? error.message : String(error));
+          });
+        }
         return await getProviderUsage(request, providerUsageContext());
       },
       getUsageActivity: async (request) => {

@@ -108,6 +108,10 @@ export type ProviderUsageContext = {
     relayUrl?: string | null;
     machineKey?: Uint8Array;
     accountSigningPublicKey?: Uint8Array;
+    /** The account content public key, used to wrap a shared usage document for the App. */
+    accountContentPublicKey?: Uint8Array;
+    /** The daemon's machine id, recorded as the owner of readings it refreshed. */
+    machineId?: string;
     /** Environment used to expand `${VAR}` references in profile values; defaults to process.env. */
     env?: Record<string, string | undefined>;
 };
@@ -257,6 +261,28 @@ export class ProviderUsageProbeCache {
         });
     }
 
+    /**
+     * Seeds a reading another daemon checked at `checkedAt`. Unlike `observe`, it keeps the
+     * reading's age: a several-minute-old reading still answers (and survives a failed probe until
+     * it is stale) but does not count as fresh, so the next read still probes. Ignored when this
+     * cache already holds a reading checked later, or when the reading is already past stale.
+     */
+    seed(key: string, entry: ProviderUsageEntry, checkedAt: number): void {
+        const at = this.now();
+        const staleUntil = checkedAt + this.staleMaxAgeMs;
+        if (staleUntil <= at) return;
+        const held = this.records.get(key);
+        if (held?.entry && held.freshUntil - this.ttlMs >= checkedAt) return;
+        const merged = held?.entry ? mergeProviderUsageEntries(held.entry, entry) : entry;
+        this.remember(key, {
+            entry: merged,
+            freshUntil: checkedAt + this.ttlMs,
+            retryAfter: held?.retryAfter ?? 0,
+            staleUntil,
+            updatedAt: at,
+        });
+    }
+
     clear(): void {
         this.records.clear();
         this.inFlight.clear();
@@ -341,6 +367,26 @@ function mergeProviderUsageEntries(
         ...(incoming.dailyUsage === undefined && existing.dailyUsage !== undefined ? { dailyUsage: existing.dailyUsage } : {}),
         windows: [...windows.values()],
     };
+}
+
+function hashProviderValue(input: string): string {
+    let first = 0x811c9dc5;
+    let second = 0x9e3779b9;
+    for (let i = 0; i < input.length; i++) {
+        const code = input.charCodeAt(i);
+        first ^= code;
+        first = Math.imul(first, 0x01000193);
+        second ^= code;
+        second = Math.imul(second, 0x85ebca6b);
+    }
+    return `${(first >>> 0).toString(36)}${(second >>> 0).toString(36)}`;
+}
+
+/** Must match `providerProfileSignature` in the App: one profile's auth/config identity. */
+export function providerProfileSignature(profile: ProviderUsageProfile): string {
+    const env = Object.entries(profile.environmentVariables)
+        .sort(([left], [right]) => left.localeCompare(right));
+    return `${profile.profileId}:${profile.harness}:${hashProviderValue(JSON.stringify(env))}`;
 }
 
 function providerUsageCacheKey(profile: ProviderUsageProfile, context: ProviderUsageContext): string {
@@ -1467,6 +1513,18 @@ export async function getProviderUsage(
 /** Cache-only lookup used by Smart Profile selection; never starts a probe. */
 export function peekCachedProviderUsage(profileId: string): ProviderUsageEntry | null {
     return providerUsageCache.peekByProfileId(profileId);
+}
+
+/** Seed the daemon cache with a reading pulled from the shared relay document. */
+export function seedProviderUsageEntry(
+    profile: ProviderUsageProfile,
+    context: ProviderUsageContext,
+    entry: ProviderUsageEntry,
+    checkedAt?: number,
+): void {
+    const key = providerUsageCacheKey(profile, context);
+    if (checkedAt === undefined) providerUsageCache.observe(key, entry);
+    else providerUsageCache.seed(key, entry, checkedAt);
 }
 
 // Exported for unit tests of the pure normalizers (no harness processes needed).
