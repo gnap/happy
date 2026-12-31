@@ -45,6 +45,94 @@ export function resetProviderUsageRelayForTest(): void {
     notify();
 }
 
+type RelayPoller = {
+    key: string;
+    refresh: () => Promise<unknown>;
+    refs: number;
+    inFlight: Promise<void> | null;
+    stop: () => void;
+};
+
+let poller: RelayPoller | null = null;
+
+/**
+ * One poller for the whole App, however many components read the document. Each reader retains
+ * it with the same key (relay + account); the first starts the interval and foreground trigger,
+ * the last release stops them. A different key (account or relay switch) replaces the poller.
+ * Concurrent triggers share one in-flight request.
+ */
+export function retainProviderUsageRelayPoller(options: {
+    key: string;
+    refresh: () => Promise<unknown>;
+    intervalMs: number;
+    /** Registers a foreground callback; returns its unsubscribe. */
+    onForeground?: (callback: () => void) => () => void;
+}): () => void {
+    if (poller && poller.key !== options.key) {
+        poller.stop();
+        poller = null;
+    }
+    if (!poller) {
+        const created: RelayPoller = {
+            key: options.key,
+            refresh: options.refresh,
+            refs: 0,
+            inFlight: null,
+            stop: () => undefined,
+        };
+        const timer = setInterval(() => { void triggerProviderUsageRelayRefresh(); }, options.intervalMs);
+        const unsubscribe = options.onForeground?.(() => { void triggerProviderUsageRelayRefresh(); });
+        created.stop = () => {
+            clearInterval(timer);
+            unsubscribe?.();
+        };
+        poller = created;
+        void triggerProviderUsageRelayRefresh();
+    }
+    const held = poller;
+    held.refs += 1;
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        held.refs -= 1;
+        if (held.refs > 0 || poller !== held) return;
+        held.stop();
+        poller = null;
+    };
+}
+
+/**
+ * Refresh through the active poller; concurrent callers share one request. `fresh` is for a caller
+ * that knows the document just changed (it asked a daemon to write it): it waits out a request
+ * that started earlier and then fetches again, instead of sharing the stale one.
+ */
+export function triggerProviderUsageRelayRefresh(options: { fresh?: boolean } = {}): Promise<void> {
+    const active = poller;
+    if (!active) return Promise.resolve();
+    if (active.inFlight) {
+        if (!options.fresh) return active.inFlight;
+        return active.inFlight.then(() => triggerProviderUsageRelayRefresh());
+    }
+    const run = (async () => {
+        try {
+            await active.refresh();
+        } catch (error) {
+            // Keep the previous snapshot; the next trigger retries.
+            console.warn('📊 provider usage relay refresh failed:', error instanceof Error ? error.message : String(error));
+        } finally {
+            active.inFlight = null;
+        }
+    })();
+    active.inFlight = run;
+    return run;
+}
+
+export function resetProviderUsageRelayPollerForTest(): void {
+    poller?.stop();
+    poller = null;
+}
+
 export async function providerUsageRelayDocId(crypto?: VaultCrypto): Promise<string> {
     return await accountAuthDocIdOf('usage', PROVIDER_USAGE_RELAY_ACCOUNT_ID, crypto);
 }
