@@ -9,21 +9,46 @@ import { sync } from '@/sync/sync';
 import {
     getProviderUsageRelaySnapshot,
     refreshProviderUsageRelay,
+    retainProviderUsageRelayPoller,
     subscribeProviderUsageRelay,
+    triggerProviderUsageRelayRefresh,
 } from '@/sync/providerUsageRelay';
 import type { ProviderUsageDocument } from '@/sync/usageRefresh';
 
 const REFRESH_INTERVAL_MS = 30_000;
+const LOGICAL_KEY = 'usage.providers.relay';
+
+/** The derivation is per account, not per reader: every mounted reader shares one. */
+const contextBySecret = new Map<string, Promise<AccountDocumentContext>>();
+
+function accountContextFor(secret: string): Promise<AccountDocumentContext> {
+    let pending = contextBySecret.get(secret);
+    if (!pending) {
+        pending = deriveAccountDocumentContext({ accountSecret: secret, logicalKey: LOGICAL_KEY });
+        pending.catch(() => contextBySecret.delete(secret));
+        contextBySecret.set(secret, pending);
+    }
+    return pending;
+}
+
+function onForeground(callback: () => void): () => void {
+    const subscription = AppState.addEventListener('change', (state) => {
+        if (state === 'active') callback();
+    });
+    return () => subscription.remove();
+}
 
 /**
  * Provider usage shared document pulled from the relay. The relay holds the full versioned
- * snapshot; this hook fetches it on mount, on foreground, when the relay hub connects and on a
- * slow interval. Older responses never replace a newer version.
+ * snapshot. However many components call this hook, the App runs one poller (first mount starts
+ * it, last unmount stops it): it fetches on start, on foreground, when the relay hub connects and
+ * on a slow interval, and concurrent triggers share one request. Older responses never replace a
+ * newer version.
  */
 export function useProviderUsageRelay(): {
     document: ProviderUsageDocument | null;
     version: number | null;
-    refresh: () => Promise<void>;
+    refresh: (options?: { fresh?: boolean }) => Promise<void>;
 } {
     const auth = useAuth();
     const secret = auth.credentials?.secret ?? null;
@@ -40,45 +65,31 @@ export function useProviderUsageRelay(): {
         let cancelled = false;
         setContext(null);
         if (!secret) return;
-        deriveAccountDocumentContext({ accountSecret: secret, logicalKey: 'usage.providers.relay' })
+        accountContextFor(secret)
             .then((next) => { if (!cancelled) setContext(next); })
             .catch((error) => console.error('Could not derive provider usage relay context', error));
         return () => { cancelled = true; };
     }, [secret]);
 
-    const refresh = React.useCallback(async () => {
+    React.useEffect(() => {
         if (!context || !relayUrl) return;
-        try {
-            await refreshProviderUsageRelay({
+        return retainProviderUsageRelayPoller({
+            key: `${relayUrl}|${context.vaultId}`,
+            refresh: () => refreshProviderUsageRelay({
                 relayUrl,
                 vaultId: context.vaultId,
                 accountSigningSecret: context.accountSigningSecret,
                 openAccountBox: (bundle) => sync.encryption.decryptAccountBox(bundle),
-            });
-        } catch (error) {
-            // Keep the previous snapshot; the next trigger retries.
-            console.warn('📊 provider usage relay refresh failed:', error instanceof Error ? error.message : String(error));
-        }
+            }),
+            intervalMs: REFRESH_INTERVAL_MS,
+            onForeground,
+        });
     }, [context, relayUrl]);
 
+    // A hub (re)connect is a good moment to catch up; every reader sees it, one request runs.
     React.useEffect(() => {
-        if (!context || !relayUrl) return;
-        void refresh();
-    }, [context, relayUrl, hubConnected, refresh]);
-
-    React.useEffect(() => {
-        if (!context || !relayUrl) return;
-        const timer = setInterval(() => { void refresh(); }, REFRESH_INTERVAL_MS);
-        return () => clearInterval(timer);
-    }, [context, relayUrl, refresh]);
-
-    React.useEffect(() => {
-        if (!context || !relayUrl) return;
-        const subscription = AppState.addEventListener('change', (state) => {
-            if (state === 'active') void refresh();
-        });
-        return () => subscription.remove();
-    }, [context, relayUrl, refresh]);
+        if (hubConnected) void triggerProviderUsageRelayRefresh();
+    }, [hubConnected]);
 
     const snapshot = React.useSyncExternalStore(
         subscribeProviderUsageRelay,
@@ -86,5 +97,5 @@ export function useProviderUsageRelay(): {
         getProviderUsageRelaySnapshot,
     );
 
-    return { document: snapshot?.document ?? null, version: snapshot?.version ?? null, refresh };
+    return { document: snapshot?.document ?? null, version: snapshot?.version ?? null, refresh: triggerProviderUsageRelayRefresh };
 }

@@ -277,7 +277,8 @@ export function useUsageOverview(): {
                 },
             });
 
-            await providerRelayRefreshRef.current();
+            // The daemon just wrote a new version: do not settle for a fetch that started before.
+            await providerRelayRefreshRef.current({ fresh: true });
             if (!getProviderUsageRelaySnapshot()?.document) {
                 // Relay unavailable: show what the daemon answered locally.
                 const at = Date.now();
