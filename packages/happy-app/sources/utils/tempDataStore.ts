@@ -17,6 +17,7 @@ export interface NewSessionData {
     maxMode?: boolean;
     sandboxIsolation?: 'off' | 'strict' | 'workspace' | 'custom';
     profileId?: string | null;
+    smartProfileId?: string | null;
     taskId?: string;
     taskTitle?: string;
 }

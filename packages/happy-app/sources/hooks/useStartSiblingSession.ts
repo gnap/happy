@@ -39,6 +39,9 @@ function applySpawnedSessionConfig(sessionId: string, source: Session): void {
     if (snapshot.profileId !== null) {
         state.updateSessionProfileId(sessionId, snapshot.profileId);
     }
+    if (snapshot.smartProfileId) {
+        state.updateSessionSmartProfileId(sessionId, snapshot.smartProfileId);
+    }
     state.updateSessionSandboxIsolation(sessionId, snapshot.sandboxIsolation);
 }
 
@@ -84,7 +87,8 @@ export function useStartSiblingSession(
         setPending(pendingStart);
         try {
             const profiles = storage.getState().settings.profiles ?? [];
-            const options = buildSiblingSpawnOptions(source, profiles);
+            const smartProfiles = storage.getState().settings.smartProfiles ?? [];
+            const options = buildSiblingSpawnOptions(source, profiles, smartProfiles);
             const result = await spawnWithPendingRetry(options);
             if (result.type === 'pending') {
                 Modal.alert(t('common.success'), t('newSession.sessionCreatedPending'));

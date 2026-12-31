@@ -28,6 +28,7 @@ import {
     resolveCurrentOption,
 } from '@/components/modelModeOptions';
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
+import { findSmartProfileGroup, smartProfileHarnessForAgent } from '@/sync/smartProfiles';
 import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sync/profileUtils';
 import { AgentInput } from '@/components/AgentInput';
 import { StyleSheet } from 'react-native-unistyles';
@@ -396,7 +397,9 @@ function NewSessionWizard() {
     const lastUsedMaxMode = useLocalSetting('lastUsedMaxMode');
     const experimentsEnabled = useSetting('experiments');
     const [profiles, setProfiles] = useSettingMutable('profiles');
+    const smartProfiles = useSetting('smartProfiles');
     const lastUsedProfile = useSetting('lastUsedProfile');
+    const lastUsedSmartProfile = useSetting('lastUsedSmartProfile');
     const [favoriteDirectories, setFavoriteDirectories] = useSettingMutable('favoriteDirectories');
     const [favoriteMachines, setFavoriteMachines] = useSettingMutable('favoriteMachines');
     const [dismissedCLIWarnings, setDismissedCLIWarnings] = useSettingMutable('dismissedCLIWarnings');
@@ -462,6 +465,14 @@ function NewSessionWizard() {
             return lastUsedProfile;
         }
         return 'anthropic'; // Default to Anthropic
+    });
+    const [selectedSmartProfileId, setSelectedSmartProfileId] = React.useState<string | null>(() => {
+        if (tempSessionData?.smartProfileId !== undefined) {
+            return tempSessionData.smartProfileId;
+        }
+        const wanted = lastUsedSmartProfile;
+        if (!wanted) return null;
+        return findSmartProfileGroup(smartProfiles ?? [], wanted)?.id ?? null;
     });
     const selectedProfile = React.useMemo(() => {
         if (!selectedProfileId) {
@@ -899,6 +910,15 @@ function NewSessionWizard() {
             ?? selectedMachineChoice?.machines[0]
             ?? null;
     }, [selectedMachineId, selectedMachineChoice, machines]);
+    const smartProfilesSupported = selectedMachine?.daemonState?.smartProfile === true;
+    React.useEffect(() => {
+        if (!selectedSmartProfileId) return;
+        const harness = smartProfileHarnessForAgent(agentType);
+        const group = findSmartProfileGroup(smartProfiles ?? [], selectedSmartProfileId);
+        if (!group || !harness || (group.harness ?? harness) !== harness) {
+            setSelectedSmartProfileId(null);
+        }
+    }, [selectedSmartProfileId, smartProfiles, agentType]);
 
     // Get recent paths for the selected machine
     // Recent machines computed from sessions (for inline machine selection)
@@ -971,6 +991,13 @@ function NewSessionWizard() {
 
     const selectProfile = React.useCallback((profileId: string | null) => {
         setSelectedProfileId(profileId);
+        setSelectedSmartProfileId(null);
+    }, []);
+    const selectSmartProfile = React.useCallback((smartProfileId: string | null) => {
+        setSelectedSmartProfileId(smartProfileId);
+        if (smartProfileId) {
+            setSelectedProfileId(null);
+        }
     }, []);
 
     // Ensure permission mode is valid for current agent, falling back when needed.
@@ -1350,6 +1377,7 @@ function NewSessionWizard() {
             sync.applySettings({
                 recentMachinePaths: updatedPaths,
                 lastUsedProfile: selectedProfileId,
+                lastUsedSmartProfile: smartProfilesSupported ? selectedSmartProfileId : null,
                 lastUsedAgent: agentType,
                 lastUsedPermissionMode: permissionMode.key,
             });
@@ -1400,6 +1428,9 @@ function NewSessionWizard() {
                 approvedNewDirectoryCreation: true,
                 agent: agentType,
                 profileId: selectedProfileId,
+                ...(smartProfilesSupported && selectedSmartProfileId
+                    ? { smartProfileId: selectedSmartProfileId, smartProfileTier: modelMode?.key ?? null }
+                    : {}),
                 environmentVariables,
                 proxyViaRelay,
                 sandboxConfig,
@@ -1462,6 +1493,9 @@ function NewSessionWizard() {
                     }
                     if (selectedProfileId) {
                         storage.getState().updateSessionProfileId(sessionId, selectedProfileId);
+                    }
+                    if (smartProfilesSupported && selectedSmartProfileId) {
+                        storage.getState().updateSessionSmartProfileId(sessionId, selectedSmartProfileId);
                     }
                     if (canSend) {
                         clearNewSessionDraft();
@@ -1784,6 +1818,9 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
+                            smartProfileId={smartProfilesSupported ? selectedSmartProfileId : null}
+                            onSmartProfileChange={selectSmartProfile}
+                            smartProfileSupported={smartProfilesSupported}
                             profileSupport={profileSupportMap}
                             showAllProfiles={profileSupportMap !== undefined}
                         />
@@ -2643,6 +2680,9 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
+                            smartProfileId={smartProfilesSupported ? selectedSmartProfileId : null}
+                            onSmartProfileChange={selectSmartProfile}
+                            smartProfileSupported={smartProfilesSupported}
                             profileSupport={profileSupportMap}
                             showAllProfiles={profileSupportMap !== undefined}
                         />

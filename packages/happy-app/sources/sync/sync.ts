@@ -35,7 +35,8 @@ import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
 import { HappyHarnessLegacyReadDeferrals, happyHarnessLegacyReadGate } from './agentApi/legacyReadGate';
 import type { MessageMeta } from './typesMessageMeta';
-import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
+import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile, type SmartProfileGroup } from './settings';
+import { resolveMessageSmartProfileId, vaultSmartProfileGroups } from './smartProfiles';
 import { Profile, profileParse } from './profile';
 import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, loadRelayDirectoryMachineIds, saveRelayDirectoryMachineIds, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
@@ -2386,6 +2387,7 @@ class Sync {
                 ...(serviceTier !== undefined ? { serviceTier } : {}),
                 ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
                 profileId: profileFields.profileId,
+                smartProfileId: profileFields.smartProfileId,
                 ...(profileFields.environmentVariables ? { environmentVariables: profileFields.environmentVariables } : {}),
                 ...(profileFields.profileEnvFallback ? { profileEnvFallback: true } : {}),
                 ...(profileFields.proxyViaRelay !== undefined ? { proxyViaRelay: profileFields.proxyViaRelay } : {}),
@@ -2542,6 +2544,7 @@ class Sync {
                 sentFrom,
                 ...(displayText ? { displayText } : {}),
                 profileId: profileFields.profileId,
+                smartProfileId: profileFields.smartProfileId,
                 ...(profileFields.environmentVariables ? { environmentVariables: profileFields.environmentVariables } : {}),
                 ...(profileFields.profileEnvFallback ? { profileEnvFallback: true } : {}),
                 ...(profileFields.proxyViaRelay !== undefined ? { proxyViaRelay: profileFields.proxyViaRelay } : {}),
@@ -8553,6 +8556,8 @@ class Sync {
             ...(options.token ? { token: options.token } : {}),
             ...(options.agent ? { agent: options.agent } : {}),
             ...(profileId !== undefined ? { profileId } : {}),
+            ...(options.smartProfileId !== undefined ? { smartProfileId: options.smartProfileId } : {}),
+            ...(options.smartProfileTier !== undefined ? { smartProfileTier: options.smartProfileTier } : {}),
             ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
             ...(environmentVariables ? { environmentVariables } : {}),
             ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
@@ -8862,9 +8867,17 @@ class Sync {
             ? resolveRestartProfileEnv(session, profiles)
             : undefined;
         const proxyViaRelay = session ? resolveMessageProxyViaRelay(session, profiles) : undefined;
+        const smartProfileId = session?.smartProfileId !== undefined
+            ? session.smartProfileId
+            : (session?.metadata?.currentSmartProfileId ?? undefined);
+        const smartProfileTier = smartProfileId && session
+            ? (session.modelMode ?? session.metadata?.currentModelCode ?? undefined)
+            : undefined;
         const ask: RestartAsk = {
             ...options,
             ...(profileId !== undefined ? { profileId } : {}),
+            ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+            ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
             ...(environmentVariables !== undefined ? { environmentVariables, profileEnvFallback: true } : {}),
             ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
         };
@@ -8891,6 +8904,8 @@ class Sync {
                     generation?: number;
                     expect?: 'accepted';
                     profileId?: string | null;
+                    smartProfileId?: string | null;
+                    smartProfileTier?: string | null;
                     environmentVariables?: Record<string, string>;
                     profileEnvFallback?: boolean;
                     proxyViaRelay?: boolean;
@@ -9157,6 +9172,7 @@ class Sync {
                 ...(verdict.branchName ? { branchName: verdict.branchName } : {}),
                 ...(verdict.isWorktree !== undefined ? { isWorktree: verdict.isWorktree } : {}),
                 ...(verdict.profileId ? { profileId: verdict.profileId } : {}),
+                ...(options.smartProfileId ? { currentSmartProfileId: options.smartProfileId } : {}),
                 ...(seed?.metadata ?? {}),
             } as unknown as Metadata,
             metadataVersion: 0,
@@ -9170,6 +9186,11 @@ class Sync {
             ...(seed?.thinkingLevel !== undefined ? { thinkingLevel: seed.thinkingLevel ?? undefined } : {}),
             ...(seed?.serviceTier !== undefined ? { serviceTier: seed.serviceTier } : {}),
             ...(seed?.profileId !== undefined ? { profileId: seed.profileId ?? undefined } : {}),
+            ...(options.smartProfileId !== undefined
+                ? { smartProfileId: options.smartProfileId }
+                : seed?.smartProfileId !== undefined
+                    ? { smartProfileId: seed.smartProfileId }
+                    : {}),
             ...(seed?.sandboxIsolation !== undefined ? { sandboxIsolation: seed.sandboxIsolation } : {}),
             origin: 'daemon',
         }], false);
@@ -10487,17 +10508,24 @@ class Sync {
             .sort((a, b) => a.tag.localeCompare(b.tag));
     }
 
-    private profileVaultContentSignature(profiles: readonly AIBackendProfile[], machines: readonly CodexAuthMachineRecipient[]): string {
+    private profileVaultContentSignature(
+        profiles: readonly AIBackendProfile[],
+        smartProfiles: readonly SmartProfileGroup[],
+        machines: readonly CodexAuthMachineRecipient[],
+    ): string {
         return JSON.stringify({
             profiles: profileSnapshot(profiles),
+            smartProfiles,
             machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
         });
     }
 
     private currentProfileVaultContentSignature(): string {
         const state = storage.getState();
+        const profiles = state.settings.profiles ?? [];
         return this.profileVaultContentSignature(
-            state.settings.profiles ?? [],
+            profiles,
+            vaultSmartProfileGroups(state.settings.smartProfiles ?? [], profiles),
             this.collectVaultMachineRecipients(),
         );
     }
@@ -10505,9 +10533,10 @@ class Sync {
     /** Remember the content a successful/covering relay snapshot corresponds to. */
     private rememberProfileVaultPublishedContent(
         profiles: readonly AIBackendProfile[],
+        smartProfiles: readonly SmartProfileGroup[],
         machines: readonly CodexAuthMachineRecipient[],
     ): void {
-        this.profileVaultPublishedContent = this.profileVaultContentSignature(profiles, machines);
+        this.profileVaultPublishedContent = this.profileVaultContentSignature(profiles, smartProfiles, machines);
         this.profileVaultPublishedTags = new Set(machines.map((machine) => machine.tag));
     }
 
@@ -10542,12 +10571,15 @@ class Sync {
      */
     private messageProfileFields(session: Session): {
         profileId: string | null;
+        smartProfileId: string | null;
         environmentVariables?: Record<string, string>;
         profileEnvFallback?: boolean;
         proxyViaRelay?: boolean;
     } {
         const profiles = storage.getState().settings.profiles ?? [];
+        const smartProfiles = storage.getState().settings.smartProfiles ?? [];
         const profileId = session.profileId ?? null;
+        const smartProfileId = resolveMessageSmartProfileId(session, smartProfiles, profiles);
         const machineId = session.metadata?.machineId;
         const useVault = profileId !== null
             && machineId !== undefined
@@ -10556,6 +10588,7 @@ class Sync {
         const proxyViaRelay = resolveMessageProxyViaRelay(session, profiles);
         return {
             profileId,
+            smartProfileId,
             ...(environmentVariables !== undefined ? { environmentVariables, profileEnvFallback: true } : {}),
             ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
         };
@@ -11074,15 +11107,17 @@ class Sync {
                 );
             }
             const localProfiles = profileSnapshot(profiles);
+            const smartProfiles = vaultSmartProfileGroups(state.settings.smartProfiles ?? [], profiles);
             const signature = JSON.stringify({
                 relayUrl,
                 vaultId,
                 profiles: localProfiles,
+                smartProfiles,
                 memoryGitRemote,
                 machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
             });
             if (this.profileVaultSignature === signature && !this.profileVaultRemovalPending) {
-                this.rememberProfileVaultPublishedContent(profiles, machines);
+                this.rememberProfileVaultPublishedContent(profiles, smartProfiles, machines);
                 setProfileVaultConflict(null);
                 return;
             }
@@ -11108,6 +11143,7 @@ class Sync {
                             payload: decrypted.payload,
                             envelope: current.envelope,
                             profiles: localProfiles,
+                            smartProfiles,
                             machineKeys: localMachineKeys,
                             memoryGitRemote,
                         };
@@ -11128,7 +11164,7 @@ class Sync {
                             }
                             log.log(`🔐 profile vault: relay already covers local snapshot v${current.version}; skipping publish`);
                             this.profileVaultSignature = signature;
-                            this.rememberProfileVaultPublishedContent(profiles, machines);
+                            this.rememberProfileVaultPublishedContent(profiles, smartProfiles, machines);
                             setProfileVaultConflict(null);
                             return;
                         }
@@ -11137,7 +11173,10 @@ class Sync {
                             localSettingsVersion: settingsVersion,
                             remoteProfiles: decrypted.payload.profiles,
                             localProfiles,
+                            remoteSmartProfiles: decrypted.payload.smartProfiles ?? [],
+                            localSmartProfiles: smartProfiles,
                             hasPendingProfileEdit: this.pendingSettings.profiles !== undefined
+                                || this.pendingSettings.smartProfiles !== undefined
                                 || this.pendingSettings.memoryGitRemote !== undefined,
                         });
                         if (decision === 'wait') {
@@ -11167,6 +11206,7 @@ class Sync {
                 const expectedVersion = current?.version ?? 0;
                 const built = await buildVaultSnapshot({
                     profiles,
+                    smartProfiles,
                     memoryGitRemote,
                     settingsVersion,
                     accountSigningSecret,
@@ -11182,13 +11222,13 @@ class Sync {
                 });
                 if (result.kind === 'published') {
                     this.profileVaultSignature = signature;
-                    this.rememberProfileVaultPublishedContent(profiles, machines);
+                    this.rememberProfileVaultPublishedContent(profiles, smartProfiles, machines);
                     if (this.profileVaultRemovalPending) {
                         this.profileVaultRemovalPending = false;
                         this.persistProfileVaultRecipients();
                     }
                     setProfileVaultConflict(null);
-                    log.log(`🔐 profile vault published v${result.version} profiles=${profiles.length} machines=${machines.length}`);
+                    log.log(`🔐 profile vault published v${result.version} profiles=${profiles.length} smartProfiles=${smartProfiles.length} machines=${machines.length}`);
                     return;
                 }
                 if (result.kind === 'conflict') continue;
@@ -12820,6 +12860,7 @@ class Sync {
                 // consistent with model/maxMode. CLI now syncs profileId to metadata
                 // via updateMetadata on every message, so the remote value is current.
                 storage.getState().releaseSessionProfileId(sessionId);
+                storage.getState().releaseSessionSmartProfileId(sessionId);
                 // Release local sandbox isolation so remote metadata wins next turn.
                 storage.getState().releaseSessionSandboxIsolation(sessionId);
             }

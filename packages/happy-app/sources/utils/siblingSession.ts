@@ -21,6 +21,7 @@ export interface SessionSiblingSnapshot {
     effort?: string;
     sandboxIsolation: SessionSandboxIsolation;
     profileId: string | null;
+    smartProfileId: string | null;
 }
 
 function agentTypeOfSession(session: Session): NewSessionAgentType {
@@ -88,6 +89,7 @@ export function sessionSiblingSnapshot(session: Session): SessionSiblingSnapshot
         ...(effort !== undefined ? { effort } : {}),
         sandboxIsolation: sandboxIsolationOfSession(session),
         profileId: session.profileId ?? metadata?.profileId ?? null,
+        smartProfileId: session.smartProfileId ?? metadata?.currentSmartProfileId ?? null,
     };
 }
 
@@ -102,6 +104,7 @@ export function sessionSiblingSnapshot(session: Session): SessionSiblingSnapshot
 export function buildSiblingSpawnOptions(
     session: Session,
     profiles: readonly AIBackendProfile[],
+    smartProfiles: readonly import('@/sync/settings').SmartProfileGroup[] = [],
 ): SpawnSessionOptions {
     const snapshot = sessionSiblingSnapshot(session);
     if (!snapshot.machineId) {
@@ -146,6 +149,10 @@ export function buildSiblingSpawnOptions(
         ...(metadata?.workspace ? { workspace: metadata.workspace } : {}),
         ...(metadata?.profileId !== undefined ? { profileId: metadata.profileId } : {}),
         ...(snapshot.profileId !== null ? { profileId: snapshot.profileId } : {}),
+        ...(snapshot.smartProfileId
+            && smartProfiles.some((group) => group.id === snapshot.smartProfileId && group.enabled !== false)
+            ? { currentSmartProfileId: snapshot.smartProfileId }
+            : {}),
         ...(metadata?.models ? { models: metadata.models } : {}),
         ...(metadata?.operatingModes ? { operatingModes: metadata.operatingModes } : {}),
         ...(metadata?.thoughtLevels ? { thoughtLevels: metadata.thoughtLevels } : {}),
@@ -160,6 +167,9 @@ export function buildSiblingSpawnOptions(
         directory: snapshot.directory,
         agent,
         profileId: snapshot.profileId,
+        ...(snapshot.smartProfileId && smartProfiles.some((group) => group.id === snapshot.smartProfileId && group.enabled !== false)
+            ? { smartProfileId: snapshot.smartProfileId, smartProfileTier: snapshot.model ?? null }
+            : {}),
         ...(environmentVariables ? { environmentVariables } : {}),
         ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
         ...(sandboxConfig ? { sandboxConfig } : {}),
@@ -171,6 +181,9 @@ export function buildSiblingSpawnOptions(
             ...(snapshot.effort !== undefined ? { thinkingLevel: snapshot.effort } : {}),
             ...(session.serviceTier !== undefined ? { serviceTier: session.serviceTier } : {}),
             ...(snapshot.profileId !== null ? { profileId: snapshot.profileId } : {}),
+            ...(snapshot.smartProfileId && smartProfiles.some((group) => group.id === snapshot.smartProfileId && group.enabled !== false)
+                ? { smartProfileId: snapshot.smartProfileId }
+                : {}),
             sandboxIsolation: snapshot.sandboxIsolation,
         },
     };
@@ -189,6 +202,7 @@ export function buildComposerDataFromSession(session: Session): NewSessionData {
         ...(snapshot.maxMode !== undefined ? { maxMode: snapshot.maxMode } : {}),
         sandboxIsolation: snapshot.sandboxIsolation,
         profileId: snapshot.profileId,
+        smartProfileId: snapshot.smartProfileId,
     };
 }
 

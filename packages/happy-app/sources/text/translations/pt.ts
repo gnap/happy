@@ -611,6 +611,9 @@ export const pt: TranslationStructure = {
         },
         profile: {
             title: 'PERFIL DE AMBIENTE',
+            smartProfiles: 'Perfis inteligentes',
+            smartProfileDisabled: 'Desativado',
+            smartProfileNoMembers: 'Nenhuma conta compatível',
             none: 'Nenhum perfil',
             manage: 'Gerenciar perfis…',
             available: 'Disponível para este harness',
@@ -1461,6 +1464,25 @@ export const pt: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Perfis inteligentes',
+            subtitle: 'Encaminha sessões entre contas do mesmo harness por prioridade e cota',
+            empty: 'Nenhum perfil inteligente configurado',
+            add: 'Adicionar perfil inteligente',
+            edit: 'Editar perfil inteligente',
+            name: 'Nome do grupo',
+            namePlaceholder: 'ex.: assinaturas do Claude',
+            harness: 'Harness',
+            enabled: 'Ativado',
+            enabledDescription: 'Usar este grupo quando selecionado em uma sessão',
+            members: 'Membros (ordem de prioridade)',
+            membersDescription: 'Cada mensagem é tratada pela primeira conta disponível com cota',
+            noMembers: 'Adicione pelo menos uma conta',
+            availableProfiles: 'Adicionar contas',
+            noAvailableProfiles: 'Nenhuma conta compatível com este harness',
+            deleteTitle: 'Excluir perfil inteligente',
+            deleteMessage: ({ name }: { name: string }) => `Excluir "${name}"?`,
+        },
         title: 'Perfis',
         subtitle: 'Gerencie seus perfis de configuração',
         vaultConflict: {

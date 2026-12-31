@@ -8,9 +8,11 @@ import { t } from '@/text';
 import { Modal } from '@/modal';
 import { layout } from '@/components/layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AIBackendProfile } from '@/sync/settings';
+import { AIBackendProfile, type SmartProfileGroup } from '@/sync/settings';
 import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sync/profileUtils';
 import { ProfileEditForm } from '@/components/ProfileEditForm';
+import { SmartProfileEditForm } from '@/components/SmartProfileEditForm';
+import { resolveSmartProfileMemberProfile } from '@/sync/smartProfiles';
 import { ProfileVaultConflictNotice } from '@/components/ProfileVaultConflictNotice';
 import {
     ContextActionMenu,
@@ -39,10 +41,13 @@ interface ProfileManagerProps {
 function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerProps) {
     const { theme } = useUnistyles();
     const [profiles, setProfiles] = useSettingMutable('profiles');
+    const [smartProfiles, setSmartProfiles] = useSettingMutable('smartProfiles');
     const [lastUsedProfile, setLastUsedProfile] = useSettingMutable('lastUsedProfile');
     const [editingProfile, setEditingProfile] = React.useState<AIBackendProfile | null>(null);
     const [showAddForm, setShowAddForm] = React.useState(false);
     const [actionMenu, setActionMenu] = React.useState<{ profile: AIBackendProfile; anchor?: ContextActionAnchor } | null>(null);
+    const [editingSmartProfile, setEditingSmartProfile] = React.useState<SmartProfileGroup | null>(null);
+    const [smartActionMenu, setSmartActionMenu] = React.useState<{ group: SmartProfileGroup; anchor?: ContextActionAnchor } | null>(null);
     const safeArea = useSafeAreaInsets();
 
     // Seed built-in profiles on first load
@@ -187,6 +192,71 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
         setEditingProfile(null);
     };
 
+    const handleAddSmartProfile = () => {
+        setEditingSmartProfile({
+            id: randomUUID(),
+            name: '',
+            harness: 'claude',
+            memberProfileIds: [],
+            strategy: 'priority',
+            enabled: true,
+        });
+    };
+
+    const handleDeleteSmartProfile = async (group: SmartProfileGroup) => {
+        const ok = await Modal.confirm(
+            t('profiles.smartProfiles.deleteTitle'),
+            t('profiles.smartProfiles.deleteMessage', { name: group.name }),
+            { confirmText: t('common.delete'), destructive: true },
+        );
+        if (!ok) return;
+        const next = (smartProfiles ?? []).filter((candidate) => candidate.id !== group.id);
+        setSmartProfiles(next);
+    };
+
+    const handleSaveSmartProfile = (group: SmartProfileGroup) => {
+        if (!group.name.trim() || group.memberProfileIds.length === 0) return;
+        const existing = smartProfiles ?? [];
+        const index = existing.findIndex((candidate) => candidate.id === group.id);
+        if (index >= 0) {
+            const next = [...existing];
+            next[index] = group;
+            setSmartProfiles(next);
+        } else {
+            setSmartProfiles([...existing, group]);
+        }
+        setEditingSmartProfile(null);
+    };
+
+    const smartProfileActions = (group: SmartProfileGroup): ContextActionItem[] => [
+        {
+            id: 'edit',
+            label: t('profiles.smartProfiles.edit'),
+            icon: <Ionicons name="pencil-outline" size={21} color={theme.colors.text} />,
+            onSelect: () => setEditingSmartProfile({ ...group }),
+        },
+        { separator: true },
+        {
+            id: 'delete',
+            label: t('profiles.smartProfiles.deleteTitle'),
+            icon: <Ionicons name="trash-outline" size={21} color={theme.colors.textDestructive} />,
+            destructive: true,
+            onSelect: () => { void handleDeleteSmartProfile(group); },
+        },
+    ];
+
+    const smartProfileSubtitle = (group: SmartProfileGroup): string => {
+        const harness = group.harness === 'codex'
+            ? t('sessionInfo.aiProviderName.codex')
+            : group.harness === 'agy'
+                ? t('sessionInfo.aiProviderName.agy')
+                : t('sessionInfo.aiProviderName.claude');
+        const names = group.memberProfileIds
+            .map((profileId) => resolveSmartProfileMemberProfile(profileId, profiles)?.name)
+            .filter((name): name is string => !!name);
+        return [harness, names.length > 0 ? names.join(' → ') : t('profiles.smartProfiles.noMembers')].join(' · ');
+    };
+
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.groupped.background }}>
             <ItemList style={{ flex: 1 }}>
@@ -251,6 +321,41 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                         showChevron={false}
                     />
                 </ItemGroup>
+
+                <ItemGroup title={t('profiles.smartProfiles.title')} footer={t('profiles.smartProfiles.subtitle')}>
+                    {(smartProfiles ?? []).length === 0 ? (
+                        <Item
+                            title={t('profiles.smartProfiles.empty')}
+                            showChevron={false}
+                            icon={<Ionicons name="git-branch-outline" size={20} color={theme.colors.button.secondary.tint} />}
+                        />
+                    ) : (
+                        (smartProfiles ?? []).map((group) => (
+                            <Item
+                                key={group.id}
+                                testID={`smart-profile-item-${group.id}`}
+                                title={group.name}
+                                subtitle={smartProfileSubtitle(group)}
+                                icon={<Ionicons
+                                    name={group.enabled === false ? 'pause-circle-outline' : 'git-branch-outline'}
+                                    size={20}
+                                    color={group.enabled === false ? theme.colors.textSecondary : theme.colors.button.secondary.tint}
+                                />}
+                                onPress={() => setEditingSmartProfile({ ...group })}
+                                onLongPress={(event) => setSmartActionMenu({ group, anchor: contextActionAnchor(event) })}
+                                showChevron
+                            />
+                        ))
+                    )}
+                    <Item
+                        testID="smart-profiles-add"
+                        title={t('profiles.smartProfiles.add')}
+                        icon={<Ionicons name="add" size={20} color={theme.colors.header.tint} />}
+                        titleStyle={{ color: theme.colors.header.tint }}
+                        onPress={handleAddSmartProfile}
+                        showChevron={false}
+                    />
+                </ItemGroup>
             </ItemList>
 
             {/* Profile Add/Edit Modal */}
@@ -278,12 +383,42 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                 </KeyboardAvoidingView>
             )}
 
+            {editingSmartProfile && (
+                <KeyboardAvoidingView
+                    style={profileManagerStyles.modalOverlay}
+                    behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                    keyboardVerticalOffset={safeArea.top}
+                >
+                    <View style={profileManagerStyles.modalBackdrop}>
+                        <View style={[
+                            profileManagerStyles.modalContent,
+                            { paddingTop: safeArea.top + 16, paddingBottom: safeArea.bottom + 16 }
+                        ]}>
+                            <SmartProfileEditForm
+                                group={editingSmartProfile}
+                                profiles={profiles}
+                                onSave={handleSaveSmartProfile}
+                                onCancel={() => setEditingSmartProfile(null)}
+                            />
+                        </View>
+                    </View>
+                </KeyboardAvoidingView>
+            )}
+
             <ContextActionMenu
                 visible={actionMenu !== null}
                 anchor={actionMenu?.anchor}
                 items={actionMenu ? profileActions(actionMenu.profile) : []}
                 onClose={() => setActionMenu(null)}
                 testID="profile-action-menu"
+            />
+
+            <ContextActionMenu
+                visible={smartActionMenu !== null}
+                anchor={smartActionMenu?.anchor}
+                items={smartActionMenu ? smartProfileActions(smartActionMenu.group) : []}
+                onClose={() => setSmartActionMenu(null)}
+                testID="smart-profile-action-menu"
             />
         </View>
     );

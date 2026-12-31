@@ -612,6 +612,9 @@ export const zhHant: TranslationStructure = {
         },
         profile: {
             title: '環境設定檔',
+            smartProfiles: '智慧 Profile',
+            smartProfileDisabled: '已停用',
+            smartProfileNoMembers: '沒有相容帳號',
             none: '無設定檔',
             manage: '管理設定檔…',
             available: '此 Harness 可用',
@@ -1470,6 +1473,25 @@ export const zhHant: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: '智慧 Profile',
+            subtitle: '依優先順序與額度在同類型帳號間自動路由工作階段',
+            empty: '尚未設定智慧 Profile',
+            add: '新增智慧 Profile',
+            edit: '編輯智慧 Profile',
+            name: '群組名稱',
+            namePlaceholder: '例如：Claude 訂閱帳號',
+            harness: '執行環境',
+            enabled: '啟用',
+            enabledDescription: '在工作階段中選擇此群組時啟用',
+            members: '成員（依優先順序）',
+            membersDescription: '每則訊息由第一個可用且有額度的帳號處理',
+            noMembers: '至少新增一個帳號',
+            availableProfiles: '新增帳號',
+            noAvailableProfiles: '此執行環境沒有相容帳號',
+            deleteTitle: '刪除智慧 Profile',
+            deleteMessage: ({ name }: { name: string }) => `刪除「${name}」？`,
+        },
         // Profile management feature
         title: '設定檔',
         subtitle: '管理工作階段的環境變數設定檔',

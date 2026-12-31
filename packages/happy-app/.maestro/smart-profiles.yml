@@ -1,0 +1,50 @@
+appId: ${APP_ID}
+---
+# Smart Profile group management lives beside environment profiles.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-profiles"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-profiles"
+- scrollUntilVisible:
+    element:
+      id: "smart-profiles-add"
+    direction: DOWN
+    timeout: 60000
+- takeScreenshot: "smart-profiles-empty"
+- tapOn:
+    id: "smart-profiles-add"
+- extendedWaitUntil:
+    visible:
+      id: "smart-profile-edit"
+    timeout: 30000
+- tapOn:
+    id: "smart-profile-name"
+- inputText: "Claude subs"
+- hideKeyboard
+- extendedWaitUntil:
+    visible:
+      id: "smart-profile-add-member-anthropic"
+    timeout: 30000
+- tapOn:
+    id: "smart-profile-add-member-anthropic"
+- takeScreenshot: "smart-profiles-edit"
+- tapOn:
+    id: "smart-profile-save"
+- extendedWaitUntil:
+    visible:
+      id: "smart-profile-item-.*"
+    timeout: 30000
+- takeScreenshot: "smart-profiles-list"

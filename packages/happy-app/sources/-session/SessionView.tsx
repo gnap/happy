@@ -32,7 +32,7 @@ import { pendingSiblingResolved } from '@/utils/siblingSession';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
-import { storage, useIsDataReady, useLocalSetting, useLocalSettingMutable, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useLocalSettingMutable, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting, useMachinesMap } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
@@ -1069,9 +1069,18 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
 
     const sessionProfileId = session.profileId ?? null;
+    const sessionSmartProfileId = session.smartProfileId ?? null;
+    const machinesById = useMachinesMap();
+    const smartProfilesSupported = session.metadata?.machineId
+        ? machinesById[session.metadata.machineId]?.daemonState?.smartProfile === true
+        : false;
     const updateProfileId = React.useCallback((profileId: string | null) => {
         storage.getState().updateSessionProfileId(sessionId, profileId);
         sync.applySettings({ lastUsedProfile: profileId });
+    }, [sessionId]);
+    const updateSmartProfileId = React.useCallback((smartProfileId: string | null) => {
+        storage.getState().updateSessionSmartProfileId(sessionId, smartProfileId);
+        sync.applySettings({ lastUsedSmartProfile: smartProfileId });
     }, [sessionId]);
 
     const agentTypeForProfile = React.useMemo((): 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | undefined => {
@@ -1185,6 +1194,9 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             agentType={agentTypeForProfile}
             profileId={sessionProfileId}
             onProfileChange={updateProfileId}
+            smartProfileId={smartProfilesSupported ? sessionSmartProfileId : null}
+            onSmartProfileChange={updateSmartProfileId}
+            smartProfileSupported={smartProfilesSupported}
             metadata={session.metadata}
             isSendDisabled={!sync.encryption.getSessionEncryption(sessionId)}
             connectionStatus={(() => {

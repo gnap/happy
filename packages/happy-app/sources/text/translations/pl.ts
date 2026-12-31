@@ -621,6 +621,9 @@ export const pl: TranslationStructure = {
         },
         profile: {
             title: 'PROFIL ŚRODOWISKA',
+            smartProfiles: 'Inteligentne profile',
+            smartProfileDisabled: 'Wyłączone',
+            smartProfileNoMembers: 'Brak zgodnych kont',
             none: 'Brak Profilu',
             manage: 'Zarządzaj profilami…',
             available: 'Dostępne dla tego harnessu',
@@ -1493,6 +1496,25 @@ export const pl: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Inteligentne profile',
+            subtitle: 'Kierowanie sesji między kontami tego samego harnessu według priorytetu',
+            empty: 'Brak skonfigurowanych inteligentnych profili',
+            add: 'Dodaj inteligentny profil',
+            edit: 'Edytuj inteligentny profil',
+            name: 'Nazwa grupy',
+            namePlaceholder: 'np. subskrypcje Claude',
+            harness: 'Harness',
+            enabled: 'Włączone',
+            enabledDescription: 'Używaj tej grupy po wybraniu dla sesji',
+            members: 'Członkowie (według priorytetu)',
+            membersDescription: 'Każda wiadomość trafia do pierwszego dostępnego konta z limitem',
+            noMembers: 'Dodaj co najmniej jedno konto',
+            availableProfiles: 'Dodaj konta',
+            noAvailableProfiles: 'Brak zgodnych kont dla tego harnessu',
+            deleteTitle: 'Usuń inteligentny profil',
+            deleteMessage: ({ name }: { name: string }) => `Usunąć „${name}”?`,
+        },
         // Profile management feature
         title: 'Profile',
         subtitle: 'Zarządzaj profilami zmiennych środowiskowych dla sesji',

@@ -462,6 +462,15 @@ export function saveSessionProfileIds(ids: Record<string, string>) {
     saveSessionMap('session-profile-ids', ids);
 }
 
+/** Session id -> Smart Profile group id. Applied on spawn and sent with each user message. */
+export function loadSessionSmartProfileIds(): Record<string, string> {
+    return loadSessionMap('session-smart-profile-ids', 'session smart profile ids');
+}
+
+export function saveSessionSmartProfileIds(ids: Record<string, string>) {
+    saveSessionMap('session-smart-profile-ids', ids);
+}
+
 /** Session id -> sandbox isolation level. Sent with each user message (like permissionMode). */
 export function loadSessionSandboxIsolations(): Record<string, string> {
     return loadSessionMap('session-sandbox-isolations', 'session sandbox isolations');

@@ -715,7 +715,8 @@ describe('Happy Harness transcript adapter', () => {
         const rows = buildHappyHarnessRows(state([run]));
         const opaque = rows.flatMap((row) =>
             row.kind === 'tool-section' ? row.messages : row.kind === 'message' && row.message.kind === 'tool-call' ? [row.message] : [],
-        ).filter((leaf): leaf is HappyHarnessToolCallMessage => leaf.opaqueBlock !== undefined);
+        ).filter((leaf): leaf is HappyHarnessToolCallMessage =>
+            (leaf as HappyHarnessToolCallMessage).opaqueBlock !== undefined);
         expect(opaque.map((leaf) => leaf.opaqueBlock!.type)).toEqual(['ui', 'action', 'quick_replies']);
         expect(findHappyHarnessMessage(state([run]), 'legacy-message:opaque:0')).toMatchObject({ kind: 'tool-call' });
     });

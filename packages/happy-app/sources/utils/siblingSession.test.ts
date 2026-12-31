@@ -178,6 +178,7 @@ describe('siblingSession', () => {
             modelMode: 'gpt-5',
             sandboxIsolation: 'off',
             profileId: null,
+            smartProfileId: null,
         });
     });
 

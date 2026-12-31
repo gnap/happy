@@ -3,7 +3,7 @@ import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
-import type { AIBackendProfile } from './settings';
+import type { AIBackendProfile, SmartProfileGroup } from './settings';
 import {
     buildVaultSnapshot,
     decideVaultConflict,
@@ -329,6 +329,62 @@ describe('App profile vault publishing', () => {
             ...local,
             envelope: { wraps: built.snapshot.envelope.wraps.filter((wrap) => wrap.kind !== 'account') },
         })).toBe(false);
+    });
+
+    it('publishes and compares Smart Profile groups as part of the vault snapshot', async () => {
+        const crypto = testCrypto();
+        const accountSignSeed = nacl.randomBytes(32);
+        const accountBox = nacl.box.keyPair();
+        const machine = machineRecipient('tag-a', crypto);
+        const smartProfiles: SmartProfileGroup[] = [{
+            id: 'group-1',
+            name: 'Claude subscriptions',
+            harness: 'claude',
+            memberProfileIds: ['p1', 'p2'],
+            strategy: 'priority',
+            enabled: true,
+        }];
+        const built = await buildVaultSnapshot({
+            profiles: [profile],
+            smartProfiles,
+            settingsVersion: 3,
+            accountSigningSecret: accountSignSeed,
+            accountBoxPublicKey: accountBox.publicKey,
+            machines: [machine.recipient],
+            expectedVersion: 0,
+        }, crypto);
+        expect(built.payload.smartProfiles).toEqual(smartProfiles);
+        const local = {
+            payload: built.payload,
+            envelope: built.snapshot.envelope,
+            profiles: built.payload.profiles,
+            smartProfiles,
+            machineKeys: built.payload.machineKeys!,
+        };
+        expect(vaultSnapshotMatchesLocal(local)).toBe(true);
+        expect(vaultSnapshotCoversLocal(local)).toBe(true);
+
+        const reordered: SmartProfileGroup[] = [{ ...smartProfiles[0]!, memberProfileIds: ['p2', 'p1'] }];
+        expect(vaultSnapshotMatchesLocal({ ...local, smartProfiles: reordered })).toBe(false);
+        expect(vaultSnapshotCoversLocal({ ...local, smartProfiles: reordered })).toBe(false);
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 3,
+            localSettingsVersion: 3,
+            remoteProfiles: built.payload.profiles,
+            localProfiles: built.payload.profiles,
+            remoteSmartProfiles: smartProfiles,
+            localSmartProfiles: reordered,
+            hasPendingProfileEdit: false,
+        })).toBe('wait');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 3,
+            localSettingsVersion: 3,
+            remoteProfiles: built.payload.profiles,
+            localProfiles: built.payload.profiles,
+            remoteSmartProfiles: smartProfiles,
+            localSmartProfiles: reordered,
+            hasPendingProfileEdit: true,
+        })).toBe('publish');
     });
 
     it('treats a relay snapshot with extra daemon wraps as covering local machines', async () => {

@@ -626,6 +626,9 @@ export const en: TranslationStructure = {
         },
         profile: {
             title: 'ENV PROFILE',
+            smartProfiles: 'Smart Profiles',
+            smartProfileDisabled: 'Disabled',
+            smartProfileNoMembers: 'No compatible accounts',
             none: 'No Profile',
             manage: 'Manage profiles…',
             available: 'Available for this harness',
@@ -1485,6 +1488,25 @@ export const en: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Smart Profiles',
+            subtitle: 'Route a session across same-harness accounts by priority and quota',
+            empty: 'No Smart Profiles configured',
+            add: 'Add Smart Profile',
+            edit: 'Edit Smart Profile',
+            name: 'Group Name',
+            namePlaceholder: 'e.g. Claude subscriptions',
+            harness: 'Harness',
+            enabled: 'Enabled',
+            enabledDescription: 'Use this group when selected for a session',
+            members: 'Members (priority order)',
+            membersDescription: 'The first available account with quota handles each message',
+            noMembers: 'Add at least one account',
+            availableProfiles: 'Add accounts',
+            noAvailableProfiles: 'No compatible accounts for this harness',
+            deleteTitle: 'Delete Smart Profile',
+            deleteMessage: ({ name }: { name: string }) => `Delete "${name}"?`,
+        },
         // Profile management feature
         title: 'Profiles',
         subtitle: 'Manage environment variable profiles for sessions',

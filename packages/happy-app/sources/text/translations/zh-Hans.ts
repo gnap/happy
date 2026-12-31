@@ -613,6 +613,9 @@ export const zhHans: TranslationStructure = {
         },
         profile: {
             title: '环境配置',
+            smartProfiles: '智能 Profile',
+            smartProfileDisabled: '已停用',
+            smartProfileNoMembers: '没有兼容账号',
             none: '无配置文件',
             manage: '管理配置文件…',
             available: '此 Harness 可用',
@@ -1463,6 +1466,25 @@ export const zhHans: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: '智能 Profile',
+            subtitle: '按优先级和额度在同类型账号之间自动路由会话',
+            empty: '尚未配置智能 Profile',
+            add: '添加智能 Profile',
+            edit: '编辑智能 Profile',
+            name: '组名称',
+            namePlaceholder: '例如：Claude 订阅账号',
+            harness: '运行环境',
+            enabled: '启用',
+            enabledDescription: '在会话中选择此组时启用',
+            members: '成员（按优先级）',
+            membersDescription: '每条消息由第一个可用且有额度的账号处理',
+            noMembers: '至少添加一个账号',
+            availableProfiles: '添加账号',
+            noAvailableProfiles: '此运行环境没有兼容账号',
+            deleteTitle: '删除智能 Profile',
+            deleteMessage: ({ name }: { name: string }) => `删除“${name}”？`,
+        },
         title: '配置文件',
         subtitle: '管理您的配置文件',
         vaultConflict: {
