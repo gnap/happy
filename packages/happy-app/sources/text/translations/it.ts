@@ -129,6 +129,25 @@ export const it: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Profili intelligenti',
+            subtitle: 'Instrada le sessioni tra account dello stesso harness per priorità e quota',
+            empty: 'Nessun profilo intelligente configurato',
+            add: 'Aggiungi profilo intelligente',
+            edit: 'Modifica profilo intelligente',
+            name: 'Nome del gruppo',
+            namePlaceholder: 'es. abbonamenti Claude',
+            harness: 'Harness',
+            enabled: 'Attivo',
+            enabledDescription: 'Usa questo gruppo quando selezionato in una sessione',
+            members: 'Membri (ordine di priorità)',
+            membersDescription: 'Ogni messaggio viene gestito dal primo account disponibile con quota',
+            noMembers: 'Aggiungi almeno un account',
+            availableProfiles: 'Aggiungi account',
+            noAvailableProfiles: 'Nessun account compatibile con questo harness',
+            deleteTitle: 'Elimina profilo intelligente',
+            deleteMessage: ({ name }: { name: string }) => `Eliminare «${name}»?`,
+        },
         title: 'Profili',
         subtitle: 'Gestisci i profili delle variabili ambiente per le sessioni',
         vaultConflict: {
@@ -745,6 +764,11 @@ export const it: TranslationStructure = {
         },
         profile: {
             title: 'PROFILO AMBIENTE',
+            smartProfileCurrent: 'Attuale',
+            smartProfile: 'Profilo intelligente',
+            smartProfiles: 'Profili intelligenti',
+            smartProfileDisabled: 'Disattivato',
+            smartProfileNoMembers: 'Nessun account compatibile',
             none: 'Nessun profilo',
             manage: 'Gestisci profili…',
             available: 'Disponibile per questo harness',

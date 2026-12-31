@@ -621,6 +621,11 @@ export const ru: TranslationStructure = {
         },
         profile: {
             title: 'ПРОФИЛЬ СРЕДЫ',
+            smartProfileCurrent: 'Текущий',
+            smartProfile: 'Умный профиль',
+            smartProfiles: 'Умные профили',
+            smartProfileDisabled: 'Отключено',
+            smartProfileNoMembers: 'Нет совместимых аккаунтов',
             none: 'Без Профиля',
             manage: 'Управление профилями…',
             available: 'Доступно для этого харнесса',
@@ -1492,6 +1497,25 @@ export const ru: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Умные профили',
+            subtitle: 'Маршрутизация сеансов между аккаунтами одного harness по приоритету',
+            empty: 'Умные профили не настроены',
+            add: 'Добавить умный профиль',
+            edit: 'Изменить умный профиль',
+            name: 'Название группы',
+            namePlaceholder: 'Например, Claude подписки',
+            harness: 'Harness',
+            enabled: 'Включено',
+            enabledDescription: 'Использовать группу при выборе для сеанса',
+            members: 'Участники (по приоритету)',
+            membersDescription: 'Каждое сообщение обрабатывает первый доступный аккаунт с квотой',
+            noMembers: 'Добавьте хотя бы один аккаунт',
+            availableProfiles: 'Добавить аккаунты',
+            noAvailableProfiles: 'Нет совместимых аккаунтов для этого harness',
+            deleteTitle: 'Удалить умный профиль',
+            deleteMessage: ({ name }: { name: string }) => `Удалить «${name}»?`,
+        },
         // Profile management feature
         title: 'Профили',
         subtitle: 'Управление профилями переменных окружения для сессий',

@@ -209,6 +209,10 @@ export interface SpawnSessionOptions {
     clientRequestId?: string;
     /** The selected profile; the daemon resolves it from its vault. */
     profileId?: string | null;
+    /** The selected Smart Profile group; the daemon resolves its concrete member. */
+    smartProfileId?: string | null;
+    /** Model tier requested with the Smart Profile group. */
+    smartProfileTier?: string | null;
     /** True when `environmentVariables` carries a deliberate fallback rather than a legacy copy. */
     profileEnvFallback?: boolean;
     // Environment variables from AI backend profile
@@ -253,6 +257,7 @@ export interface SpawnSeed {
     thinkingLevel?: string | null;
     serviceTier?: string | null;
     profileId?: string | null;
+    smartProfileId?: string | null;
     sandboxIsolation?: string;
 }
 
@@ -266,7 +271,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
 
     const {
         machineId, directory, approvedNewDirectoryCreation = false, token, agent,
-        profileId, profileEnvFallback, environmentVariables, proxyViaRelay, sandboxConfig,
+        profileId, smartProfileId, smartProfileTier, profileEnvFallback, environmentVariables, proxyViaRelay, sandboxConfig,
         requiresDesktop, spawnRequestId, clientRequestId,
     } = options;
 
@@ -279,6 +284,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             token?: string,
             agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'happy-agent',
             profileId?: string | null;
+            smartProfileId?: string | null;
+            smartProfileTier?: string | null;
             profileEnvFallback?: boolean;
             environmentVariables?: Record<string, string>;
             proxyViaRelay?: boolean;
@@ -297,6 +304,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
                 token,
                 agent,
                 ...(profileId !== undefined ? { profileId } : {}),
+                ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+                ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
                 ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
                 environmentVariables,
                 ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),

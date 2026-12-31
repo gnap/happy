@@ -251,6 +251,7 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                         showChevron={false}
                     />
                 </ItemGroup>
+
             </ItemList>
 
             {/* Profile Add/Edit Modal */}
@@ -285,6 +286,7 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                 onClose={() => setActionMenu(null)}
                 testID="profile-action-menu"
             />
+
         </View>
     );
 }

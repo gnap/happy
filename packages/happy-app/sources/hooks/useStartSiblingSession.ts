@@ -39,6 +39,9 @@ function applySpawnedSessionConfig(sessionId: string, source: Session): void {
     if (snapshot.profileId !== null) {
         state.updateSessionProfileId(sessionId, snapshot.profileId);
     }
+    if (snapshot.smartProfileId) {
+        state.updateSessionSmartProfileId(sessionId, snapshot.smartProfileId);
+    }
     state.updateSessionSandboxIsolation(sessionId, snapshot.sandboxIsolation);
 }
 

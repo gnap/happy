@@ -39,6 +39,7 @@ export type ProviderUsageEntry = {
     harness: ProviderHarness;
     accountName?: string;
     planName?: string;
+    exhausted?: boolean;
     windows: ProviderUsageWindow[];
     credits?: ProviderUsageCredits;
     dailyUsage?: ProviderDailyUsage[];

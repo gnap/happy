@@ -28,6 +28,7 @@ import {
     resolveCurrentOption,
 } from '@/components/modelModeOptions';
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
+import { getSmartProfileChoices, smartProfileHarnessFromId } from '@/sync/smartProfiles';
 import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sync/profileUtils';
 import { AgentInput } from '@/components/AgentInput';
 import { StyleSheet } from 'react-native-unistyles';
@@ -397,6 +398,7 @@ function NewSessionWizard() {
     const experimentsEnabled = useSetting('experiments');
     const [profiles, setProfiles] = useSettingMutable('profiles');
     const lastUsedProfile = useSetting('lastUsedProfile');
+    const lastUsedSmartProfile = useSetting('lastUsedSmartProfile');
     const [favoriteDirectories, setFavoriteDirectories] = useSettingMutable('favoriteDirectories');
     const [favoriteMachines, setFavoriteMachines] = useSettingMutable('favoriteMachines');
     const [dismissedCLIWarnings, setDismissedCLIWarnings] = useSettingMutable('dismissedCLIWarnings');
@@ -462,6 +464,14 @@ function NewSessionWizard() {
             return lastUsedProfile;
         }
         return 'anthropic'; // Default to Anthropic
+    });
+    const [selectedSmartProfileId, setSelectedSmartProfileId] = React.useState<string | null>(() => {
+        if (tempSessionData?.smartProfileId !== undefined) {
+            return tempSessionData.smartProfileId;
+        }
+        const wanted = lastUsedSmartProfile;
+        if (!wanted || !smartProfileHarnessFromId(wanted)) return null;
+        return wanted;
     });
     const selectedProfile = React.useMemo(() => {
         if (!selectedProfileId) {
@@ -899,6 +909,14 @@ function NewSessionWizard() {
             ?? selectedMachineChoice?.machines[0]
             ?? null;
     }, [selectedMachineId, selectedMachineChoice, machines]);
+    const smartProfilesSupported = selectedMachine?.daemonState?.smartProfile === true;
+    React.useEffect(() => {
+        if (!selectedSmartProfileId) return;
+        const choices = getSmartProfileChoices(agentType, profiles);
+        if (!choices.some((choice) => choice.id === selectedSmartProfileId)) {
+            setSelectedSmartProfileId(null);
+        }
+    }, [selectedSmartProfileId, profiles, agentType]);
 
     // Get recent paths for the selected machine
     // Recent machines computed from sessions (for inline machine selection)
@@ -971,6 +989,10 @@ function NewSessionWizard() {
 
     const selectProfile = React.useCallback((profileId: string | null) => {
         setSelectedProfileId(profileId);
+        setSelectedSmartProfileId(null);
+    }, []);
+    const selectSmartProfile = React.useCallback((smartProfileId: string | null) => {
+        setSelectedSmartProfileId(smartProfileId);
     }, []);
 
     // Ensure permission mode is valid for current agent, falling back when needed.
@@ -1350,6 +1372,7 @@ function NewSessionWizard() {
             sync.applySettings({
                 recentMachinePaths: updatedPaths,
                 lastUsedProfile: selectedProfileId,
+                lastUsedSmartProfile: smartProfilesSupported ? selectedSmartProfileId : null,
                 lastUsedAgent: agentType,
                 lastUsedPermissionMode: permissionMode.key,
             });
@@ -1400,6 +1423,9 @@ function NewSessionWizard() {
                 approvedNewDirectoryCreation: true,
                 agent: agentType,
                 profileId: selectedProfileId,
+                ...(smartProfilesSupported && selectedSmartProfileId
+                    ? { smartProfileId: selectedSmartProfileId, smartProfileTier: modelMode?.key ?? null }
+                    : {}),
                 environmentVariables,
                 proxyViaRelay,
                 sandboxConfig,
@@ -1460,7 +1486,10 @@ function NewSessionWizard() {
                     if (agentType === 'cursor') {
                         storage.getState().updateSessionMaxMode(sessionId, maxMode);
                     }
-                    if (selectedProfileId) {
+                    if (smartProfilesSupported && selectedSmartProfileId) {
+                        storage.getState().clearSessionProfileId(sessionId);
+                        storage.getState().updateSessionSmartProfileId(sessionId, selectedSmartProfileId);
+                    } else if (selectedProfileId) {
                         storage.getState().updateSessionProfileId(sessionId, selectedProfileId);
                     }
                     if (canSend) {
@@ -1784,6 +1813,10 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
+                            smartProfileId={smartProfilesSupported ? selectedSmartProfileId : null}
+                            onSmartProfileChange={selectSmartProfile}
+                            smartProfileActiveProfileId={smartProfilesSupported ? selectedProfileId : null}
+                            smartProfileSupported={smartProfilesSupported}
                             profileSupport={profileSupportMap}
                             showAllProfiles={profileSupportMap !== undefined}
                         />
@@ -2643,6 +2676,10 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
+                            smartProfileId={smartProfilesSupported ? selectedSmartProfileId : null}
+                            onSmartProfileChange={selectSmartProfile}
+                            smartProfileActiveProfileId={smartProfilesSupported ? selectedProfileId : null}
+                            smartProfileSupported={smartProfilesSupported}
                             profileSupport={profileSupportMap}
                             showAllProfiles={profileSupportMap !== undefined}
                         />

@@ -132,6 +132,25 @@ export const ja: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'スマートプロファイル',
+            subtitle: '同じハーネスのアカウントを優先順位と残量でルーティング',
+            empty: 'スマートプロファイルはまだありません',
+            add: 'スマートプロファイルを追加',
+            edit: 'スマートプロファイルを編集',
+            name: 'グループ名',
+            namePlaceholder: '例: Claude サブスクリプション',
+            harness: 'ハーネス',
+            enabled: '有効',
+            enabledDescription: 'セッションでこのグループを選択したときに使用します',
+            members: 'メンバー（優先順）',
+            membersDescription: '各メッセージは優先順で最初の利用可能なアカウントが処理します',
+            noMembers: 'アカウントを 1 つ以上追加してください',
+            availableProfiles: 'アカウントを追加',
+            noAvailableProfiles: 'このハーネスに互換性のあるアカウントはありません',
+            deleteTitle: 'スマートプロファイルを削除',
+            deleteMessage: ({ name }: { name: string }) => `${name} を削除しますか？`,
+        },
         title: 'プロファイル',
         subtitle: 'セッション用の環境変数プロファイルを管理',
         vaultConflict: {
@@ -748,6 +767,11 @@ export const ja: TranslationStructure = {
         },
         profile: {
             title: '環境プロファイル',
+            smartProfileCurrent: '現在',
+            smartProfile: 'スマートプロファイル',
+            smartProfiles: 'スマートプロファイル',
+            smartProfileDisabled: '無効',
+            smartProfileNoMembers: '互換アカウントなし',
             none: 'プロファイルなし',
             manage: 'プロファイルを管理…',
             available: 'このハーネスで利用可能',

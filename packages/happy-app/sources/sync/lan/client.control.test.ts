@@ -160,6 +160,19 @@ describe('restartAskBody', () => {
             .toEqual({ requiresDesktop: true, generation: 4, expect: 'accepted' });
     });
 
+    it('carries a Smart Profile group and tier alongside the concrete profile projection', () => {
+        expect(restartAskBody({
+            profileId: 'profile-1',
+            smartProfileId: 'group-1',
+            smartProfileTier: 'opus',
+        })).toEqual({
+            profileId: 'profile-1',
+            smartProfileId: 'group-1',
+            smartProfileTier: 'opus',
+        });
+        expect(restartAskBody({ smartProfileId: null })).toEqual({ smartProfileId: null });
+    });
+
     it('prefers a profileId and only carries env with the fallback flag', () => {
         expect(restartAskBody({ profileId: 'profile-1' })).toEqual({ profileId: 'profile-1' });
         expect(restartAskBody({

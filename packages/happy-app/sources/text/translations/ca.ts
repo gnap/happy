@@ -611,6 +611,11 @@ export const ca: TranslationStructure = {
         },
         profile: {
             title: 'PERFIL D\'ENTORN',
+            smartProfileCurrent: 'Actual',
+            smartProfile: 'Perfil intel·ligent',
+            smartProfiles: 'Perfils intel·ligents',
+            smartProfileDisabled: 'Desactivat',
+            smartProfileNoMembers: 'Sense comptes compatibles',
             none: 'Cap perfil',
             manage: 'Gestiona els perfils…',
             available: 'Disponible per a aquest harness',
@@ -1461,6 +1466,25 @@ export const ca: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Perfils intel·ligents',
+            subtitle: 'Enruta sessions entre comptes del mateix harness per prioritat i quota',
+            empty: 'Encara no hi ha perfils intel·ligents',
+            add: 'Afegeix un perfil intel·ligent',
+            edit: 'Edita el perfil intel·ligent',
+            name: 'Nom del grup',
+            namePlaceholder: 'p. ex. subscripcions de Claude',
+            harness: 'Harness',
+            enabled: 'Activat',
+            enabledDescription: 'Utilitza aquest grup quan se seleccioni en una sessió',
+            members: 'Membres (ordre de prioritat)',
+            membersDescription: 'Cada missatge el gestiona el primer compte disponible amb quota',
+            noMembers: 'Afegeix com a mínim un compte',
+            availableProfiles: 'Afegeix comptes',
+            noAvailableProfiles: 'No hi ha comptes compatibles amb aquest harness',
+            deleteTitle: 'Elimina el perfil intel·ligent',
+            deleteMessage: ({ name }: { name: string }) => `Vols eliminar «${name}»?`,
+        },
         title: 'Perfils',
         subtitle: 'Gestiona els teus perfils de configuració',
         vaultConflict: {

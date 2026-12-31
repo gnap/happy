@@ -151,7 +151,6 @@ describe('modelModeOptions', () => {
         expect(happyAgentModelFamilyFromEnv(claudeEnv)).toBe('claude');
         expect(getHappyAgentModelModes(claudeEnv, translate).map((model) => model.key)).toEqual([
             'default',
-            'adaptiveUsage',
             'sonnet',
             'opus',
             'fable',
@@ -159,7 +158,6 @@ describe('modelModeOptions', () => {
         expect(getDefaultModelKey('happy-agent', claudeEnv)).toBe('default');
         expect(getAvailableModels('happy-agent', null, translate, claudeEnv).map((model) => model.key)).toEqual([
             'default',
-            'adaptiveUsage',
             'sonnet',
             'opus',
             'fable',
@@ -179,7 +177,6 @@ describe('modelModeOptions', () => {
         const deepseekEnv = getProfileEnvironmentVariables(deepseekProfile);
         expect(getHappyAgentModelModes(deepseekEnv, translate).map((model) => model.key)).toEqual([
             'default',
-            'adaptiveUsage',
             'sonnet',
             'opus',
             'fable',
@@ -199,7 +196,6 @@ describe('modelModeOptions', () => {
         expect(getDefaultModelKey('happy-agent', compatibleEnv)).toBe('default');
         expect(getHappyAgentModelModes({}, translate).map((model) => model.key)).toEqual([
             'default',
-            'adaptiveUsage',
             'sonnet',
             'opus',
             'fable',

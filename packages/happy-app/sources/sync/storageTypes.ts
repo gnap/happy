@@ -15,6 +15,7 @@ export const ModelSchema = z.object({
 export const MetadataSchema = z.object({
     models: z.array(ModelSchema).optional(),
     currentModelCode: z.string().optional(),
+    currentSmartProfileId: z.string().nullish(),
     currentModelProviderId: z.string().optional(),
     currentMaxMode: z.boolean().optional(),
     /** Claude Code effort level (low, medium, high, xhigh, max). Written by CLI at turn start. */
@@ -334,6 +335,7 @@ export interface Session {
     thinkingLevel?: string | null; // Local thinking effort level: the harness's own scale, or Happy Agent's per-model levels
     serviceTier?: string | null; // Local Happy Agent service tier choice (`null` = regular)
     profileId?: string | null; // Local env profile id (spawn + per-message override), not synced to server
+    smartProfileId?: string | null; // Local Smart Profile group id (spawn + per-message override), not synced to server
     sandboxIsolation?: string | null; // Local sandbox isolation level ('off' | 'strict' | 'workspace' | 'custom'), sent with message, synced via metadata
     // IMPORTANT: latestUsage is extracted from reducerState.latestUsage after message processing.
     // We store it directly on Session to ensure it's available immediately on load.

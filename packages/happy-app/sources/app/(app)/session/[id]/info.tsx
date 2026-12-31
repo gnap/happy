@@ -16,6 +16,7 @@ import { getSessionName, useSessionStatus, formatOSPlatform, formatPathRelativeT
 import { agentPresentation } from '@/components/AgentTurnRow';
 import { getAvailablePermissionModes, getSessionModelName, resolveCurrentOption } from '@/components/modelModeOptions';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
+import { findSmartProfileChoice, getSmartProfileChoices, isSmartProfileIdValidForAgent } from '@/sync/smartProfiles';
 import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
 import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
@@ -232,6 +233,16 @@ function SessionInfoContent({ session }: { session: Session }) {
         ? availableProfiles.find((profile) => profile.id === session.profileId)
             ?? getBuiltInProfile(session.profileId)
         : null;
+    const currentSmartProfileId = session.smartProfileId !== undefined
+        ? session.smartProfileId
+        : (session.metadata?.currentSmartProfileId ?? null);
+    const smartProfileActive = isSmartProfileIdValidForAgent(currentSmartProfileId, agentType, customProfiles);
+    const activeSmartProfile = findSmartProfileChoice(currentSmartProfileId, agentType, customProfiles);
+    const smartProfileChoices = getSmartProfileChoices(agentType, customProfiles);
+    const profileMenuSmartChoices = smartProfileActive && activeSmartProfile
+        && !smartProfileChoices.some((choice) => choice.id === activeSmartProfile.id)
+        ? [...smartProfileChoices, activeSmartProfile]
+        : smartProfileChoices;
     const availablePermissionModes = getAvailablePermissionModes(flavor, session.metadata, t);
     const currentPermissionMode = resolveCurrentOption(availablePermissionModes, [
         session.permissionMode,
@@ -247,26 +258,43 @@ function SessionInfoContent({ session }: { session: Session }) {
     }, []);
     const handleChooseProfile = useCallback((event?: unknown) => {
         const apply = (profileId: string | null) => {
+            storage.getState().updateSessionSmartProfileId(session.id, null);
             storage.getState().updateSessionProfileId(session.id, profileId);
             sync.applySettings({ lastUsedProfile: profileId });
         };
+        const applySmart = (smartProfileId: string) => {
+            storage.getState().clearSessionProfileId(session.id);
+            storage.getState().updateSessionSmartProfileId(session.id, smartProfileId);
+            sync.applySettings({ lastUsedSmartProfile: smartProfileId });
+        };
+        const smartItems: ContextActionItem[] = profileMenuSmartChoices.map((choice) => ({
+            id: `smart-profile-${choice.id}`,
+            label: t('agentInput.profile.smartProfile'),
+            subtitle: choice.id === currentSmartProfileId && currentProfile?.name
+                ? currentProfile.name
+                : choice.members.map((member) => member.name).join(' · '),
+            checked: smartProfileActive && choice.id === currentSmartProfileId,
+            onSelect: () => applySmart(choice.id),
+        }));
         const items: ContextActionItem[] = [
+            ...smartItems,
+            ...(smartItems.length > 0 ? [{ separator: true } as const] : []),
             ...availableProfiles.map((profile) => ({
                 id: `profile-${profile.id}`,
                 label: profile.name,
-                checked: currentProfile?.id === profile.id,
+                checked: !smartProfileActive && currentProfile?.id === profile.id,
                 onSelect: () => apply(profile.id),
             })),
             { separator: true },
             {
                 id: 'profile-none',
                 label: t('agentInput.profile.none'),
-                checked: !session.profileId,
+                checked: !smartProfileActive && !session.profileId,
                 onSelect: () => apply(null),
             },
         ];
         openActionMenu(event, items, 'info-profile-menu');
-    }, [availableProfiles, currentProfile?.id, openActionMenu, session.id, session.profileId]);
+    }, [availableProfiles, currentProfile?.id, currentSmartProfileId, openActionMenu, profileMenuSmartChoices, session.id, session.profileId, smartProfileActive]);
     const handleChoosePermissionMode = useCallback((event?: unknown) => {
         const choose = (key: typeof availablePermissionModes[number]['key']) => {
             storage.getState().updateSessionPermissionMode(session.id, key);
@@ -685,8 +713,12 @@ function SessionInfoContent({ session }: { session: Session }) {
                 <ItemGroup title={t('session.sessionSettings')}>
                     {canUseProfiles && (
                         <Item
-                            title={currentProfile?.name ?? t('agentInput.profile.none')}
-                            subtitle={t('agentInput.profileLabel')}
+                            title={smartProfileActive
+                                ? t('agentInput.profile.smartProfile')
+                                : (currentProfile?.name ?? t('agentInput.profile.none'))}
+                            subtitle={smartProfileActive && currentProfile
+                                ? `${t('agentInput.profile.smartProfileCurrent')}: ${currentProfile.name}`
+                                : t('agentInput.profileLabel')}
                             icon={<Ionicons name="person-outline" size={29} color="#007AFF" />}
                             onPress={handleChooseProfile}
                         />

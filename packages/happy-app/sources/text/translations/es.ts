@@ -611,6 +611,11 @@ export const es: TranslationStructure = {
         },
         profile: {
             title: 'PERFIL DE ENTORNO',
+            smartProfileCurrent: 'Actual',
+            smartProfile: 'Perfil inteligente',
+            smartProfiles: 'Perfiles inteligentes',
+            smartProfileDisabled: 'Desactivado',
+            smartProfileNoMembers: 'Sin cuentas compatibles',
             none: 'Sin Perfil',
             manage: 'Gestionar perfiles…',
             available: 'Disponible para este harness',
@@ -1470,6 +1475,25 @@ export const es: TranslationStructure = {
     },
 
     profiles: {
+        smartProfiles: {
+            title: 'Perfiles inteligentes',
+            subtitle: 'Enruta sesiones entre cuentas del mismo harness por prioridad y cuota',
+            empty: 'Aún no hay perfiles inteligentes',
+            add: 'Añadir perfil inteligente',
+            edit: 'Editar perfil inteligente',
+            name: 'Nombre del grupo',
+            namePlaceholder: 'p. ej. suscripciones de Claude',
+            harness: 'Harness',
+            enabled: 'Activado',
+            enabledDescription: 'Usar este grupo cuando se seleccione en una sesión',
+            members: 'Miembros (orden de prioridad)',
+            membersDescription: 'Cada mensaje lo atiende la primera cuenta disponible con cuota',
+            noMembers: 'Añade al menos una cuenta',
+            availableProfiles: 'Añadir cuentas',
+            noAvailableProfiles: 'No hay cuentas compatibles con este harness',
+            deleteTitle: 'Eliminar perfil inteligente',
+            deleteMessage: ({ name }: { name: string }) => `¿Eliminar «${name}»?`,
+        },
         // Profile management feature
         title: 'Perfiles',
         subtitle: 'Gestionar perfiles de variables de entorno para sesiones',

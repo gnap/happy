@@ -36,8 +36,15 @@ export type ProviderUsageProfileRecord = {
     signature: string;
     entry?: ProviderUsageEntry;
     ownerMachineId?: string;
+    ownerTag?: string;
+    /** When the reading was captured. */
     refreshedAt?: number;
+    /** When a lease holder last checked it; freshness is judged by the later of the two. */
+    checkedAt?: number;
     attemptedAt?: number;
+    /** Relay tag of the daemon that most recently used this profile. */
+    lastUsedTag?: string;
+    lastUsedAt?: number;
 };
 
 export type ProviderUsageDocument = {
@@ -98,9 +105,25 @@ export function parseProviderUsageDocument(value: unknown): ProviderUsageDocumen
             if (typeof raw.ownerMachineId !== 'string' || raw.ownerMachineId.length === 0) return null;
             record.ownerMachineId = raw.ownerMachineId;
         }
+        if (raw.ownerTag !== undefined) {
+            if (typeof raw.ownerTag !== 'string' || raw.ownerTag.length === 0) return null;
+            record.ownerTag = raw.ownerTag;
+        }
+        if (raw.lastUsedTag !== undefined) {
+            if (typeof raw.lastUsedTag !== 'string' || raw.lastUsedTag.length === 0) return null;
+            record.lastUsedTag = raw.lastUsedTag;
+        }
+        if (raw.lastUsedAt !== undefined) {
+            if (!isFiniteNumber(raw.lastUsedAt)) return null;
+            record.lastUsedAt = raw.lastUsedAt;
+        }
         if (raw.refreshedAt !== undefined) {
             if (!isFiniteNumber(raw.refreshedAt)) return null;
             record.refreshedAt = raw.refreshedAt;
+        }
+        if (raw.checkedAt !== undefined) {
+            if (!isFiniteNumber(raw.checkedAt)) return null;
+            record.checkedAt = raw.checkedAt;
         }
         if (raw.attemptedAt !== undefined) {
             if (!isFiniteNumber(raw.attemptedAt)) return null;
@@ -165,7 +188,8 @@ export function providerUsageNeedsRefresh(
         const signature = providerProfileSignature([profile]);
         const record = document?.profiles[profile.profileId];
         if (!record || record.signature !== signature) return true;
-        if (record.refreshedAt !== undefined && nowMs - record.refreshedAt < PROVIDER_USAGE_FRESH_MS) {
+        const checked = Math.max(record.refreshedAt ?? -Infinity, record.checkedAt ?? -Infinity);
+        if (record.entry && nowMs - checked < PROVIDER_USAGE_FRESH_MS) {
             return false;
         }
         if (record.attemptedAt !== undefined && nowMs - record.attemptedAt < PROVIDER_USAGE_FAILURE_RETRY_MS) {

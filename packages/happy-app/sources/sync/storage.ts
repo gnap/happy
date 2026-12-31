@@ -67,7 +67,7 @@ import { LocalSettings, applyLocalSettings } from "./localSettings";
 import { Purchases, customerInfoToPurchases } from "./purchases";
 import { Profile } from "./profile";
 import { UserProfile, RelationshipUpdatedEvent } from "./friendTypes";
-import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadRelayRoutes, saveRelayRoutes, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
+import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSmartProfileIds, saveSessionSmartProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadRelayRoutes, saveRelayRoutes, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { CustomerInfo } from './revenueCat/types';
 import React from "react";
@@ -443,6 +443,10 @@ interface StorageState {
     clearSessionProfileId: (sessionId: string) => void;
     /** Clear in-memory profileId override at turn end so remote metadata wins next resolution. MMKV is preserved for cold-start fallback. */
     releaseSessionProfileId: (sessionId: string) => void;
+    updateSessionSmartProfileId: (sessionId: string, smartProfileId: string | null) => void;
+    clearSessionSmartProfileId: (sessionId: string) => void;
+    /** Clear in-memory smartProfileId override at turn end so remote metadata wins next resolution. MMKV is preserved. */
+    releaseSessionSmartProfileId: (sessionId: string) => void;
     updateSessionSandboxIsolation: (sessionId: string, isolation: string) => void;
     clearSessionSandboxIsolation: (sessionId: string) => void;
     /** Clear in-memory sandboxIsolation at turn end so remote metadata wins next resolution. MMKV is preserved for cold-start fallback. */
@@ -583,6 +587,7 @@ function sameListRowSession(previous: Session, next: Session): boolean {
         && previous.thinkingLevel === next.thinkingLevel
         && previous.serviceTier === next.serviceTier
         && previous.profileId === next.profileId
+        && previous.smartProfileId === next.smartProfileId
         && previous.sandboxIsolation === next.sandboxIsolation
         && previous.todos === next.todos
         && previous.tasks === next.tasks
@@ -1335,6 +1340,7 @@ export const storage = create<StorageState>()((set, get) => {
             const savedMaxModes = loadSessionMaxModes();
             const savedServiceTiers = loadSessionServiceTiers();
             const savedProfileIds = loadSessionProfileIds();
+            const savedSmartProfileIds = loadSessionSmartProfileIds();
             const savedSandboxIsolations = loadSessionSandboxIsolations();
 
             // Full refresh replaces server-held rows, but keeps machine-owned local-first rows
@@ -1438,6 +1444,15 @@ export const storage = create<StorageState>()((set, get) => {
                     : savedIsNone
                         ? null
                         : savedProfileId ?? metadataProfileId ?? session.profileId ?? undefined;
+                const existingSmartProfileId = existing?.smartProfileId;
+                const savedSmartProfileId = savedSmartProfileIds[session.id];
+                const savedSmartIsNone = savedSmartProfileId === '__none__';
+                const metadataSmartProfileId = session.metadata?.currentSmartProfileId ?? undefined;
+                const resolvedSmartProfileId = existingSmartProfileId !== undefined
+                    ? existingSmartProfileId
+                    : savedSmartIsNone
+                        ? null
+                        : savedSmartProfileId ?? metadataSmartProfileId ?? session.smartProfileId ?? undefined;
                 const existingThinkingLevel = heldSessions[session.id]?.thinkingLevel;
                 const resolvedThinkingLevel = existingThinkingLevel !== undefined
                     ? existingThinkingLevel
@@ -1481,6 +1496,7 @@ export const storage = create<StorageState>()((set, get) => {
                     thinkingLevel: resolvedThinkingLevel,
                     serviceTier: resolvedServiceTier,
                     profileId: resolvedProfileId,
+                    smartProfileId: resolvedSmartProfileId,
                     sandboxIsolation: resolvedSandboxIsolation,
                     todos: resolvedTodos,
                     restartingAt: resolvedRestartingAt
@@ -2271,6 +2287,36 @@ export const storage = create<StorageState>()((set, get) => {
             // remote (metadata.profileId) will win on next applySessions resolution.
             sessionLive.set(sessionId, { ...session, profileId: undefined });
         },
+        updateSessionSmartProfileId: (sessionId: string, smartProfileId: string | null) => {
+            const smartProfileIds = loadSessionSmartProfileIds();
+            if (smartProfileId !== null) {
+                smartProfileIds[sessionId] = smartProfileId;
+            } else {
+                smartProfileIds[sessionId] = '__none__';
+            }
+            saveSessionSmartProfileIds(smartProfileIds);
+
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, smartProfileId: smartProfileId ?? null });
+        },
+        clearSessionSmartProfileId: (sessionId: string) => {
+            const smartProfileIds = loadSessionSmartProfileIds();
+            delete smartProfileIds[sessionId];
+            saveSessionSmartProfileIds(smartProfileIds);
+
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, smartProfileId: undefined });
+        },
+        releaseSessionSmartProfileId: (sessionId: string) => {
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, smartProfileId: undefined });
+        },
         updateSessionSandboxIsolation: (sessionId: string, isolation: string) => {
             const session = sessionLive.get(sessionId);
             if (!session) return;
@@ -2731,6 +2777,9 @@ export const storage = create<StorageState>()((set, get) => {
             const profileIds = loadSessionProfileIds();
             delete profileIds[sessionId];
             saveSessionProfileIds(profileIds);
+            const smartProfileIds = loadSessionSmartProfileIds();
+            delete smartProfileIds[sessionId];
+            saveSessionSmartProfileIds(smartProfileIds);
 
             return {
                 ...state,
