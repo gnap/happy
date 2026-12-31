@@ -1,5 +1,6 @@
 import { agentWireEventEnvelopeSchema, type AgentWireEventEnvelope } from '@slopus/happy-wire';
 import { SseParser, isAgentWireUnsupportedStatus } from '../lan/agentwire';
+import { Utf8StreamDecoder } from '../../utils/utf8StreamDecoder';
 import { agentApiEventsUrl, type AgentApiFetch } from './client';
 
 /**
@@ -388,7 +389,7 @@ export class AgentApiEventStream {
         this.options.onLive?.(reconnected);
         this.armIdleTimeout(controller);
         const parser = new SseParser();
-        const decoder = new TextDecoder();
+        const decoder = new Utf8StreamDecoder();
         try {
             while (!this.closedByUser && !this.closed && this.isCurrent(seq)) {
                 const { done, value } = await reader.read();
@@ -396,7 +397,7 @@ export class AgentApiEventStream {
                 if (done) break;
                 this.lastByteAt = Date.now();
                 this.armIdleTimeout(controller);
-                const frames = parser.feed(decoder.decode(value, { stream: true }));
+                const frames = parser.feed(decoder.decode(value));
                 for (const frame of frames) {
                     if (frame.event === 'close') {
                         this.closed = true;

@@ -14,6 +14,8 @@
  * AgentWire changes the transport, not the message reducer. That is what lets only happy-agent
  * sessions use this path, with the legacy socket remaining the fallback and the write transport.
  */
+import { Utf8StreamDecoder } from '../../utils/utf8StreamDecoder';
+
 export const AGENTWIRE_SSE_FEATURE = 'agentwire-sse';
 export const AGENTWIRE_SSE_PROTOCOL = 'agentwire-sse-v1';
 
@@ -778,7 +780,7 @@ export class AgentWireStream {
             this.liveSince = Date.now();
             this.lastByteAt = this.liveSince;
             const parser = new SseParser();
-            const decoder = new TextDecoder();
+            const decoder = new Utf8StreamDecoder();
             this.armReadyTimeout(controller);
             this.armIdleTimeout(controller);
 
@@ -797,7 +799,7 @@ export class AgentWireStream {
                     if (!value) {
                         continue;
                     }
-                    const text = decoder.decode(value, { stream: true });
+                    const text = decoder.decode(value);
                     if (!text) {
                         continue;
                     }
