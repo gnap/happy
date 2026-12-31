@@ -474,7 +474,6 @@ index 76beb53..7c78922 100644
      }
      finally {
          await unlink(temporaryPath).catch((error) => {
-
 diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js b/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
 --- a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
 +++ b/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
@@ -559,7 +558,7 @@ diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claud
              model: undefined,
              effort: undefined,
              mode: "default",
-@@ -319,6 +323,17 @@
+@@ -319,5 +323,16 @@
                  if (message.type !== "result")
                      continue;
                  const turn = thread.turn;
