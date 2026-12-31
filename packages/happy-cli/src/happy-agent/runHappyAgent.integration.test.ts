@@ -390,6 +390,21 @@ async function waitForText(session: FakeSession, text: string, timeoutMs = 10_00
     throw new Error(`timed out waiting for agent text "${text}" in ${JSON.stringify(last)}`);
 }
 
+async function waitForSubagentStatus(
+    session: FakeSession,
+    description: string,
+    status: string = 'completed',
+    timeoutMs = 10_000,
+): Promise<any> {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+        const record = session.subagents.find((item) => item.description === description);
+        if (record?.status === status) return record;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for sub-agent "${description}" to be ${status}`);
+}
+
 async function approvePendingPermissions(session: FakeSession): Promise<void> {
     for (const id of Object.keys(session.state.requests ?? {})) {
         if (!session.state.requests[id]) continue;
@@ -436,6 +451,13 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     }
     if (text.includes('reported model differs')) {
         return textEvents('PARENT:reported-diff', 'GLM-5.3-FP8');
+    }
+    if (text.includes('spawn slow child')) {
+        return toolCallEvents('call-slow-child-1', 'create_agent', {
+            prompt: 'stream very slowly',
+            harness: 'happy',
+            description: 'Slow Child',
+        });
     }
     if (text.includes('spawn profile claude child')) {
         return toolCallEvents('call-profile-claude-child-1', 'create_agent', {
@@ -512,8 +534,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     }
     if (text.includes('run background quick')) {
         return toolCallEvents('call-bg-quick-1', 'Bash', {
-            command: 'printf bg-done; exit 0',
+            command: 'printf bg-done; sleep 3.5; exit 0',
             run_in_background: true,
+        });
+    }
+    if (text.includes('run slow bash')) {
+        return toolCallEvents('call-slow-bash-1', 'Bash', {
+            command: 'sleep 30',
+            timeout: 60_000,
         });
     }
     if (text.includes('run background claude')) {
@@ -987,6 +1015,47 @@ describe('runHappyAgent integration', () => {
         expect(assistantCreates.length).toBeGreaterThanOrEqual(2);
     });
 
+    it('lets mid-turn steering interrupt a slow Bash tool without waiting for it to finish', async () => {
+        startAgent();
+        await waitForReady();
+        const startedAt = Date.now();
+        session.sendUserMessage(
+            { type: 'text', text: 'run slow bash' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        const toolStarted = Date.now();
+        while (!session.envelopes.some((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'tool-call-start'
+            && envelope.ev?.name === 'Bash')) {
+            if (Date.now() - toolStarted > 5_000) throw new Error('slow Bash tool did not start');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        session.sendUserMessage(
+            { type: 'text', text: 'steer during slow bash' },
+            { permissionMode: 'bypassPermissions', steering: true },
+        );
+        await waitForText(session, 'steer during slow bash:model-a', 5_000);
+        expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
+
+    it('returns create_agent immediately and completes the child asynchronously', async () => {
+        startAgent();
+        await waitForReady();
+        const startedAt = Date.now();
+        session.sendUserMessage(
+            { type: 'text', text: 'spawn slow child' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        await waitForText(session, 'PARENT:Sub-agent', 5_000);
+        expect(Date.now() - startedAt).toBeLessThan(1_000);
+        expect(session.subagents.find((item) => item.description === 'Slow Child')?.status).toBe('running');
+
+        const completed = await waitForSubagentStatus(session, 'Slow Child', 'completed', 5_000);
+        expect(completed.status).toBe('completed');
+        await waitForText(session, 'Hello', 5_000);
+    });
+
     it('emits configuration changes before the reply when a message changes mode', async () => {
         process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'model-sonnet';
         startAgent();
@@ -1265,7 +1334,7 @@ describe('runHappyAgent integration', () => {
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn profile child' }, { permissionMode: 'bypassPermissions' });
-        await waitForText(session, 'profile child thing:model-p:model-a');
+        await waitForSubagentStatus(session, 'Profile Child');
 
         expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-profile');
         expect(state.mainRequests.some((request) => request.model === 'model-p')).toBe(true);
@@ -1310,7 +1379,7 @@ describe('runHappyAgent integration', () => {
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn smart child' }, { permissionMode: 'bypassPermissions' });
-        await waitForText(session, 'smart child thing:model-s:model-a');
+        await waitForSubagentStatus(session, 'Smart Child');
 
         expect(vi.mocked(selectDaemonSmartProfileDetailed)).toHaveBeenCalledWith(expect.objectContaining({
             groupId: 'happy-smart:claude',
@@ -1332,7 +1401,7 @@ describe('runHappyAgent integration', () => {
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn smart child' }, { permissionMode: 'bypassPermissions' });
-        await waitForText(session, 'smart child thing:model-a:model-a');
+        await waitForSubagentStatus(session, 'Smart Child');
         expect(vi.mocked(resolveDaemonProfile)).not.toHaveBeenCalledWith('smart-profile');
     });
 
@@ -1391,8 +1460,7 @@ describe('runHappyAgent integration', () => {
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn downgrade child' }, { permissionMode: 'bypassPermissions' });
-        await waitForText(session, 'PARENT:Sub-agent');
-        const record = session.subagents.find((item) => item.description === 'Downgrade Child');
+        const record = await waitForSubagentStatus(session, 'Downgrade Child');
         expect(record).toMatchObject({
             startModel: 'sonnet',
             model: 'claude-opus-4-8',
@@ -1562,14 +1630,8 @@ describe('runHappyAgent integration', () => {
                 { type: 'text', text: 'spawn real claude child' },
                 { permissionMode: 'bypassPermissions' },
             );
-            await waitForText(session, 'PARENT:', 20_000);
-            const mainText = session.envelopes
-                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
-                .map((envelope) => String(envelope.ev.text ?? ''))
-                .join('\n');
-            expect(mainText).toContain('REAL-CLAUDE-DONE');
-
-            const record = session.subagents.find((item) => item.description === 'Real Claude Child');
+            await waitForText(session, 'REAL-CLAUDE-DONE', 20_000);
+            const record = await waitForSubagentStatus(session, 'Real Claude Child', 'completed', 20_000);
             expect(record).toMatchObject({ agentType: 'Claude Code', startModel: 'sonnet' });
             expect(record.model).toBe('claude-sonnet-4-5-20250929');
 
@@ -1681,7 +1743,7 @@ describe('runHappyAgent integration', () => {
                 finishClaudeSseText(held.response, '-DONE');
             }
             await waitForText(session, 'AFTER-STEER', 10_000);
-            await waitForText(session, 'PARENT:', 10_000);
+            await waitForSubagentStatus(session, 'Real Steer Child', 'completed', 10_000);
             expect(mock.requests.some((request) => JSON.stringify(request.body.messages ?? []).includes('STEER-MID-TURN'))).toBe(true);
             expect(session.subagentUserMessages).toHaveLength(1);
             expect(session.subagentUserMessages[0]).toMatchObject({
@@ -1723,12 +1785,8 @@ describe('runHappyAgent integration', () => {
                 { type: 'text', text: 'spawn real claude child' },
                 { permissionMode: 'default' },
             );
-            await waitForText(session, 'PARENT:', 10_000);
-            const text = session.envelopes
-                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
-                .map((envelope) => String(envelope.ev.text ?? ''))
-                .join('\n');
-            expect(text).toContain('REAL-PERMISSION-DONE');
+            await waitForText(session, 'REAL-PERMISSION-DONE', 10_000);
+            await waitForSubagentStatus(session, 'Real Claude Child');
             const permissionTools = session.envelopes
                 .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'permission-request')
                 .map((envelope) => envelope.ev.tool);
@@ -2131,7 +2189,7 @@ describe('runHappyAgent integration', () => {
                 const text = user ? messageText(user) : '';
                 return text.includes('Background process ')
                     && text.includes('exited with code 0')
-                    && text.includes('printf bg-done; exit 0')
+                    && text.includes('printf bg-done; sleep 3.5; exit 0')
                     && text.includes('bg-done');
             });
             if (noticeRequest) break;
@@ -2144,16 +2202,16 @@ describe('runHappyAgent integration', () => {
         let exited: any = null;
         for (let attempt = 0; attempt < 200; attempt += 1) {
             const activity = await agentApi!({ op: 'getActivity' });
-            exited = activity?.result?.processes?.find((entry: any) => entry.command === 'printf bg-done; exit 0') ?? null;
+            exited = activity?.result?.processes?.find((entry: any) => entry.command === 'printf bg-done; sleep 3.5; exit 0') ?? null;
             if (exited?.status === 'exited') break;
             await new Promise((resolve) => setTimeout(resolve, 10));
         }
         expect(exited).toMatchObject({
-            command: 'printf bg-done; exit 0',
+            command: 'printf bg-done; sleep 3.5; exit 0',
             status: 'exited',
             exitCode: 0,
         });
-    });
+    }, 10_000);
 
     it('tracks Claude Bash background tasks in Agent API activity and stops them by process id', async () => {
         startAgent();

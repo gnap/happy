@@ -1,12 +1,12 @@
 /**
- * Tracks background sub-agents launched by the Happy Agent harness.
+ * Tracks asynchronous sub-agents launched by the Happy Agent harness.
  *
- * `create_agent(background=true)` returns before the child finishes. This tracker keeps the
- * latest status/output per child id, owns the abort callbacks so a session abort can stop every
- * background child, and runs the completion path in a fixed order: report the outcome to the
- * parent, clean up the child agent, and only then notify the main agent (unless the session is
- * shutting down). Those ordering and cap rules are unit-tested here instead of being buried in
- * the runner's tool closure.
+ * `create_agent` returns before the child finishes (matching upstream Happy Agent). This tracker
+ * keeps the latest status/output per child id, owns the abort callbacks so a session abort can
+ * stop every running child, and runs the completion path in a fixed order: report the outcome to
+ * the parent, clean up the child agent, and only then notify the main agent (unless the session
+ * is shutting down). Those ordering and cap rules are unit-tested here instead of being buried
+ * in the runner's tool closure.
  */
 
 export type BackgroundSubagentStatus = 'running' | 'completed' | 'failed' | 'interrupted';

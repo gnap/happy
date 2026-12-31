@@ -55,6 +55,28 @@ describe('presentationForToolCall', () => {
       input: 'q\n',
       terminalId: '7',
     });
+    expect(valid({
+      name: 'BashInput',
+      args: { bash_id: 'proc-1', input: 'yes\n' },
+      result: { bash_id: 'proc-1', command: 'read line', output: 'yes\n', status: 'exited' },
+    })).toMatchObject({
+      type: 'background_terminal_interaction',
+      command: 'read line',
+      input: 'yes\n',
+      terminalId: 'proc-1',
+      output: 'yes\n',
+    });
+    expect(valid({
+      name: 'bash_input',
+      args: { task_id: 'proc-2', input: '\u0003' },
+      result: { task_id: 'proc-2', output: 'interrupted' },
+    })).toMatchObject({
+      type: 'background_terminal_interaction',
+      command: 'terminal proc-2',
+      input: '\u0003',
+      terminalId: 'proc-2',
+      output: 'interrupted',
+    });
   });
 
   it('maps patches and file writes to file_diff with hunks', () => {

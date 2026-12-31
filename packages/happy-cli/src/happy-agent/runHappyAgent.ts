@@ -1422,6 +1422,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         providers,
         provider: HAPPY_AGENT_PROVIDER_ID,
         models: allModels,
+        // Match upstream Happy Agent: all queued steering joins the next inference boundary
+        // instead of draining one message per response.
+        sendMode: 'all',
+        steeringMode: 'all',
     });
 
     if (mainAgentId !== undefined) {
@@ -1446,7 +1450,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             : '';
         return [
             'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode).',
-            'The tool waits for the sub-agent to finish and returns its final output.',
+            'The sub-agent runs independently: this call returns as soon as the task is delivered and its final output arrives later as a message. Do not wait for it; use agent_status to inspect progress or collect its result.',
             `Harnesses available with this session's credentials: ${available.join(', ')}.`,
             'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session; a profile can also unlock an external harness not listed above (for example antigravity). Without profile, Smart Profile chooses the account with the most remaining quota for that harness, falling back to this session\'s credentials.',
             profiles,
@@ -1463,7 +1467,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             model: Type.Optional(Type.String({ description: 'Model id for the chosen harness; defaults to that harness default. Use a harness model id (for example claude-code/opus); unknown ids are rejected.' })),
             effort: Type.Optional(Type.String({ description: 'Reasoning effort for the sub-agent.' })),
             profile: Type.Optional(Type.String({ description: 'Optional account profile id from the daemon vault; overrides this session\'s provider for the sub-agent. When omitted, Smart Profile picks the account with the most remaining quota for that harness.' })),
-            background: Type.Optional(Type.Boolean({ description: 'Start the sub-agent in the background and return immediately; use agent_status to collect its result later.' })),
         }),
         returnType: Type.Object({
             agent_id: Type.String(),
@@ -1706,7 +1709,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             sendEnvelopes(childMapper.startSession());
 
             let child: Agent<AnyAgentTool, any> | null = null;
-            const background = args.background === true;
             let abortedByCaller = false;
             const abortChild = () => {
                 abortedByCaller = true;
@@ -1717,9 +1719,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }
             };
             childEntry.abort = abortChild;
-            const lifetime = background ? undefined : toolCtx.lifetime;
-            const onAbort = () => abortChild();
-            lifetime?.addEventListener('abort', onAbort, { once: true });
             const finishChildSuccess = (output: string) => {
                 session.updateSubagent({
                     id: childId,
@@ -1761,16 +1760,12 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             };
 
             const cleanupChild = async () => {
-                lifetime?.removeEventListener('abort', onAbort);
                 childEntry.abort = null;
                 // The child stays in the collection so a follow-up keeps its conversation.
                 // Session shutdown closes every agent and releases the store.
             };
 
             const runChild = async (): Promise<string> => {
-                if (lifetime?.aborted) {
-                    throw new Error('Sub-agent was aborted.');
-                }
                 child = await system.create(agentSystemCtx, {
                     environment: currentAgentEnvironment(),
                 }, {
@@ -1796,68 +1791,49 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 return childEntry.text.trim();
             };
 
-            if (background) {
-                const record: BackgroundSubagentRecord = {
-                    id: childId,
-                    harness: harnessLabel,
-                    model,
-                    description,
-                    status: 'running',
-                    startedAt: childEntry.startedAt,
-                    updatedAt: childEntry.startedAt,
-                };
-                backgroundSubagents.registerAborter(childId, abortChild);
-                backgroundSubagents.start({
-                    record,
-                    run: runChild,
-                    succeed: finishChildSuccess,
-                    fail: finishChildFailure,
-                    cleanup: cleanupChild,
-                    wasAbortedByCaller: () => abortedByCaller,
-                    shouldNotify: () => !shouldExit && harnessAgent !== null,
-                    notify: ({ id, harness, status, output, error }) => {
-                        if (shouldExit || !harnessAgent) return;
-                        const detail = status === 'completed'
-                            ? truncateToolText(output || '[no output]', 4000)
-                            : (error || status);
-                        const notice = `Background sub-agent ${id} (${harness}) ${status}.\n${detail}\nCall agent_status(agent_id="${id}") for details.`;
-                        void harnessAgent.send(agentSystemCtx, {
-                            role: 'user',
-                            content: [{ type: 'text', text: notice }],
-                        }, {
-                            ...currentMessageOptions(),
-                            metadata: { hideFromUser: true, backgroundAgentId: id },
-                        }).catch((sendError) => {
-                            logger.debug('[happy-agent] background completion notice failed:', sendError);
-                        });
-                    },
-                });
-                return {
-                    agent_id: childId,
-                    harness: harnessLabel,
-                    model: childEntry.actualModel ?? model,
-                    output: `Use agent_status with agent_id="${childId}" to collect its result.`,
-                    background: true,
-                    ...(smartSelectedProfileId ? { profile: smartSelectedProfileId } : {}),
-                };
-            }
-
-            try {
-                const output = await runChild();
-                finishChildSuccess(output);
-                return {
-                    agent_id: childId,
-                    harness: harnessLabel,
-                    model: childEntry.actualModel ?? model,
-                    output,
-                    ...(smartSelectedProfileId ? { profile: smartSelectedProfileId } : {}),
-                };
-            } catch (error) {
-                const aborted = abortedByCaller || lifetime?.aborted === true;
-                throw finishChildFailure(error, aborted);
-            } finally {
-                await cleanupChild();
-            }
+            const record: BackgroundSubagentRecord = {
+                id: childId,
+                harness: harnessLabel,
+                model,
+                description,
+                status: 'running',
+                startedAt: childEntry.startedAt,
+                updatedAt: childEntry.startedAt,
+            };
+            backgroundSubagents.registerAborter(childId, abortChild);
+            backgroundSubagents.start({
+                record,
+                run: runChild,
+                succeed: finishChildSuccess,
+                fail: finishChildFailure,
+                cleanup: cleanupChild,
+                wasAbortedByCaller: () => abortedByCaller,
+                shouldNotify: () => !shouldExit && harnessAgent !== null,
+                notify: ({ id, harness, status, output, error }) => {
+                    if (shouldExit || !harnessAgent) return;
+                    const detail = status === 'completed'
+                        ? truncateToolText(output || '[no output]', 4000)
+                        : (error || status);
+                    const notice = `Sub-agent ${id} (${harness}) ${status}.\n${detail}\nCall agent_status(agent_id="${id}") for details.`;
+                    void harnessAgent.send(agentSystemCtx, {
+                        role: 'user',
+                        content: [{ type: 'text', text: notice }],
+                    }, {
+                        ...currentMessageOptions(),
+                        metadata: { hideFromUser: true, backgroundAgentId: id },
+                    }).catch((sendError) => {
+                        logger.debug('[happy-agent] background completion notice failed:', sendError);
+                    });
+                },
+            });
+            return {
+                agent_id: childId,
+                harness: harnessLabel,
+                model: childEntry.actualModel ?? model,
+                output: `Sub-agent started in the background. Its final output will arrive as a message; use agent_status with agent_id="${childId}" to check progress.`,
+                background: true,
+                ...(smartSelectedProfileId ? { profile: smartSelectedProfileId } : {}),
+            };
         },
         toLLM(result) {
             const output = result.output || '[no output]';
@@ -1870,7 +1846,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     });
     const agentStatusTool = defineAgentTool({
         name: 'agent_status',
-        description: 'Check the status and output of background sub-agents started with create_agent(background=true). Omit agent_id to list them all.',
+        description: 'Check the status and output of sub-agents started with create_agent. Omit agent_id to list them all.',
         parameters: Type.Object({
             agent_id: Type.Optional(Type.String({ description: 'Sub-agent id returned by create_agent.' })),
         }),

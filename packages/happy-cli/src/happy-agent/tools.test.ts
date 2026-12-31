@@ -8,7 +8,7 @@ import {
     type AgentPermissionMode,
     type AnyAgentTool,
 } from '@slopus/happy-agent-base';
-import { createRootContext, type Context } from '@steve.kite/stdlib';
+import { createRootContext, withLifetime, type Context } from '@steve.kite/stdlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createHappyHarnessTools, happyHarnessToolSurface } from './tools';
@@ -118,7 +118,7 @@ describe('Happy harness tools', () => {
         expect(failed.exit_code).toBe(3);
     });
 
-    it('kills a timed-out pipeline instead of hanging on its stdout', async () => {
+    it('yields a timed-out pipeline to the background instead of hanging on its stdout', async () => {
         const root = await makeWorkspace();
         const ctx = ctxFor(root, 'full_access');
         const tools = createHappyHarnessTools();
@@ -127,9 +127,84 @@ describe('Happy harness tools', () => {
         const result = await run(toolNamed(tools, 'bash'), ctx, {
             command: 'sleep 30 | cat',
             timeout_ms: 1000,
-        }) as { timed_out: boolean };
+        }) as { timed_out: boolean; backgroundTaskId?: string; status?: string };
         expect(result.timed_out).toBe(true);
+        expect(result.backgroundTaskId).toBeTypeOf('string');
+        expect(result.status).toBe('running');
         expect(Date.now() - startedAt).toBeLessThan(5000);
+
+        try {
+            const output = await run(toolNamed(tools, 'bash_output'), ctx, {
+                task_id: result.backgroundTaskId,
+                block: false,
+            }) as { status: string; task_id: string };
+            expect(output).toMatchObject({ task_id: result.backgroundTaskId, status: 'running' });
+        } finally {
+            const stopped = await run(toolNamed(tools, 'kill_bash'), ctx, {
+                task_id: result.backgroundTaskId,
+            }) as { stopped: boolean };
+            expect(stopped.stopped).toBe(true);
+        }
+    });
+
+    it('marks long-running shell and wait tools steerable', () => {
+        const legacy = createHappyHarnessTools();
+        expect(toolNamed(legacy, 'bash').steerable).toBe(true);
+        expect(toolNamed(legacy, 'bash_output').steerable).toBe(true);
+        expect(toolNamed(legacy, 'bash_input').steerable).toBe(true);
+        const claude = createHappyHarnessTools({ surface: 'claude' });
+        expect(toolNamed(claude, 'Bash').steerable).toBe(true);
+        expect(toolNamed(claude, 'TaskOutput').steerable).toBe(true);
+        expect(toolNamed(claude, 'BashInput').steerable).toBe(true);
+        const codex = createHappyHarnessTools({ surface: 'codex' });
+        expect(toolNamed(codex, 'exec_command').steerable).toBe(true);
+        expect(toolNamed(codex, 'write_stdin').steerable).toBe(true);
+    });
+
+    it('aborts a running Claude Bash promptly when its lifetime is cancelled', async () => {
+        const root = await makeWorkspace();
+        const controller = new AbortController();
+        const ctx = withLifetime(ctxFor(root, 'full_access'), controller.signal);
+        const tools = createHappyHarnessTools({ surface: 'claude' });
+        const startedAt = Date.now();
+        const pending = run(toolNamed(tools, 'Bash'), ctx, {
+            command: 'sleep 30',
+            timeout: 60_000,
+        }) as Promise<{ aborted: boolean; timed_out: boolean }>;
+        setTimeout(() => controller.abort(), 50);
+        const result = await pending;
+        expect(result.aborted).toBe(true);
+        expect(result.timed_out).toBe(false);
+        expect(Date.now() - startedAt).toBeLessThan(5000);
+    });
+
+    it('stops a TaskOutput wait when steering cancels the tool lifetime', async () => {
+        const root = await makeWorkspace();
+        const tools = createHappyHarnessTools({ surface: 'claude' });
+        const baseCtx = ctxFor(root, 'workspace_write');
+        const started = await run(toolNamed(tools, 'Bash'), baseCtx, {
+            command: 'sleep 30',
+            run_in_background: true,
+        }) as { backgroundTaskId: string };
+        try {
+            const controller = new AbortController();
+            const waitCtx = withLifetime(baseCtx, controller.signal);
+            const startedAt = Date.now();
+            const pending = run(toolNamed(tools, 'TaskOutput'), waitCtx, {
+                task_id: started.backgroundTaskId,
+                block: true,
+                timeout: 60_000,
+            }) as Promise<{ status: string; task_id: string }>;
+            setTimeout(() => controller.abort(), 50);
+            const snapshot = await pending;
+            expect(snapshot.status).toBe('running');
+            expect(snapshot.task_id).toBe(started.backgroundTaskId);
+            expect(Date.now() - startedAt).toBeLessThan(5000);
+        } finally {
+            await run(toolNamed(tools, 'TaskStop'), baseCtx, {
+                task_id: started.backgroundTaskId,
+            });
+        }
     });
 
     it('refuses bash and edits in read_only mode', async () => {
@@ -191,7 +266,7 @@ describe('Happy harness tools', () => {
         const root = await makeWorkspace();
         const ctx = ctxFor(root, 'workspace_write');
         const tools = createHappyHarnessTools({ surface: 'claude' });
-        expect(tools.map((tool) => tool.name)).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'TaskOutput', 'TaskStop']);
+        expect(tools.map((tool) => tool.name)).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'TaskOutput', 'BashInput', 'TaskStop']);
 
         const writeResult = await run(toolNamed(tools, 'Write'), ctx, {
             file_path: 'src/hello.ts',
@@ -239,6 +314,80 @@ describe('Happy harness tools', () => {
         };
         expect(bash.exit_code).toBe(0);
         expect(bash.stdout).toContain('value = 2');
+    });
+
+    it('returns a quick run_in_background command directly within the start grace', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const registry = new HappyHarnessProcessRegistry({ resolveAgentId: () => 'session-1' });
+        const tools = createHappyHarnessTools({ surface: 'claude', processes: registry });
+        const startedAt = Date.now();
+        const result = await run(toolNamed(tools, 'Bash'), ctx, {
+            command: 'printf quick-bg',
+            run_in_background: true,
+        }) as { backgroundTaskId?: string; status?: string; exit_code: number | null; stdout: string };
+        expect(result.backgroundTaskId).toBeUndefined();
+        expect(result.status).toBe('exited');
+        expect(result.exit_code).toBe(0);
+        expect(result.stdout).toBe('quick-bg');
+        expect(Date.now() - startedAt).toBeLessThan(2500);
+        expect(registry.list('session-1')).toEqual([]);
+    });
+
+    it('lets Claude BashInput write stdin to a backgrounded shell', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools({ surface: 'claude' });
+        const started = await run(toolNamed(tools, 'Bash'), ctx, {
+            command: 'read line; printf "got:%s\\n" "$line"',
+            timeout: 1000,
+        }) as { backgroundTaskId?: string };
+        expect(started.backgroundTaskId).toBeTypeOf('string');
+
+        const inputResult = await run(toolNamed(tools, 'BashInput'), ctx, {
+            bash_id: started.backgroundTaskId,
+            input: 'hello\n',
+            timeout: 2000,
+        }) as { bash_id: string; output: string; status: string };
+        expect(inputResult.bash_id).toBe(started.backgroundTaskId);
+        expect(inputResult.output).toContain('got:hello');
+
+        const output = await run(toolNamed(tools, 'TaskOutput'), ctx, {
+            task_id: started.backgroundTaskId,
+            block: true,
+            timeout: 2000,
+        }) as { status: string; exit_code: number | null; output: string };
+        expect(output.status).toBe('exited');
+        expect(output.exit_code).toBe(0);
+        expect(output.output).toContain('got:hello');
+    });
+
+    it('lets legacy bash_input write stdin to a backgrounded shell', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools();
+        const started = await run(toolNamed(tools, 'bash'), ctx, {
+            command: 'read line; printf "got:%s\\n" "$line"',
+            timeout_ms: 1000,
+        }) as { backgroundTaskId?: string };
+        expect(started.backgroundTaskId).toBeTypeOf('string');
+
+        const inputResult = await run(toolNamed(tools, 'bash_input'), ctx, {
+            task_id: started.backgroundTaskId,
+            input: 'hello\n',
+            timeout: 2000,
+        }) as { task_id: string; output: string };
+        expect(inputResult.task_id).toBe(started.backgroundTaskId);
+        expect(inputResult.output).toContain('got:hello');
+
+        const output = await run(toolNamed(tools, 'bash_output'), ctx, {
+            task_id: started.backgroundTaskId,
+            block: true,
+            timeout: 2000,
+        }) as { status: string; exit_code: number | null; output: string };
+        expect(output.status).toBe('exited');
+        expect(output.exit_code).toBe(0);
+        expect(output.output).toContain('got:hello');
     });
 
     it('runs Claude Bash in the background and exposes TaskOutput/TaskStop with the registry', async () => {
