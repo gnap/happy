@@ -35,8 +35,8 @@ import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
 import { HappyHarnessLegacyReadDeferrals, happyHarnessLegacyReadGate } from './agentApi/legacyReadGate';
 import type { MessageMeta } from './typesMessageMeta';
-import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile, type SmartProfileGroup } from './settings';
-import { resolveMessageSmartProfileId, vaultSmartProfileGroups } from './smartProfiles';
+import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
+import { resolveMessageSmartProfileId } from './smartProfiles';
 import { Profile, profileParse } from './profile';
 import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, loadRelayDirectoryMachineIds, saveRelayDirectoryMachineIds, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
@@ -126,6 +126,7 @@ import {
     vaultSnapshotCoversLocal,
     vaultSnapshotMatchesLocal,
     verifyVaultSnapshotProof,
+    type VaultSmartProfileGroup,
 } from './profileVault';
 import { notifyRelayKvNudge } from './accountDocuments';
 import {
@@ -10510,7 +10511,7 @@ class Sync {
 
     private profileVaultContentSignature(
         profiles: readonly AIBackendProfile[],
-        smartProfiles: readonly SmartProfileGroup[],
+        smartProfiles: readonly VaultSmartProfileGroup[],
         machines: readonly CodexAuthMachineRecipient[],
     ): string {
         return JSON.stringify({
@@ -10525,7 +10526,7 @@ class Sync {
         const profiles = state.settings.profiles ?? [];
         return this.profileVaultContentSignature(
             profiles,
-            vaultSmartProfileGroups(state.settings.smartProfiles ?? [], profiles),
+            [],
             this.collectVaultMachineRecipients(),
         );
     }
@@ -10533,7 +10534,7 @@ class Sync {
     /** Remember the content a successful/covering relay snapshot corresponds to. */
     private rememberProfileVaultPublishedContent(
         profiles: readonly AIBackendProfile[],
-        smartProfiles: readonly SmartProfileGroup[],
+        smartProfiles: readonly VaultSmartProfileGroup[],
         machines: readonly CodexAuthMachineRecipient[],
     ): void {
         this.profileVaultPublishedContent = this.profileVaultContentSignature(profiles, smartProfiles, machines);
@@ -10577,9 +10578,8 @@ class Sync {
         proxyViaRelay?: boolean;
     } {
         const profiles = storage.getState().settings.profiles ?? [];
-        const smartProfiles = storage.getState().settings.smartProfiles ?? [];
         const profileId = session.profileId ?? null;
-        const smartProfileId = resolveMessageSmartProfileId(session, smartProfiles, profiles);
+        const smartProfileId = resolveMessageSmartProfileId(session, profiles);
         const machineId = session.metadata?.machineId;
         const useVault = profileId !== null
             && machineId !== undefined
@@ -11107,7 +11107,7 @@ class Sync {
                 );
             }
             const localProfiles = profileSnapshot(profiles);
-            const smartProfiles = vaultSmartProfileGroups(state.settings.smartProfiles ?? [], profiles);
+            const smartProfiles: VaultSmartProfileGroup[] = [];
             const signature = JSON.stringify({
                 relayUrl,
                 vaultId,
@@ -11176,7 +11176,6 @@ class Sync {
                             remoteSmartProfiles: decrypted.payload.smartProfiles ?? [],
                             localSmartProfiles: smartProfiles,
                             hasPendingProfileEdit: this.pendingSettings.profiles !== undefined
-                                || this.pendingSettings.smartProfiles !== undefined
                                 || this.pendingSettings.memoryGitRemote !== undefined,
                         });
                         if (decision === 'wait') {

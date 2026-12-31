@@ -611,6 +611,8 @@ export const ca: TranslationStructure = {
         },
         profile: {
             title: 'PERFIL D\'ENTORN',
+            smartProfileCurrent: 'Actual',
+            smartProfile: 'Perfil intel·ligent',
             smartProfiles: 'Perfils intel·ligents',
             smartProfileDisabled: 'Desactivat',
             smartProfileNoMembers: 'Sense comptes compatibles',

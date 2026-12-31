@@ -1069,7 +1069,9 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
 
     const sessionProfileId = session.profileId ?? null;
-    const sessionSmartProfileId = session.smartProfileId ?? null;
+    const sessionSmartProfileId = session.smartProfileId !== undefined
+        ? session.smartProfileId
+        : (session.metadata?.currentSmartProfileId ?? null);
     const machinesById = useMachinesMap();
     const smartProfilesSupported = session.metadata?.machineId
         ? machinesById[session.metadata.machineId]?.daemonState?.smartProfile === true
@@ -1079,6 +1081,11 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         sync.applySettings({ lastUsedProfile: profileId });
     }, [sessionId]);
     const updateSmartProfileId = React.useCallback((smartProfileId: string | null) => {
+        if (smartProfileId) {
+            // Smart Profile picks the concrete account per turn; drop a fixed-profile local override
+            // so the CLI's metadata.profileId can report the active member.
+            storage.getState().clearSessionProfileId(sessionId);
+        }
         storage.getState().updateSessionSmartProfileId(sessionId, smartProfileId);
         sync.applySettings({ lastUsedSmartProfile: smartProfileId });
     }, [sessionId]);
@@ -1196,6 +1203,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             onProfileChange={updateProfileId}
             smartProfileId={smartProfilesSupported ? sessionSmartProfileId : null}
             onSmartProfileChange={updateSmartProfileId}
+            smartProfileActiveProfileId={session.metadata?.profileId ?? sessionProfileId}
             smartProfileSupported={smartProfilesSupported}
             metadata={session.metadata}
             isSendDisabled={!sync.encryption.getSessionEncryption(sessionId)}

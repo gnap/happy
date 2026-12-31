@@ -767,6 +767,8 @@ export const ja: TranslationStructure = {
         },
         profile: {
             title: '環境プロファイル',
+            smartProfileCurrent: '現在',
+            smartProfile: 'スマートプロファイル',
             smartProfiles: 'スマートプロファイル',
             smartProfileDisabled: '無効',
             smartProfileNoMembers: '互換アカウントなし',

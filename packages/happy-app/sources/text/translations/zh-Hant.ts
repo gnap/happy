@@ -612,6 +612,8 @@ export const zhHant: TranslationStructure = {
         },
         profile: {
             title: '環境設定檔',
+            smartProfileCurrent: '目前',
+            smartProfile: '智慧 Profile',
             smartProfiles: '智慧 Profile',
             smartProfileDisabled: '已停用',
             smartProfileNoMembers: '沒有相容帳號',

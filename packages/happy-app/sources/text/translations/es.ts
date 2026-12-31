@@ -611,6 +611,8 @@ export const es: TranslationStructure = {
         },
         profile: {
             title: 'PERFIL DE ENTORNO',
+            smartProfileCurrent: 'Actual',
+            smartProfile: 'Perfil inteligente',
             smartProfiles: 'Perfiles inteligentes',
             smartProfileDisabled: 'Desactivado',
             smartProfileNoMembers: 'Sin cuentas compatibles',

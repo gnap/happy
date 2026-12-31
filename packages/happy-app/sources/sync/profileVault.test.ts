@@ -3,7 +3,8 @@ import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
-import type { AIBackendProfile, SmartProfileGroup } from './settings';
+import type { AIBackendProfile } from './settings';
+import type { VaultSmartProfileGroup } from './profileVault';
 import {
     buildVaultSnapshot,
     decideVaultConflict,
@@ -336,7 +337,7 @@ describe('App profile vault publishing', () => {
         const accountSignSeed = nacl.randomBytes(32);
         const accountBox = nacl.box.keyPair();
         const machine = machineRecipient('tag-a', crypto);
-        const smartProfiles: SmartProfileGroup[] = [{
+        const smartProfiles: VaultSmartProfileGroup[] = [{
             id: 'group-1',
             name: 'Claude subscriptions',
             harness: 'claude',
@@ -364,7 +365,7 @@ describe('App profile vault publishing', () => {
         expect(vaultSnapshotMatchesLocal(local)).toBe(true);
         expect(vaultSnapshotCoversLocal(local)).toBe(true);
 
-        const reordered: SmartProfileGroup[] = [{ ...smartProfiles[0]!, memberProfileIds: ['p2', 'p1'] }];
+        const reordered: VaultSmartProfileGroup[] = [{ ...smartProfiles[0]!, memberProfileIds: ['p2', 'p1'] }];
         expect(vaultSnapshotMatchesLocal({ ...local, smartProfiles: reordered })).toBe(false);
         expect(vaultSnapshotCoversLocal({ ...local, smartProfiles: reordered })).toBe(false);
         expect(decideVaultConflict({

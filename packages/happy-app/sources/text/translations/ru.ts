@@ -621,6 +621,8 @@ export const ru: TranslationStructure = {
         },
         profile: {
             title: 'ПРОФИЛЬ СРЕДЫ',
+            smartProfileCurrent: 'Текущий',
+            smartProfile: 'Умный профиль',
             smartProfiles: 'Умные профили',
             smartProfileDisabled: 'Отключено',
             smartProfileNoMembers: 'Нет совместимых аккаунтов',

@@ -2,16 +2,21 @@ import * as React from 'react';
 import { Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { AgentInput } from '@/components/AgentInput';
+import { useSetting } from '@/sync/storage';
 
 /**
- * Composer fixture for Smart Profile group selection. A development page, not a product surface.
- * Profiles and groups come from the seeded settings in localStorage.
+ * Composer fixture for the built-in Smart Profile. A development page, not a product surface.
+ * Profiles come from the seeded settings in localStorage.
  */
 export default function SmartProfileComposerDemo() {
     const { theme } = useUnistyles();
     const [value, setValue] = React.useState('');
+    const profiles = useSetting('profiles');
     const [profileId, setProfileId] = React.useState<string | null>(null);
     const [smartProfileId, setSmartProfileId] = React.useState<string | null>(null);
+    const activeSmartProfileProfileId = smartProfileId
+        ? (profiles.find((profile) => profile.id !== 'no-profile')?.id ?? null)
+        : null;
 
     return (
         <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: theme.colors.groupped.background }}>
@@ -37,6 +42,7 @@ export default function SmartProfileComposerDemo() {
                 onProfileChange={setProfileId}
                 smartProfileId={smartProfileId}
                 onSmartProfileChange={setSmartProfileId}
+                smartProfileActiveProfileId={activeSmartProfileProfileId}
                 smartProfileSupported
                 availableModels={[
                     { key: 'opus', name: 'Opus' },

@@ -267,19 +267,6 @@ export const AIBackendProfileSchema = z.object({
 
 export type AIBackendProfile = z.infer<typeof AIBackendProfileSchema>;
 
-export const SmartProfileGroupSchema = z.object({
-    id: z.string().min(1),
-    name: z.string().min(1).max(100),
-    /** Legacy harness this group routes within: Claude, Codex or Antigravity. */
-    harness: z.enum(['claude', 'codex', 'agy']).optional(),
-    /** Priority order: the first eligible member handles the turn. */
-    memberProfileIds: z.array(z.string().min(1)).default([]),
-    strategy: z.enum(['priority']).default('priority'),
-    enabled: z.boolean().default(true),
-});
-
-export type SmartProfileGroup = z.infer<typeof SmartProfileGroupSchema>;
-
 // Helper functions for profile validation and compatibility
 type ProfileAgentKey = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
 const PROFILE_AGENT_KEYS: readonly ProfileAgentKey[] = ['claude', 'codex', 'cursor', 'gemini', 'agy'];
@@ -557,7 +544,6 @@ export const SettingsSchema = z.object({
     lastUsedModelMode: z.string().nullable().describe('Last selected model mode for new sessions (server value; used as cold-start fallback when no local override is set)'),
     // Profile management settings
     profiles: z.array(AIBackendProfileSchema).describe('User-defined profiles for AI backend and environment variables'),
-    smartProfiles: z.array(SmartProfileGroupSchema).default([]).describe('Smart Profile groups (same-harness profile priority routing)'),
     lastUsedProfile: z.string().nullable().describe('Last selected profile for new sessions'),
     lastUsedSmartProfile: z.string().nullable().default(null).describe('Last selected Smart Profile for new sessions'),
     // Favorite directories for quick path selection
@@ -630,7 +616,6 @@ export const settingsDefaults: Settings = {
     lastUsedModelMode: null,
     // Profile management defaults
     profiles: [],
-    smartProfiles: [],
     lastUsedProfile: null,
     lastUsedSmartProfile: null,
     // Default favorite directories (real common directories on Unix-like systems)

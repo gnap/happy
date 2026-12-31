@@ -613,6 +613,8 @@ export const zhHans: TranslationStructure = {
         },
         profile: {
             title: '环境配置',
+            smartProfileCurrent: '当前',
+            smartProfile: '智能 Profile',
             smartProfiles: '智能 Profile',
             smartProfileDisabled: '已停用',
             smartProfileNoMembers: '没有兼容账号',

@@ -87,8 +87,7 @@ export function useStartSiblingSession(
         setPending(pendingStart);
         try {
             const profiles = storage.getState().settings.profiles ?? [];
-            const smartProfiles = storage.getState().settings.smartProfiles ?? [];
-            const options = buildSiblingSpawnOptions(source, profiles, smartProfiles);
+            const options = buildSiblingSpawnOptions(source, profiles);
             const result = await spawnWithPendingRetry(options);
             if (result.type === 'pending') {
                 Modal.alert(t('common.success'), t('newSession.sessionCreatedPending'));

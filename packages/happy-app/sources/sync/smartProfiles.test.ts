@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { AIBackendProfile, SmartProfileGroup } from './settings';
+import type { AIBackendProfile } from './settings';
+import type { ProviderUsageEntry } from './providerUsage';
 import {
+    builtInSmartProfileId,
+    findSmartProfileChoice,
     getSmartProfileChoices,
+    mostConfidentSmartProfileMember,
+    isSmartProfileIdValidForAgent,
     resolveMessageSmartProfileId,
     smartProfileHarnessForAgent,
-    vaultSmartProfileGroups,
+    smartProfileHarnessFromId,
 } from './smartProfiles';
 
 function profile(id: string, agent: 'claude' | 'codex' | 'agy', name = id): AIBackendProfile {
@@ -30,18 +35,6 @@ const claudeA = profile('claude-a', 'claude', 'Claude Work');
 const claudeB = profile('claude-b', 'claude', 'Claude Personal');
 const codexC = profile('codex-c', 'codex', 'Codex Work');
 
-function group(overrides: Partial<SmartProfileGroup> = {}): SmartProfileGroup {
-    return {
-        id: 'group-1',
-        name: 'Claude subscriptions',
-        harness: 'claude',
-        memberProfileIds: ['claude-a', 'claude-b'],
-        strategy: 'priority',
-        enabled: true,
-        ...overrides,
-    };
-}
-
 describe('Smart Profile helpers', () => {
     it('maps only legacy profile harnesses', () => {
         expect(smartProfileHarnessForAgent('claude')).toBe('claude');
@@ -49,64 +42,95 @@ describe('Smart Profile helpers', () => {
         expect(smartProfileHarnessForAgent('agy')).toBe('agy');
         expect(smartProfileHarnessForAgent('cursor')).toBeUndefined();
         expect(smartProfileHarnessForAgent('happy-agent')).toBeUndefined();
+        expect(smartProfileHarnessFromId(builtInSmartProfileId('claude'))).toBe('claude');
+        expect(smartProfileHarnessFromId('legacy-group')).toBeUndefined();
     });
 
-    it('lists only groups for the agent harness and marks unusable groups unavailable', () => {
-        const groups = [
-            group(),
-            group({ id: 'disabled', enabled: false }),
-            group({ id: 'empty', memberProfileIds: ['codex-c'] }),
-            group({ id: 'codex', harness: 'codex', memberProfileIds: ['codex-c'] }),
-        ];
-        const choices = getSmartProfileChoices(groups, 'claude', [claudeA, claudeB, codexC]);
-        expect(choices.map((choice) => [choice.group.id, choice.available, choice.reason])).toEqual([
-            ['group-1', true, undefined],
-            ['disabled', false, 'disabled'],
-            ['empty', false, 'no-members'],
-        ]);
+    it('offers one built-in choice per harness over all compatible profiles', () => {
+        const choices = getSmartProfileChoices('claude', [claudeA, claudeB, codexC]);
+        expect(choices).toHaveLength(1);
+        expect(choices[0]).toMatchObject({
+            id: 'happy-smart:claude',
+            harness: 'claude',
+        });
+        expect(choices[0]!.members.map((member) => member.id)).toEqual(['claude-a', 'claude-b']);
+        expect(findSmartProfileChoice('happy-smart:claude', 'claude', [claudeA, claudeB])).not.toBeNull();
+        expect(findSmartProfileChoice('happy-smart:codex', 'claude', [claudeA, claudeB])).toBeNull();
     });
 
-    it('resolves the group a legacy message should carry, with metadata fallback', () => {
-        const groups = [group()];
+    it('hides Smart Profile until a harness has more than one compatible profile', () => {
+        expect(getSmartProfileChoices('claude', [claudeA, codexC])).toEqual([]);
+        expect(getSmartProfileChoices('codex', [claudeA, claudeB])).toEqual([]);
+        expect(getSmartProfileChoices('cursor', [claudeA, claudeB])).toEqual([]);
+    });
+
+    it('resolves the built-in id a message should carry, with metadata fallback', () => {
         const profiles = [claudeA, claudeB, codexC];
         expect(resolveMessageSmartProfileId({
-            smartProfileId: 'group-1',
+            smartProfileId: 'happy-smart:claude',
             metadata: { flavor: 'claude' },
-        }, groups, profiles)).toBe('group-1');
+        }, profiles)).toBe('happy-smart:claude');
         expect(resolveMessageSmartProfileId({
-            metadata: { flavor: 'claude', currentSmartProfileId: 'group-1' },
-        }, groups, profiles)).toBe('group-1');
+            metadata: { flavor: 'claude', currentSmartProfileId: 'happy-smart:claude' },
+        }, profiles)).toBe('happy-smart:claude');
         expect(resolveMessageSmartProfileId({
             smartProfileId: null,
-            metadata: { flavor: 'claude', currentSmartProfileId: 'group-1' },
-        }, groups, profiles)).toBeNull();
+            metadata: { flavor: 'claude', currentSmartProfileId: 'happy-smart:claude' },
+        }, profiles)).toBeNull();
         expect(resolveMessageSmartProfileId({
-            smartProfileId: 'group-1',
+            smartProfileId: 'happy-smart:claude',
             metadata: { flavor: 'codex' },
-        }, groups, profiles)).toBeNull();
+        }, profiles)).toBeNull();
         expect(resolveMessageSmartProfileId({
-            smartProfileId: 'gone',
+            smartProfileId: 'legacy-group',
             metadata: { flavor: 'claude' },
-        }, groups, profiles)).toBeNull();
+        }, profiles)).toBeNull();
+        expect(resolveMessageSmartProfileId({
+            smartProfileId: 'happy-smart:claude',
+            metadata: { flavor: 'claude' },
+        }, [codexC])).toBeNull();
     });
 
-    it('normalizes groups for vault publication without changing priority order', () => {
-        const groups = [
-            group({
-                memberProfileIds: ['claude-b', 'claude-b', 'codex-c', 'missing', 'claude-a'],
-                name: '  Claude  ',
-            }),
-            group({ id: 'empty', memberProfileIds: ['codex-c'] }),
-        ];
-        expect(vaultSmartProfileGroups(groups, [claudeA, claudeB, codexC])).toEqual([
+    it('validates a Smart Profile id against the agent and profiles', () => {
+        expect(isSmartProfileIdValidForAgent('happy-smart:claude', 'claude', [claudeA])).toBe(true);
+        expect(isSmartProfileIdValidForAgent('happy-smart:claude', 'codex', [claudeA])).toBe(false);
+        expect(isSmartProfileIdValidForAgent('happy-smart:agy', 'agy', [claudeA])).toBe(false);
+    });
+});
+
+describe('Smart Profile cached usage ranking', () => {
+    it('ranks the member with the most remaining plan quota', () => {
+        const usage: ProviderUsageEntry[] = [
             {
-                id: 'group-1',
-                name: 'Claude',
+                providerId: 'claude:claude-a',
+                profileId: 'claude-a',
                 harness: 'claude',
-                memberProfileIds: ['claude-b', 'claude-a'],
-                strategy: 'priority',
-                enabled: true,
+                windows: [{ id: 'five-hour', kind: 'session', usedPercent: 70 }],
+                credits: { hasCredits: false, unlimited: false },
+                refreshedAt: 10,
             },
-        ]);
+            {
+                providerId: 'claude:claude-b',
+                profileId: 'claude-b',
+                harness: 'claude',
+                windows: [{ id: 'five-hour', kind: 'session', usedPercent: 10 }],
+                credits: { hasCredits: false, unlimited: false },
+                refreshedAt: 10,
+            },
+        ];
+        expect(mostConfidentSmartProfileMember([claudeA, claudeB], usage, 1_000)?.id).toBe('claude-b');
+    });
+
+    it('ignores unknown and blocked members', () => {
+        const usage: ProviderUsageEntry[] = [
+            {
+                providerId: 'claude:claude-a',
+                profileId: 'claude-a',
+                harness: 'claude',
+                windows: [{ id: 'five-hour', kind: 'session', usedPercent: 100, resetsAt: 2_000 }],
+                refreshedAt: 10,
+            },
+        ];
+        expect(mostConfidentSmartProfileMember([claudeA, claudeB], usage, 1_000)).toBeNull();
     });
 });

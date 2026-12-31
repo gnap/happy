@@ -599,6 +599,8 @@ export const en = {
             manage: 'Manage profiles…',
             available: 'Available for this harness',
             unavailable: 'Not available for this harness',
+            smartProfileCurrent: 'Current',
+            smartProfile: 'Smart Profile',
             smartProfiles: 'Smart Profiles',
             smartProfileDisabled: 'Disabled',
             smartProfileNoMembers: 'No compatible accounts',

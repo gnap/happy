@@ -1,9 +1,22 @@
 import type { Session } from './storageTypes';
-import type { AIBackendProfile, SmartProfileGroup } from './settings';
+import type { AIBackendProfile } from './settings';
 import { validateProfileForAgent } from './settings';
-import { agentKindFromFlavor, getBuiltInProfile } from './profileUtils';
+import { agentKindFromFlavor, getProfilesForAgent } from './profileUtils';
+import type { ProviderUsageEntry } from './providerUsage';
 
 export type SmartProfileHarness = 'claude' | 'codex' | 'agy';
+
+export const SMART_PROFILE_ID_PREFIX = 'happy-smart:';
+
+/** The built-in Smart Profile id for a supported legacy harness. */
+export function builtInSmartProfileId(harness: SmartProfileHarness): string {
+    return `${SMART_PROFILE_ID_PREFIX}${harness}`;
+}
+
+export function smartProfileHarnessFromId(smartProfileId: string | null | undefined): SmartProfileHarness | undefined {
+    if (!smartProfileId?.startsWith(SMART_PROFILE_ID_PREFIX)) return undefined;
+    return smartProfileHarnessForAgent(smartProfileId.slice(SMART_PROFILE_ID_PREFIX.length));
+}
 
 /** The Smart Profile harness for a session/agent kind, or undefined when it is out of scope. */
 export function smartProfileHarnessForAgent(agent: string | null | undefined): SmartProfileHarness | undefined {
@@ -20,135 +33,149 @@ export function smartProfileHarnessForAgent(agent: string | null | undefined): S
     }
 }
 
-export function resolveSmartProfileMemberProfile(
-    profileId: string,
-    customProfiles: readonly AIBackendProfile[],
-): AIBackendProfile | null {
-    return customProfiles.find((profile) => profile.id === profileId) ?? getBuiltInProfile(profileId);
-}
-
-export function smartProfileMemberProfiles(
-    group: SmartProfileGroup,
-    customProfiles: readonly AIBackendProfile[],
-): AIBackendProfile[] {
-    return group.memberProfileIds
-        .map((profileId) => resolveSmartProfileMemberProfile(profileId, customProfiles))
-        .filter((profile): profile is AIBackendProfile => profile !== null);
-}
-
-export function smartProfileMembersCompatibleWithAgent(
-    group: SmartProfileGroup,
+/** All profiles the Smart Profile for this agent may schedule between. */
+export function smartProfileMembersForAgent(
     agent: string | null | undefined,
     customProfiles: readonly AIBackendProfile[],
 ): AIBackendProfile[] {
-    if (!agent) return [];
-    return smartProfileMemberProfiles(group, customProfiles)
-        .filter((profile) => validateProfileForAgent(profile, agent as Parameters<typeof validateProfileForAgent>[1]));
+    if (!agent || !smartProfileHarnessForAgent(agent)) return [];
+    return getProfilesForAgent([...customProfiles], agent as Parameters<typeof validateProfileForAgent>[1])
+        .filter((profile) => profile.id !== 'no-profile');
 }
 
 export type SmartProfileChoice = {
-    group: SmartProfileGroup;
+    id: string;
+    harness: SmartProfileHarness;
     members: AIBackendProfile[];
-    available: boolean;
-    reason?: string;
 };
 
 /**
- * Smart Profile groups the picker may show for this agent. A group with no compatible member
- * stays visible as unavailable so a broken group is discoverable rather than silently missing.
+ * Smart Profile is built in per supported harness: one choice over every compatible profile,
+ * shown once a harness has more than one usable account to switch between.
  */
 export function getSmartProfileChoices(
-    groups: readonly SmartProfileGroup[],
     agent: string | null | undefined,
     customProfiles: readonly AIBackendProfile[],
 ): SmartProfileChoice[] {
     const harness = smartProfileHarnessForAgent(agent);
     if (!harness || !agent) return [];
-    return groups
-        .filter((group) => (group.harness ?? harness) === harness)
-        .map((group) => {
-            const members = smartProfileMembersCompatibleWithAgent(group, agent, customProfiles);
-            if (group.enabled === false) {
-                return { group, members, available: false, reason: 'disabled' };
-            }
-            if (members.length === 0) {
-                return { group, members, available: false, reason: 'no-members' };
-            }
-            return { group, members, available: true };
-        });
+    const members = smartProfileMembersForAgent(agent, customProfiles);
+    if (members.length < 2) return [];
+    return [{ id: builtInSmartProfileId(harness), harness, members }];
 }
 
-export function findSmartProfileGroup(
-    groups: readonly SmartProfileGroup[],
+export function findSmartProfileChoice(
     smartProfileId: string | null | undefined,
-): SmartProfileGroup | null {
+    agent: string | null | undefined,
+    customProfiles: readonly AIBackendProfile[],
+): SmartProfileChoice | null {
     if (!smartProfileId) return null;
-    return groups.find((group) => group.id === smartProfileId) ?? null;
+    const harness = smartProfileHarnessFromId(smartProfileId);
+    if (!harness || !agent || smartProfileHarnessForAgent(agent) !== harness) return null;
+    const members = smartProfileMembersForAgent(agent, customProfiles);
+    if (members.length === 0) return null;
+    return { id: smartProfileId, harness, members };
+}
+
+/** Whether a Smart Profile id can route for an agent right now (at least one compatible profile). */
+export function isSmartProfileIdValidForAgent(
+    smartProfileId: string | null | undefined,
+    agent: string | null | undefined,
+    customProfiles: readonly AIBackendProfile[],
+): boolean {
+    if (!smartProfileId) return false;
+    const harness = smartProfileHarnessFromId(smartProfileId);
+    if (!harness || !agent || smartProfileHarnessForAgent(agent) !== harness) return false;
+    return smartProfileMembersForAgent(agent, customProfiles).length > 0;
 }
 
 /**
- * The Smart Profile id a message should carry, or null when the session is not currently using a
- * usable group for its harness. A deleted, disabled or mismatched group stops routing instead of
- * being sent as a stale id.
+ * The Smart Profile id a message should carry, or null when the session is not currently using
+ * Smart Profile for its harness. A stale or mismatched id stops routing instead of being sent.
  */
 export function resolveMessageSmartProfileId(
     session: Pick<Session, 'smartProfileId'> & {
         metadata?: { flavor?: string | null; currentSmartProfileId?: string | null } | null;
     },
-    groups: readonly SmartProfileGroup[],
     customProfiles: readonly AIBackendProfile[],
 ): string | null {
     const candidate = session.smartProfileId !== undefined
         ? session.smartProfileId
         : (session.metadata?.currentSmartProfileId ?? null);
-    const group = findSmartProfileGroup(groups, candidate);
-    if (!group || group.enabled === false) return null;
     const agent = agentKindFromFlavor(session.metadata?.flavor);
-    const harness = smartProfileHarnessForAgent(agent);
-    if (!harness) return null;
-    if (group.harness && group.harness !== harness) return null;
-    if (smartProfileMembersCompatibleWithAgent(group, agent, customProfiles).length === 0) return null;
-    return group.id;
+    if (!isSmartProfileIdValidForAgent(candidate, agent, customProfiles)) return null;
+    return candidate;
 }
 
-/** Whether a group is valid enough to publish in the vault and route sessions. */
-export function isSmartProfileGroupValid(
-    group: SmartProfileGroup,
-    customProfiles: readonly AIBackendProfile[],
-): boolean {
-    if (!group.name.trim() || !group.harness) return false;
-    const members = smartProfileMemberProfiles(group, customProfiles);
-    if (members.length !== group.memberProfileIds.length || members.length === 0) return false;
-    return members.every((profile) => validateProfileForAgent(profile, group.harness!));
-}
-
-/** Normalize a group before publishing it in the vault: drop stale members and reuse priority order. */
-export function vaultSmartProfileGroups(
-    groups: readonly SmartProfileGroup[],
-    customProfiles: readonly AIBackendProfile[],
-): SmartProfileGroup[] {
-    const seenGroups = new Set<string>();
-    const result: SmartProfileGroup[] = [];
-    for (const group of groups) {
-        if (seenGroups.has(group.id) || !group.name.trim() || !group.harness) continue;
-        const seenMembers = new Set<string>();
-        const memberProfileIds = group.memberProfileIds.filter((profileId) => {
-            if (!profileId || seenMembers.has(profileId)) return false;
-            const profile = resolveSmartProfileMemberProfile(profileId, customProfiles);
-            if (!profile || !validateProfileForAgent(profile, group.harness!)) return false;
-            seenMembers.add(profileId);
-            return true;
-        });
-        if (memberProfileIds.length === 0) continue;
-        seenGroups.add(group.id);
-        result.push({
-            id: group.id,
-            name: group.name.trim(),
-            harness: group.harness,
-            memberProfileIds,
-            strategy: group.strategy ?? 'priority',
-            enabled: group.enabled !== false,
-        });
+/**
+ * Remaining plan percentage for one cached usage reading. Mirrors the daemon's Smart Profile
+ * scoring: the narrowest remaining window wins; a passed reset counts as fresh; credits only
+ * apply when no plan window exists.
+ */
+export function smartProfileUsageRemainingPercent(
+    entry: ProviderUsageEntry,
+    now: number = Date.now(),
+): number | null {
+    let remaining: number | null = null;
+    for (const window of entry.windows) {
+        if (!Number.isFinite(window.usedPercent)) continue;
+        const resetPassed = typeof window.resetsAt === 'number' && window.resetsAt <= now;
+        const used = resetPassed ? 0 : Math.max(0, Math.min(100, window.usedPercent));
+        const left = 100 - used;
+        remaining = remaining === null ? left : Math.min(remaining, left);
     }
-    return result;
+    if (remaining !== null) return remaining;
+    if (entry.credits?.unlimited === true || entry.credits?.hasCredits === true) return 100;
+    return null;
+}
+
+export function isSmartProfileUsageEntryBlocked(
+    entry: ProviderUsageEntry,
+    now: number = Date.now(),
+): boolean {
+    if (entry.windows.length === 0
+        && entry.credits
+        && entry.credits.hasCredits === false
+        && entry.credits.unlimited !== true) {
+        return true;
+    }
+    for (const window of entry.windows) {
+        if (!Number.isFinite(window.usedPercent) || window.usedPercent < 100) continue;
+        if (typeof window.resetsAt === 'number' && window.resetsAt > now) return true;
+    }
+    return false;
+}
+
+/**
+ * The member the App would rank first from its cached usage snapshot. Used only as a menu
+ * subtitle hint until the CLI reports the concrete active member.
+ */
+export function mostConfidentSmartProfileMember(
+    members: readonly AIBackendProfile[],
+    usageEntries: readonly ProviderUsageEntry[],
+    now: number = Date.now(),
+): AIBackendProfile | null {
+    const byProfileId = new Map<string, ProviderUsageEntry>();
+    for (const entry of usageEntries) {
+        if (!entry.profileId) continue;
+        const existing = byProfileId.get(entry.profileId);
+        if (!existing || entry.refreshedAt >= existing.refreshedAt) {
+            byProfileId.set(entry.profileId, entry);
+        }
+    }
+    let best: AIBackendProfile | null = null;
+    let bestScore = -1;
+    let bestRefreshed = -1;
+    for (const member of members) {
+        const entry = byProfileId.get(member.id);
+        if (!entry || isSmartProfileUsageEntryBlocked(entry, now)) continue;
+        const score = smartProfileUsageRemainingPercent(entry, now);
+        if (score === null) continue;
+        if (score > bestScore || (score === bestScore && entry.refreshedAt > bestRefreshed)) {
+            best = member;
+            bestScore = score;
+            bestRefreshed = entry.refreshedAt;
+        }
+    }
+    return best;
 }

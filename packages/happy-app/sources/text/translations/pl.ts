@@ -621,6 +621,8 @@ export const pl: TranslationStructure = {
         },
         profile: {
             title: 'PROFIL ŚRODOWISKA',
+            smartProfileCurrent: 'Bieżący',
+            smartProfile: 'Inteligentny profil',
             smartProfiles: 'Inteligentne profile',
             smartProfileDisabled: 'Wyłączone',
             smartProfileNoMembers: 'Brak zgodnych kont',
