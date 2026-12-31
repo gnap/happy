@@ -78,6 +78,26 @@ function claudeTierModel(env: NodeJS.ProcessEnv, code: string): string | undefin
     return undefined;
 }
 
+/**
+ * Whether the profile explicitly overrides Claude's model selection.
+ *
+ * Native Claude Code already understands the tier aliases (`sonnet`, `opus`, `fable`) and
+ * resolves them against the signed-in account, so a profile that names no model at all should
+ * pass the selected tier straight through. Profiles that configure a concrete model (for
+ * example an LLM Center or gateway profile) keep their override: an unmapped tier falls back
+ * to that primary model rather than sending an alias the endpoint may not understand.
+ */
+function claudeProfileOverridesModel(env: NodeJS.ProcessEnv): boolean {
+    return Boolean(
+        nonEmpty(env.ANTHROPIC_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_OPUS_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_FABLE_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_HAIKU_MODEL),
+    );
+}
+
 function claudePrimaryModel(env: NodeJS.ProcessEnv): string {
     const raw = nonEmpty(env.ANTHROPIC_MODEL)
         ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
@@ -100,7 +120,12 @@ export function claudeModelForEnv(env: NodeJS.ProcessEnv, requested?: string | n
     const code = claudeTierCode(requested) ?? 'default';
     const primary = claudePrimaryModel(env);
     if (code === 'sonnet' || code === 'opus' || code === 'fable') {
-        return claudeTierModel(env, code) ?? primary;
+        const mapped = claudeTierModel(env, code);
+        if (mapped) return mapped;
+        // No model override in the profile: let Claude Code resolve its own current tier,
+        // instead of pinning every tier to the primary/default Sonnet model.
+        if (!claudeProfileOverridesModel(env)) return code;
+        return primary;
     }
     return primary;
 }

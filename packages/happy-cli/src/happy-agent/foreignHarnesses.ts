@@ -33,6 +33,29 @@ export type HappyForeignHarnessModel = AgentModel & {
     readonly contextWindow?: number;
 };
 
+/**
+ * Antigravity's current account/CLI model catalog, in Happy model-id form.
+ *
+ * Agy advertises effort-suffixed selector values (`gemini-4-neon-high`, …). The ACP provider's
+ * Antigravity profile already maps a Happy base id plus effort to that suffixed value; the
+ * static list it ships with predates Neon/Helium/Hydrogen and defaults to Carbon. Keep base ids
+ * here so `create_agent` can validate and pass them to the live selector, with Neon as the
+ * default (matching Agy's own default) and legacy entries retained for API-key accounts.
+ */
+const ANTIGRAVITY_MODELS: readonly HappyForeignHarnessModel[] = [
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-neon', name: 'Gemini 4 Neon', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-carbon', name: 'Gemini 4 Carbon', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-helium', name: 'Gemini Helium', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', effortLevels: ['medium'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', effortLevels: ['medium'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-argon', name: 'Gemini 4 Argon', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-3.8-flash', name: 'Gemini 3.8 Flash', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/claude-opus-5-5', name: 'Claude Opus 5.5 (Antigravity)', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (Antigravity)', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gpt-oss-120b', name: 'GPT-OSS 120B (Antigravity)', effortLevels: ['medium'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+];
+
 export interface HappyForeignHarness {
     readonly id: string;
     readonly type: ForeignAgentType;
@@ -113,7 +136,7 @@ export function createForeignHarnesses(
         const agent = foreignAgent(type, type);
         const stateDirectory = join(stateRoot, type);
         mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
-        const models: HappyForeignHarnessModel[] = agent.models.map((model) => ({
+        const models: HappyForeignHarnessModel[] = (type === 'antigravity' ? ANTIGRAVITY_MODELS : agent.models).map((model) => ({
             providerId: type,
             id: model.id,
             name: model.name,

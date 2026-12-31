@@ -25,6 +25,14 @@ describe('Happy Harness model context resolution', () => {
         expect(autoCompactWindowForModel('anthropic/opus-5')).toBe(333_000);
     });
 
+    it('gives native Claude tier aliases their catalog context window', () => {
+        expect(knownModelFor('opus')?.id).toBe('anthropic/opus-5');
+        expect(contextWindowForModel('opus')).toBe(1_000_000);
+        expect(autoCompactWindowForModel('opus')).toBe(333_000);
+        expect(knownModelFor('sonnet')?.id).toBe('anthropic/sonnet-5');
+        expect(knownModelFor('fable')?.id).toBe('anthropic/fable-5');
+    });
+
     it('applies profile overrides ahead of catalog and fallback windows', () => {
         expect(contextWindowForModel('deepseek-flash[1m]', {
             env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '500000' },

@@ -52,6 +52,17 @@ export function contextWindowFromModelSuffix(model: string | undefined): number 
     return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
 }
 
+/**
+ * Native Claude Code resolves these aliases against the signed-in account; the catalog uses
+ * concrete ids. Map the alias only for context-window lookup so passing `opus` through to the
+ * SDK still gets the right window and auto-compact threshold.
+ */
+const CLAUDE_TIER_CONTEXT_ALIASES: Readonly<Record<string, string>> = {
+    opus: 'anthropic/opus-5',
+    sonnet: 'anthropic/sonnet-5',
+    fable: 'anthropic/fable-5',
+};
+
 /** Match a model identifier against the curated catalog, ignoring a `[1m]` opt-in suffix. */
 export function knownModelFor(
     model: string | undefined,
@@ -62,7 +73,7 @@ export function knownModelFor(
     const base = modelBaseName(normalized);
     const tail = base.includes('/') ? base.slice(base.lastIndexOf('/') + 1) : base;
     if (!tail) return undefined;
-    return catalog.find((candidate) => {
+    const matched = catalog.find((candidate) => {
         const id = candidate.id.toLowerCase();
         const candidateBase = modelBaseName(id);
         const candidateTail = candidateBase.includes('/')
@@ -72,6 +83,10 @@ export function knownModelFor(
             || candidateBase === base
             || candidateTail === tail;
     });
+    if (matched) return matched;
+    const alias = CLAUDE_TIER_CONTEXT_ALIASES[tail];
+    if (!alias) return undefined;
+    return catalog.find((candidate) => candidate.id.toLowerCase() === alias);
 }
 
 function isGlm53Model(model: string | undefined): boolean {

@@ -85,14 +85,20 @@ describe('createForeignHarnesses', () => {
         const dir = await root();
         const harnesses = createForeignHarnesses(dir, { GEMINI_API_KEY: 'key' });
         expect(harnesses.map((harness) => harness.id)).toEqual(['antigravity', 'opencode']);
-        expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-carbon');
+        expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-neon');
+        expect(harnesses[0].models).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'antigravity/gemini-4-neon', effortLevels: ['low', 'medium', 'high', 'xhigh'] }),
+            expect.objectContaining({ id: 'antigravity/gemini-helium' }),
+            expect.objectContaining({ id: 'antigravity/gemini-4-hydrogen' }),
+        ]));
     });
 
     it('offers antigravity for an account-scoped Antigravity profile', async () => {
         const dir = await root();
         const harnesses = createForeignHarnesses(dir, { AGY_AUTH_ACCOUNT_ID: 'luo@example.test' });
         expect(harnesses.map((harness) => harness.id)).toEqual(['antigravity']);
-        expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-carbon');
+        expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-neon');
+        expect(harnesses[0].models.map((model) => model.id)).toContain('antigravity/gemini-4-neon');
     });
 
     it('offers nothing without provider env', async () => {
