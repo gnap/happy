@@ -95,6 +95,11 @@ import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAncho
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
+import {
+    clearActiveRelayTransport,
+    createTransportFetch,
+    setActiveRelayTransport,
+} from './transport/daemonTransport';
 import { sessionIsWorking } from '@/utils/sessionDisplayState';
 import { systemPrompt } from './prompt/systemPrompt';
 import { fetchArtifact, fetchArtifacts, createArtifact, updateArtifact } from './apiArtifacts';
@@ -245,20 +250,27 @@ let activeSyncInstance: object | null = null;
  * crash, so the legacy socket keeps working.
  */
 function agentWireStreamingFetch(): AgentWireFetch {
+    let direct: AgentWireFetch;
     if (Platform.OS === 'web') {
-        return (input, init) => fetch(input, init);
-    }
-    try {
-        const expoFetch = require('expo/fetch') as {
-            fetch?: (input: string, init?: RequestInit) => Promise<Response>;
-        };
-        if (typeof expoFetch.fetch === 'function') {
-            return (input, init) => expoFetch.fetch!(input, init);
+        direct = (input, init) => fetch(input, init);
+    } else {
+        try {
+            const expoFetch = require('expo/fetch') as {
+                fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+            };
+            if (typeof expoFetch.fetch === 'function') {
+                direct = (input, init) => expoFetch.fetch!(input, init);
+            } else {
+                direct = (input, init) => fetch(input, init);
+            }
+        } catch {
+            // Fall through to the global fetch below.
+            direct = (input, init) => fetch(input, init);
         }
-    } catch {
-        // Fall through to the global fetch below.
     }
-    return (input, init) => fetch(input, init);
+    // Relay URLs that the active hub negotiated go over the hub's one WebSocket; LAN, relay
+    // health, and older relays keep the streaming fetch above.
+    return createTransportFetch(direct);
 }
 
 /** What became of a control call this App tried to hand to a machine's own channel. */
@@ -1185,10 +1197,14 @@ class Sync {
         // session refresh: a weak cellular link can silently stall without any network-path change,
         // and waiting up to five minutes before probing or retrying left the channel stuck. The
         // relay hub is the primary transport, so it gets the same foreground reset a background
-        // wake performs; the server socket (the backup channel) is maintained alongside it.
+        // wake performs; the server socket (the backup channel) and the per-session Agent SSE
+        // streams are maintained alongside it. Agent streams are independent fetch connections
+        // (not multiplexed on the hub yet), so hub health alone cannot recover them.
         this.connectionHealthInterval = setInterval(() => {
             this.relayHub?.maintainConnection();
             apiSocket.maintainConnection();
+            this.agentApi.maintainConnection();
+            this.agentWire.maintainConnection();
         }, Sync.CONNECTION_HEALTH_INTERVAL_MS);
 
         this.sessionsRefreshInterval = setInterval(() => {
@@ -4541,6 +4557,8 @@ class Sync {
             nativeNetwork: getIosNativeNetworkDiagnostics(),
             server: apiSocket.getDiagnostics(),
             relay: this.relayHub?.getDiagnostics() ?? null,
+            agentApi: this.agentApi.getDiagnostics(),
+            agentWire: this.agentWire.getDiagnostics(),
             daemonSockets: state.daemonSockets,
             lanSightings: state.lanSightings,
             lanEndpoints: state.lanEndpoints,
@@ -4558,6 +4576,7 @@ class Sync {
      * background work; the next stops it before taking over.
      */
     stopBackgroundWork(): void {
+        if (this.relayHub) clearActiveRelayTransport(this.relayHub);
         this.readScheduler.stop();
         this.agentWire.closeAll('sync stopped');
         this.agentApi.closeAll('sync stopped');
@@ -11304,6 +11323,7 @@ class Sync {
         if (!relayUrl) {
             this.relayHubWatch?.();
             this.relayHubWatch = null;
+            if (this.relayHub) clearActiveRelayTransport(this.relayHub);
             this.relayHub?.close();
             this.relayHub = null;
             this.relayHubEndpoint = null;
@@ -11325,6 +11345,7 @@ class Sync {
         if (this.relayHub) {
             this.relayHubWatch?.();
             this.relayHubWatch = null;
+            clearActiveRelayTransport(this.relayHub);
             this.relayHub.close();
             this.relayHub = null;
             // A different relay is a different directory: what the old one held is not a claim
@@ -11339,13 +11360,28 @@ class Sync {
             recordNetworkEvent('relay-hub', message);
         });
         this.relayHub = hub;
+        setActiveRelayTransport(hub);
         this.relayHubWatch = hub.onMachines((machines) => {
             this.relayDirectoryReceived = true;
             this.relayDirectoryRaw = machines;
             this.mapRelayDirectory();
         });
+        let relayWasConnected = hub.isConnected();
         const statusWatch = hub.onStatus((connected) => {
+            const recovered = connected && !relayWasConnected;
+            relayWasConnected = connected;
             storage.getState().setRelayHubConnected(connected);
+            if (recovered) {
+                // The hub is the primary relay link. A fresh reset or reconnect can leave the
+                // independent Agent SSE fetch connections pointing at a dead mobile socket; treat
+                // hub recovery as the generation boundary for them as well and reconcile pending
+                // sends from a snapshot instead of waiting for an event that will not arrive.
+                recordNetworkEvent('relay-hub', 'connected; resetting agent streams and snapshots');
+                this.agentWire.reconnectNow();
+                this.agentApi.reconnectNow();
+                this.agentApi.reconcilePending();
+                this.readScheduler.markStale();
+            }
             if (connected) {
                 void this.refreshRelayRoutes();
             }

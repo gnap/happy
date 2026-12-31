@@ -14,6 +14,8 @@
  * AgentWire changes the transport, not the message reducer. That is what lets only happy-agent
  * sessions use this path, with the legacy socket remaining the fallback and the write transport.
  */
+import { Utf8StreamDecoder } from '../../utils/utf8StreamDecoder';
+
 export const AGENTWIRE_SSE_FEATURE = 'agentwire-sse';
 export const AGENTWIRE_SSE_PROTOCOL = 'agentwire-sse-v1';
 
@@ -263,6 +265,8 @@ export type AgentWireStreamOptions = {
     connectTimeoutMs?: number;
     readyTimeoutMs?: number;
     idleTimeoutMs?: number;
+    /** How long a live stream may go without a byte before the foreground watchdog forces a reset. */
+    staleTimeoutMs?: number;
     reconnectMinMs?: number;
     reconnectMaxMs?: number;
 };
@@ -270,8 +274,10 @@ export type AgentWireStreamOptions = {
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
+const DEFAULT_STALE_TIMEOUT_MS = 35_000;
 const DEFAULT_RECONNECT_MIN_MS = 2_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
+const MAINTENANCE_GRACE_MS = 5_000;
 const RELAY_FEATURE_TTL_MS = 60_000;
 const RELAY_HEALTH_TIMEOUT_MS = 5_000;
 
@@ -408,8 +414,41 @@ export class AgentWireStream {
     private readyTimer: ReturnType<typeof setTimeout> | null = null;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
     private serverClosed = false;
+    private lastByteAt: number | null = null;
+    private liveSince: number | null = null;
+    private liveEventAt: number | null = null;
+    private attemptStartedAt: number | null = null;
+    private retryDueAt: number | null = null;
+    private maintenanceResets = 0;
+    private lastMaintenanceResetAt: number | null = null;
 
     constructor(private readonly options: AgentWireStreamOptions) {}
+
+    getDiagnostics(): {
+        state: AgentWireStreamState;
+        cursor: string | undefined;
+        attemptSeq: number;
+        attemptStartedAt: number | null;
+        retryDueAt: number | null;
+        liveSince: number | null;
+        lastByteAt: number | null;
+        liveEventAt: number | null;
+        maintenanceResets: number;
+        lastMaintenanceResetAt: number | null;
+    } {
+        return {
+            state: this.state,
+            cursor: this.lastEventId,
+            attemptSeq: this.attemptSeq,
+            attemptStartedAt: this.attemptStartedAt,
+            retryDueAt: this.retryDueAt,
+            liveSince: this.liveSince,
+            lastByteAt: this.lastByteAt,
+            liveEventAt: this.liveEventAt,
+            maintenanceResets: this.maintenanceResets,
+            lastMaintenanceResetAt: this.lastMaintenanceResetAt,
+        };
+    }
 
     start(): void {
         if (this.started || this.stopped) {
@@ -417,6 +456,52 @@ export class AgentWireStream {
         }
         this.started = true;
         this.beginAttempt();
+    }
+
+    /**
+     * Hard foreground liveness check: replace a live-but-silent stream without waiting for an
+     * abort or a frozen JS timer to settle. Returns true when a fresh attempt was forced.
+     */
+    maintainConnection(now = Date.now()): boolean {
+        if (this.stopped) {
+            return false;
+        }
+        if (this.state === 'live') {
+            const reference = this.lastByteAt ?? this.liveSince;
+            const staleAfter = this.options.staleTimeoutMs ?? DEFAULT_STALE_TIMEOUT_MS;
+            if (reference !== null && now - reference >= staleAfter) {
+                this.maintenanceResets += 1;
+                this.lastMaintenanceResetAt = Date.now();
+                this.options.log?.(`[agentwire] stream silent for ${Math.round(now - reference)}ms; forcing fresh reconnect`);
+                this.reconnectNow();
+                return true;
+            }
+            return false;
+        }
+        if (this.state === 'connecting') {
+            const budget = (this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS)
+                + (this.options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS)
+                + RELAY_HEALTH_TIMEOUT_MS
+                + MAINTENANCE_GRACE_MS;
+            if (this.attemptStartedAt !== null && now - this.attemptStartedAt >= budget) {
+                this.maintenanceResets += 1;
+                this.lastMaintenanceResetAt = Date.now();
+                this.options.log?.(`[agentwire] stream still connecting after ${Math.round(now - this.attemptStartedAt)}ms; forcing fresh reconnect`);
+                this.reconnectNow();
+                return true;
+            }
+            return false;
+        }
+        if (this.state === 'retrying') {
+            if (this.retryDueAt !== null && now - this.retryDueAt >= MAINTENANCE_GRACE_MS) {
+                this.maintenanceResets += 1;
+                this.lastMaintenanceResetAt = Date.now();
+                this.options.log?.('[agentwire] retry overdue; forcing fresh reconnect');
+                this.reconnectNow();
+                return true;
+            }
+        }
+        return false;
     }
 
     close(): void {
@@ -438,9 +523,14 @@ export class AgentWireStream {
         this.attemptSeq += 1;
         this.clearAttemptTimers();
         this.clearRetryTimer();
-        this.abortController?.abort();
+        const controller = this.abortController;
+        const reader = this.reader;
         this.abortController = null;
         this.reader = null;
+        controller?.abort();
+        if (reader) {
+            try { void reader.cancel().catch(() => undefined); } catch { /* already closed */ }
+        }
         this.schedule(0, undefined, 'connecting');
     }
 
@@ -482,6 +572,10 @@ export class AgentWireStream {
         this.clearAttemptTimers();
         this.attemptSeq += 1;
         const seq = this.attemptSeq;
+        this.attemptStartedAt = Date.now();
+        this.retryDueAt = null;
+        this.lastByteAt = null;
+        this.liveSince = null;
         this.setState('connecting');
         void this.connectOnce(seq);
     }
@@ -499,6 +593,7 @@ export class AgentWireStream {
         if (reason) {
             this.options.log?.(`[agentwire] ${reason}; retrying in ${delayMs}ms`);
         }
+        this.retryDueAt = Date.now() + delayMs;
         this.retryTimer = setTimeout(() => {
             this.retryTimer = null;
             this.beginAttempt();
@@ -682,8 +777,10 @@ export class AgentWireStream {
             const reader = body.getReader();
             this.reader = reader;
             this.serverClosed = false;
+            this.liveSince = Date.now();
+            this.lastByteAt = this.liveSince;
             const parser = new SseParser();
-            const decoder = new TextDecoder();
+            const decoder = new Utf8StreamDecoder();
             this.armReadyTimeout(controller);
             this.armIdleTimeout(controller);
 
@@ -697,11 +794,12 @@ export class AgentWireStream {
                         break;
                     }
                     // Every chunk resets liveness, including comment-only keepalives.
+                    this.lastByteAt = Date.now();
                     this.armIdleTimeout(controller);
                     if (!value) {
                         continue;
                     }
-                    const text = decoder.decode(value, { stream: true });
+                    const text = decoder.decode(value);
                     if (!text) {
                         continue;
                     }
@@ -732,6 +830,7 @@ export class AgentWireStream {
                         if (frame.id && /^\d+$/.test(frame.id)) {
                             this.lastEventId = frame.id;
                         }
+                        this.liveEventAt = Date.now();
 
                         if (frame.event === 'close') {
                             this.serverClosed = true;

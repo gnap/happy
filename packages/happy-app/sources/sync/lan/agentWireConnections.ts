@@ -53,6 +53,9 @@ export type AgentWireStreamLike = {
     start: () => void;
     close: () => void;
     reconnectNow: () => void;
+    /** Foreground liveness check; optional so test doubles can stay minimal. */
+    maintainConnection?: (now?: number) => boolean;
+    getDiagnostics?: () => unknown;
 };
 
 type StreamEntry = {
@@ -142,6 +145,32 @@ export class AgentWireConnections {
         for (const entry of this.streams.values()) {
             entry.stream.reconnectNow();
         }
+    }
+
+    /** Foreground liveness pass for every held AgentWire stream. */
+    maintainConnection(now = Date.now()): void {
+        for (const entry of this.streams.values()) {
+            entry.stream.maintainConnection?.(now);
+        }
+    }
+
+    /** Current stream state for Network Diagnostics. */
+    getDiagnostics(): Array<{
+        sessionId: string;
+        machineId: string;
+        route: DaemonRoute;
+        baseUrl: string;
+        live: boolean;
+        stream: ReturnType<AgentWireStream['getDiagnostics']> | null;
+    }> {
+        return [...this.streams.values()].map((entry) => ({
+            sessionId: entry.target.sessionId,
+            machineId: entry.target.machineId,
+            route: entry.target.route,
+            baseUrl: entry.target.baseUrl,
+            live: entry.live,
+            stream: (entry.stream.getDiagnostics?.() as ReturnType<AgentWireStream['getDiagnostics']> | undefined) ?? null,
+        }));
     }
 
     /** Stop following one session without changing the others. */

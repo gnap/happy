@@ -18,6 +18,7 @@
 import { hmac_sha256 } from '@/encryption/hmac_sha256';
 import { encodeUTF8 } from '@/encryption/text';
 import { encodeBase64 } from '@/encryption/base64';
+import { createTransportFetch } from '@/sync/transport/daemonTransport';
 import type { LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions } from './types';
 
 /** A challenge is worthless once the daemon's nonce expires; don't hang on a wedged host. */
@@ -99,6 +100,8 @@ export async function lanProofFor(machineKey: Uint8Array, nonce: string): Promis
     return encodeBase64(mac, 'base64url');
 }
 
+const transportFetch = createTransportFetch((input, init) => fetch(input, init));
+
 async function request(
     url: string,
     init: RequestInit & { token?: string; timeoutMs?: number } = {}
@@ -107,7 +110,7 @@ async function request(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
     try {
-        return await fetch(url, {
+        return await transportFetch(url, {
             ...rest,
             signal: controller.signal,
             headers: {

@@ -1,35 +1,39 @@
 #!/usr/bin/env bash
-# Start Metro so devices on the LAN (e.g. the iPad) can reach it, advertising a Bonjour name
-# rather than an address.
+# Start Metro so devices on the LAN (e.g. the iPad) can reach it, advertising this Mac's
+# current LAN IP.
 #
-# Why the name and not the IP: Metro hands the packager hostname back to clients as the address to
-# fetch bundles from, and it is read once, at startup, into the process environment. So after a
-# DHCP lease change (192.168.31.75 -> .231) a device that reaches Metro perfectly well is still
-# told to load from the address that no longer exists — which presents as "the dev client cannot
-# connect" while Metro is completely healthy, and the only fix is restarting Metro. The `.local`
-# name resolves through Bonjour — the same stack the app's own LAN discovery uses — so it survives
-# the address changing.
+# Why the IP and not the Bonjour name: Metro hands the packager hostname back to clients as the
+# address to fetch bundles from, and it is read once, at startup, into the process environment.
+# A `.local` name survives DHCP changes, but not every iOS/dev-client fetch path resolves mDNS,
+# which presents as "the app cannot load the bundle" even while Metro is healthy. Resolve the
+# current address at startup instead; restart Metro after a DHCP change. Set
+# METRO_USE_BONJOUR=1 to opt back into advertising `<host>.local`.
 set -e
 cd "$(dirname "$0")/.."
 
-# Only used for the informational line and as a fallback when no name is available.
 LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
-LAN_HOST="$(scutil --get LocalHostName 2>/dev/null || true)"
-if [ -n "$LAN_HOST" ]; then
-  LAN_HOST="${LAN_HOST}.local"
-else
-  LAN_HOST="$LAN_IP"
+if [ -z "$LAN_IP" ]; then
+  for iface in en0 en1 en2; do
+    LAN_IP=$(ipconfig getifaddr "$iface" 2>/dev/null) && break
+  done
+fi
+LAN_HOST="$LAN_IP"
+if [ "${METRO_USE_BONJOUR:-0}" = "1" ]; then
+  BONJOUR_NAME="$(scutil --get LocalHostName 2>/dev/null || true)"
+  if [ -n "$BONJOUR_NAME" ]; then
+    LAN_HOST="${BONJOUR_NAME}.local"
+  fi
 fi
 
 if [ -z "$LAN_HOST" ]; then
-  echo "Could not determine a Bonjour name or LAN IP to advertise."
+  echo "Could not determine a LAN IP (or Bonjour name) to advertise."
   exit 1
 fi
 
 echo "Metro bundler will advertise: $LAN_HOST"
 echo "Devices should connect to: http://${LAN_HOST}:8081"
 if [ -n "$LAN_IP" ] && [ "$LAN_IP" != "$LAN_HOST" ]; then
-  echo "  (this machine's LAN IP is currently ${LAN_IP} — the name above avoids depending on it)"
+  echo "  (this machine's LAN IP is currently ${LAN_IP}; METRO_USE_BONJOUR=1 opted into the name)"
 fi
 export REACT_NATIVE_PACKAGER_HOSTNAME="$LAN_HOST"
 export APP_ENV=development
