@@ -3497,7 +3497,11 @@ export async function startDaemon(): Promise<void> {
       const agent = enabled.length === 1
         ? enabled[0]
         : codexAuth ? 'codex'
-          : agyAuth || (!agyApi && (compat.agy === true || compat.gemini === true)) ? 'agy'
+          // A multi-harness profile is Agy only with a packaged Agy login, the same rule as the App.
+          // "Gemini-compatible without a Gemini key" used to count too, which made gateway
+          // profiles (LLM Center) probe as Agy accounts. Gateways have no usage source wired up
+          // yet; one authorization per gateway (usage, model filtering) is a planned rework.
+          : agyAuth ? 'agy'
             : (claudeOauth && !claudeBase) || (!claudeApi && (compat.claude === true || enabled.length === 0)) ? 'claude'
               : undefined;
       if (!agent) return null;
