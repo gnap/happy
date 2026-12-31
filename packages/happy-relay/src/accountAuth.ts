@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
 
-export const ACCOUNT_AUTH_NAMESPACES = ['codex', 'agy'] as const;
+export const ACCOUNT_AUTH_NAMESPACES = ['codex', 'agy', 'usage'] as const;
 export type AccountAuthNamespace = (typeof ACCOUNT_AUTH_NAMESPACES)[number];
 
 export const ACCOUNT_AUTH_READ_WINDOW_MS = 60_000;
@@ -38,10 +38,17 @@ const ACCOUNT_AUTH_CONFIG: Record<AccountAuthNamespace, AccountAuthNamespaceConf
         readPrefix: 'happy-agy-auth-v1.get',
         docIdPrefix: 'happy-agy-auth-v1',
     },
+    // Provider usage snapshots: one document per account, written by the elected daemon and
+    // read by every daemon and App. Reuses the same account/daemon wrap and CAS layout.
+    usage: {
+        signingPrefix: 'happy-usage-v1.put',
+        readPrefix: 'happy-usage-v1.get',
+        docIdPrefix: 'happy-usage-v1',
+    },
 };
 
 export function isAccountAuthNamespace(value: unknown): value is AccountAuthNamespace {
-    return value === 'codex' || value === 'agy';
+    return value === 'codex' || value === 'agy' || value === 'usage';
 }
 
 export type AccountAuthWrap = {
