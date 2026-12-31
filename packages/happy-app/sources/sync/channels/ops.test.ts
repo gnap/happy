@@ -181,6 +181,23 @@ describe('sendBatch', () => {
         expect(send).not.toHaveBeenCalled();
     });
 
+    it('falls back to the server when the relay has no writable socket and fallback is allowed', async () => {
+        // The relay read route is still healthy while its live stream retries; the batch still has
+        // to reach the session instead of waiting indefinitely in the outbox.
+        const send = vi.fn();
+        const result = await sendBatch({
+            channel: 'relay',
+            daemon: null,
+            server: transport({ send }),
+            sessionId: 'sess-uid',
+            serverSessionId: 'sess-server',
+            batch,
+            allowServerFallback: true,
+        });
+        expect(result).toEqual({ kind: 'acked', over: 'socket' });
+        expect(send).toHaveBeenCalledWith('message', expect.objectContaining({ sid: 'sess-server' }));
+    });
+
     it('keeps the batch on a daemon channel whose socket refused it', async () => {
         // A refused write is that channel's transport falling over, not an invitation to write
         // somewhere else. The message stays queued and the next resolution decides where it goes.
