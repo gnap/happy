@@ -1168,7 +1168,7 @@ describe('AgentApiSessionStore', () => {
         };
         await expect(store.send(originalBody)).rejects.toBeTruthy();
         const failed = store.getState().pending.find((message) => message.id === 'local-2') as AgentApiPendingMessage | undefined;
-        expect(failed?.localSend).toMatchObject({ status: 'failed', error: 'refused' });
+        expect(failed?.localSend).toMatchObject({ status: 'failed', error: 'refused (HTTP 400)' });
         expect(store.getState().availability).toBe('available');
 
         // Failed sends survive the next snapshot that has not seen them yet.

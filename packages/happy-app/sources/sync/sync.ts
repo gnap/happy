@@ -33,7 +33,6 @@ import {
 } from './iosNativeNetwork';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
-import { HappyHarnessLegacyReadDeferrals, happyHarnessLegacyReadGate } from './agentApi/legacyReadGate';
 import type { MessageMeta } from './typesMessageMeta';
 import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { resolveMessageSmartProfileId } from './smartProfiles';
@@ -764,9 +763,6 @@ class Sync {
         clientVersion: lanClientVersion(),
         onAvailability: (sessionId, availability) => {
             log.log(`[agent-api] session=${sessionId} availability=${availability}`);
-            if (availability !== 'unknown') {
-                this.legacyReadDeferrals.release(sessionId, `agent-api-${availability}`);
-            }
         },
         onUnsupported: (sessionId, reason) => {
             log.log(`[agent-api] session=${sessionId} stream unavailable: ${reason}`);
@@ -776,11 +772,6 @@ class Sync {
     });
     /** Machine ids the relay held in the last named directory this App saw. */
     private relayDirectoryKnownIds = new Set<string>();
-    /** Legacy history reads held while a cold Happy Harness Agent API snapshot is loading. */
-    private legacyReadDeferrals = new HappyHarnessLegacyReadDeferrals(
-        (sessionId) => { this.getMessagesSync(sessionId).invalidate(); },
-        (message) => { log.log(message); },
-    );
     /**
      * The session key each LAN read unwrapped, by session. The live socket is handed entries with
      * no read and no wrapped key around them, so this is the only place it can come from.
@@ -1781,7 +1772,6 @@ class Sync {
             // The one fallback timer follows the screen. A hidden session refreshes when it is
             // opened again, not on a timer of its own.
             this.readScheduler.setVisible(null);
-            this.legacyReadDeferrals.cancel(sessionId);
             this.reconcileAgentWireStreams();
         }
     }
@@ -2558,7 +2548,13 @@ class Sync {
             await controller.send(body);
             return;
         }
-        await this.agentApi.send(sessionId, body, this.agentApiTargetFor(sessionId));
+        const target = this.agentApiTargetFor(sessionId);
+        await this.agentApi.send(
+            sessionId,
+            body,
+            target,
+            target ? undefined : this.describeAgentApiNoTarget(sessionId),
+        );
     }
 
     /**
@@ -4621,7 +4617,6 @@ class Sync {
             clearTimeout(timer);
         }
         this.messageReadDeadlines.clear();
-        this.legacyReadDeferrals.clear();
         for (const timer of this.pushedEntryTimers.values()) {
             clearTimeout(timer);
         }
@@ -5054,46 +5049,19 @@ class Sync {
         return this.serverSessionSeq.get(sessionId) ?? 0;
     }
 
-    /**
-     * Decide whether a cold Happy Harness open should let its Agent API snapshot load before the
-     * legacy history read starts. The timer is the safety net for a controller that never settles;
-     * `onAvailability` releases the read earlier as soon as the Agent API answers.
-     */
-    private shouldDeferLegacyReadForHappyHarness(sessionId: string): boolean {
-        const session = getSession(sessionId);
-        if (!session) return false;
-        const apiState = this.agentApi.getState(sessionId);
-        const pendingQuestionIds = new Set<string>();
-        for (const question of Object.values(apiState?.questions ?? {})) {
-            if (question.status === 'pending') pendingQuestionIds.add(question.id);
-        }
-        const hasLegacyInteraction = Object.keys(session.agentState?.requests ?? {})
-            .some((id) => !pendingQuestionIds.has(id));
-        const legacy = getSessionMessages(sessionId);
-        const decision = happyHarnessLegacyReadGate({
-            flavor: session.metadata?.flavor,
-            hasAgentApiTarget: this.hasAgentApiTarget(sessionId),
-            hasAgentApiSnapshot: apiState?.bootstrap != null,
-            agentApiAvailability: apiState?.availability ?? null,
-            hasLegacyMessages: !!legacy?.isLoaded && legacy.messages.length > 0,
-            hasLegacyInteraction,
-        });
-        if (decision.kind === 'read') return false;
-        return this.legacyReadDeferrals.shouldDefer(sessionId, {
-            reason: decision.reason,
-            timeoutMs: decision.timeoutMs,
-        });
-    }
-
     private fetchMessages = async (sessionId: string) => {
+        const sessionBeforeRead = getSession(sessionId);
+        if (sessionBeforeRead && this.isHappyAgentSession(sessionBeforeRead)) {
+            // Happy Harness history comes from the Agent API; the legacy session log is only
+            // the CLI's durable mirror and must not be read or interpreted here.
+            log.log(`💬 fetchMessages: skipping legacy history for Happy Harness session ${sessionId}`);
+            return;
+        }
         // The cached window first, outside the lock: this is the tap's first frame. The two
         // numbers are logged separately because they answer different questions: hydrate is the
         // tap's time to first content, the total is how long the read behind it took.
         const startedAt = performance.now();
         await this.hydrateSession(sessionId);
-        if (this.shouldDeferLegacyReadForHappyHarness(sessionId)) {
-            return;
-        }
         const hydratedAt = performance.now();
         log.log(`💬 fetchMessages starting for session ${sessionId} - acquiring lock`);
         const lock = this.getSessionMessageLock(sessionId);
@@ -5125,44 +5093,42 @@ class Sync {
                 // A pin is the one exception: it exists to make the daemon path testable, so it must
                 // mean the daemon and nothing else.
                 if (this.preferredChannel(sessionId) !== 'server') {
-                    const served = await this.fetchMessagesViaDaemon(sessionId);
-                    // No silent fallback inside a read: the channel is the resolver's answer,
-                    // and a read that disagrees with it is how one session ended up with two
-                    // current channels (logged as `relay (by-priority)` and `asking the server`
-                    // in the same breath). A failure is reported back to the resolver — the next
-                    // tick resolves to the server explicitly, with the reason on record.
-                    if (served) {
-                        this.daemonSessionUnavailable.delete(sessionId);
-                        log.log(
-                            `💬 fetchMessages completed for ${sessionId} via daemon in ${Math.round(performance.now() - startedAt)}ms` +
-                            ` (hydrate ${Math.round(hydratedAt - startedAt)}ms)`
-                        );
-                        return;
-                    }
-                    if (storage.getState().channelOverride[sessionId] !== undefined) {
-                        // A pin chose this channel deliberately; it is the one place a read must
-                        // not disagree with the selection.
-                        log.log(`📡 fetchMessages: pinned daemon could not serve ${sessionId}; keeping the pin`);
-                        return;
-                    }
-                    if (this.daemonReadOutcome.get(sessionId) === 'absent') {
-                        // The machine answered and has no log for this session: not an address
-                        // failure, but not a usable channel for this row either. Switch this
-                        // session to the server and continue in this same tick, rather than
-                        // leaving the conversation at whatever the cache held (which is what an
-                        // empty history looks like). The verdict expires so a daemon that grows a
-                        // log is retried.
-                        this.daemonSessionUnavailable.set(
-                            sessionId,
-                            Date.now() + Sync.DAEMON_SESSION_ABSENT_TTL_MS,
-                        );
-                        log.log(`📡 fetchMessages: daemon has no log for ${sessionId}; switching this read to the server`);
-                        // Fall through to the server read below.
+                    const skipDaemonUntil = this.daemonHistoryAbsentUntil.get(sessionId) ?? 0;
+                    if (skipDaemonUntil > Date.now()) {
+                        log.log(`📡 fetchMessages: daemon had no local history for ${sessionId}; reading the server copy`);
                     } else {
-                        // Nothing answered there. That is a fact about the address, not about the
-                        // session's channel; keep it and let the next tick try again.
-                        log.log(`📡 fetchMessages: daemon did not answer for ${sessionId}; keeping the session's channel`);
-                        return;
+                        if (skipDaemonUntil > 0) this.daemonHistoryAbsentUntil.delete(sessionId);
+                        const served = await this.fetchMessagesViaDaemon(sessionId);
+                        if (served) {
+                            this.daemonHistoryAbsentUntil.delete(sessionId);
+                            log.log(
+                                `💬 fetchMessages completed for ${sessionId} via daemon in ${Math.round(performance.now() - startedAt)}ms` +
+                                ` (hydrate ${Math.round(hydratedAt - startedAt)}ms)`
+                            );
+                            return;
+                        }
+                        if (storage.getState().channelOverride[sessionId] !== undefined) {
+                            // A pin chose this channel deliberately; it is the one place a read must
+                            // not disagree with the selection.
+                            log.log(`📡 fetchMessages: pinned daemon could not serve ${sessionId}; keeping the pin`);
+                            return;
+                        }
+                        if (this.daemonReadOutcome.get(sessionId) === 'absent') {
+                            // History is data, not transport. Remember only to skip the daemon for
+                            // this legacy read and use the server copy; the session's channel,
+                            // Agent API target and sends stay on the reachable transport.
+                            this.daemonHistoryAbsentUntil.set(
+                                sessionId,
+                                Date.now() + Sync.DAEMON_HISTORY_ABSENT_TTL_MS,
+                            );
+                            log.log(`📡 fetchMessages: daemon has no local history for ${sessionId}; reading the server copy without changing channel`);
+                            // Fall through to the server read below.
+                        } else {
+                            // Nothing answered there. That is a fact about the address, not about the
+                            // session's channel; keep it and let the next tick try again.
+                            log.log(`📡 fetchMessages: daemon did not answer for ${sessionId}; keeping the session's channel`);
+                            return;
+                        }
                     }
                 }
 
@@ -5444,6 +5410,10 @@ class Sync {
      * Called when the user scrolls to the top of the message list.
      */
     fetchOlderMessages = async (sessionId: string, opts?: { force?: boolean }): Promise<void> => {
+        const sessionForRead = getSession(sessionId);
+        if (sessionForRead && this.isHappyAgentSession(sessionForRead)) {
+            return;
+        }
         const stateNow = getSessionMessages(sessionId);
         const preferred = this.preferredChannel(sessionId);
         const pinned = storage.getState().channelOverride[sessionId] !== undefined;
@@ -6289,7 +6259,6 @@ class Sync {
 
             // Clear any cached git status
             gitStatusSync.clearForSession(sessionId);
-            this.legacyReadDeferrals.cancel(sessionId);
             this.messagesSync.delete(sessionId);
             this.sendSync.delete(sessionId);
             this.pendingOutbox.delete(sessionId);
@@ -10124,16 +10093,13 @@ class Sync {
     private channelReasons = new Map<string, string>();
 
     /**
-     * Sessions whose daemon answered "I have no log for this one".
-     *
-     * The daemon is still the session's machine and its route is healthy; that is precisely why
-     * this is per session and time-bounded rather than a machine health failure. While it is set,
-     * the resolver sends the read to the server, which is the durable copy of the same
-     * conversation. The daemon can grow a log later (the process writes one when it starts), so
-     * the verdict expires instead of becoming a permanent pin.
+     * Legacy history reads that should skip the daemon for a while because it answered "no local
+     * history for this session". This is a read-source fallback only: the channel stays the
+     * transport this device can actually use, and Agent API targets/SSE/sends are unaffected.
+     * The verdict expires so a daemon that grows a log is asked again.
      */
-    private daemonSessionUnavailable = new Map<string, number>();
-    private static readonly DAEMON_SESSION_ABSENT_TTL_MS = 30_000;
+    private daemonHistoryAbsentUntil = new Map<string, number>();
+    private static readonly DAEMON_HISTORY_ABSENT_TTL_MS = 30_000;
 
     /**
      * Why the daemon's last read for a session returned nothing.
@@ -10160,7 +10126,7 @@ class Sync {
         const priority = this.channelPriority();
         // The server is a peer channel: these structural answers only fall back to it while it is
         // enabled and in the device's order. With the server switched off, the first enabled
-        // channel is the one that gets to answer (or fail), exactly as in the daemon-absent path.
+        // channel is the one that gets to answer (or fail).
         const fallback: SessionChannel = enabledChannels(priority).server ? 'server' : priority[0];
         const session = getSession(sessionId);
         // A session that never declared the capability is running a build that cannot serve the LAN
@@ -10192,15 +10158,6 @@ class Sync {
         // until that failure ages out. Anything else puts a WiFi icon on a device that never
         // found a daemon on its network.
         const state = storage.getState();
-        const unavailableUntil = this.daemonSessionUnavailable.get(sessionId);
-        if (unavailableUntil !== undefined) {
-            if (unavailableUntil > Date.now()) {
-                // The machine has no log for this session right now. The server holds the same
-                // conversation; asking the daemon again this tick would only repeat the 404.
-                return [fallback, 'daemon-absent'];
-            }
-            this.daemonSessionUnavailable.delete(sessionId);
-        }
         const serverDown = state.socketStatus === 'disconnected' || state.socketStatus === 'error';
         // Which channels could serve this session, from the same rule the header and the badges are
         // drawn from — they used to be worked out separately, and disagreed about the same session.
@@ -11884,6 +11841,24 @@ class Sync {
         };
     }
 
+    /**
+     * Why a Happy Harness send has no Agent API target. Agent API exists only on the daemon
+     * LAN/relay routes, so a session resolved to the server or missing a key/address must say
+     * which condition failed instead of only reporting "No connection to the session".
+     */
+    private describeAgentApiNoTarget(sessionId: string): string {
+        const { channel, reason } = this.describeChannel(sessionId);
+        const session = getSession(sessionId);
+        const machineId = session?.metadata?.machineId;
+        const machineKey = machineId ? this.getMachineKey(machineId) : null;
+        const pinned = storage.getState().channelOverride[sessionId];
+        const driver = this.channelDrivers().find((candidate) => candidate.channel === channel);
+        const endpoint = machineId && driver
+            ? driver.endpoints(machineId, Date.now()).find((candidate) => candidate.kind === 'address')
+            : undefined;
+        return `No connection to the session (channel=${channel}, reason=${reason}, machine=${machineId ? machineId.slice(0, 8) : 'none'}, key=${machineKey ? 'yes' : 'no'}, endpoint=${endpoint ? 'yes' : 'no'}, pinned=${pinned ?? 'no'})`;
+    }
+
     private agentApiTargets(): AgentApiTarget[] {
         return this.agentWireTargets().map((target) => ({
             sessionId: target.sessionId,
@@ -11906,7 +11881,13 @@ class Sync {
     /** Retry one failed Happy Harness local send from the bubble's retry affordance. */
     retryHappyHarnessSend = async (sessionId: string, messageId: string): Promise<boolean> => {
         try {
-            await this.agentApi.retrySend(sessionId, messageId, this.agentApiTargetFor(sessionId));
+            const target = this.agentApiTargetFor(sessionId);
+            await this.agentApi.retrySend(
+                sessionId,
+                messageId,
+                target,
+                target ? undefined : this.describeAgentApiNoTarget(sessionId),
+            );
             return true;
         } catch (error) {
             log.log(`📤 Happy Harness Agent API retry failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
@@ -11937,6 +11918,7 @@ class Sync {
             agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
             subagentId,
             baseUrl: target.baseUrl,
+            route: target.route,
             machineKey: target.machineKey,
             fetchImpl: agentWireStreamingFetch(),
             getToken: getLanCredential,

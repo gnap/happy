@@ -19,6 +19,8 @@ export type AgentApiSessionTarget = {
     /** Optional child agent id; routes use the parent session id with `?subagent=` reads. */
     subagentId?: string;
     baseUrl: string;
+    /** Resolved daemon route (lan/relay), kept for error diagnostics. */
+    route?: string;
     machineKey: Uint8Array;
     fetchImpl: AgentApiFetch;
     getToken: (baseUrl: string, machineKey: Uint8Array) => Promise<{ token: string }>;
@@ -42,6 +44,7 @@ export type AgentApiSessionControllerOptions = {
 function clientOptionsFor(target: AgentApiSessionTarget): AgentApiClientOptions {
     return {
         baseUrl: target.baseUrl,
+        ...(target.route ? { route: target.route } : {}),
         machineKey: target.machineKey,
         ...(target.subagentId ? { subagentId: target.subagentId } : {}),
         fetchImpl: target.fetchImpl,
@@ -518,6 +521,7 @@ export class AgentApiSessions {
                 sessionId: target.sessionId,
                 agentId: target.agentId ?? target.sessionId,
                 baseUrl: target.baseUrl,
+                ...(target.route ? { route: target.route } : {}),
                 machineKey: target.machineKey,
                 fetchImpl: this.deps.fetchImpl,
                 getToken: this.deps.getToken,
@@ -607,6 +611,7 @@ export class AgentApiSessions {
         sessionId: string,
         body: AgentApiSendBody,
         target?: AgentApiTarget | null,
+        noTargetMessage?: string,
     ): Promise<AgentWireMessage | null> {
         const active = this.active.get(sessionId)?.controller;
         if (active) return await active.send(body);
@@ -615,15 +620,17 @@ export class AgentApiSessions {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
         if (!target) {
-            const next = createFailedPendingSendState(state, body, 'No connection to the session');
+            const message = noTargetMessage ?? 'No connection to the session';
+            const next = createFailedPendingSendState(state, body, message);
             this.replaceRetainedState(sessionId, next, `detached:${sessionId}`);
-            throw new AgentApiError('No connection to the session', 'network');
+            throw new AgentApiError(message, 'network');
         }
         const agentId = target.agentId ?? target.sessionId;
         const client = new HappyAgentApiClient(clientOptionsFor({
             sessionId: target.sessionId,
             agentId,
             baseUrl: target.baseUrl,
+            ...(target.route ? { route: target.route } : {}),
             machineKey: target.machineKey,
             fetchImpl: this.deps.fetchImpl,
             getToken: this.deps.getToken,
@@ -653,6 +660,7 @@ export class AgentApiSessions {
         sessionId: string,
         messageId: string,
         target?: AgentApiTarget | null,
+        noTargetMessage?: string,
     ): Promise<AgentWireMessage | null> {
         const active = this.active.get(sessionId)?.controller;
         if (active) return await active.retrySend(messageId);
@@ -660,7 +668,7 @@ export class AgentApiSessions {
         const pending = state?.pending.find((message) => message.id === messageId) as AgentApiPendingMessage | undefined;
         if (!state || !pending || pending.localSend?.status !== 'failed') return null;
         const body = sendBodyFromPendingMessage(pending);
-        return await this.send(sessionId, body, target);
+        return await this.send(sessionId, body, target, noTargetMessage);
     }
 
     activeSessionIds(): string[] {

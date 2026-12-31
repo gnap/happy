@@ -109,11 +109,45 @@ describe('HappyAgentApiClient', () => {
         await expect(unsupported.client.bootstrap('agent-1')).rejects.toMatchObject({
             code: 'unsupported',
             status: 404,
+            message: 'no such route (HTTP 404)',
         });
 
         const malformed = makeClient(vi.fn(async () => new Response(JSON.stringify({ ready: 'yes' }), { status: 200 })) as unknown as AgentApiFetch);
         await expect(malformed.client.health()).rejects.toBeInstanceOf(AgentApiError);
         await expect(malformed.client.health()).rejects.toMatchObject({ code: 'invalid' });
+    });
+
+    it('adds HTTP status, route and request context to failure messages', async () => {
+        const refused = makeClient(
+            vi.fn(async () => new Response(JSON.stringify({ error: 'upstream failed' }), { status: 502 })) as unknown as AgentApiFetch,
+            { route: 'relay' },
+        );
+        await expect(refused.client.send('agent-1', { text: 'hello' })).rejects.toMatchObject({
+            code: 'http',
+            status: 502,
+            message: 'upstream failed (HTTP 502)',
+        });
+
+        const offline = makeClient(
+            vi.fn(async () => { throw new Error('relay hub is not connected'); }) as unknown as AgentApiFetch,
+            { route: 'relay' },
+        );
+        await expect(offline.client.send('agent-1', { text: 'hello' })).rejects.toMatchObject({
+            code: 'network',
+            message: 'network: relay hub is not connected (POST /v0/agents/agent-1/send, route=relay)',
+        });
+
+        const authFailure = makeClient(
+            vi.fn(async () => new Response('{}')) as unknown as AgentApiFetch,
+            {
+                route: 'lan',
+                getToken: vi.fn(async () => { throw new Error('challenge failed'); }),
+            },
+        );
+        await expect(authFailure.client.send('agent-1', { text: 'hello' })).rejects.toMatchObject({
+            code: 'network',
+            message: 'auth: challenge failed (POST /v0/agents/agent-1/send, route=lan)',
+        });
     });
 
     it('reads a child agent snapshot with the subagent query parameter', async () => {
