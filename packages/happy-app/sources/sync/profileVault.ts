@@ -25,12 +25,23 @@ export type VaultProfile = {
     proxyViaRelay?: boolean;
 };
 
+export type VaultSmartProfileGroup = {
+    id: string;
+    name: string;
+    harness?: string;
+    memberProfileIds: string[];
+    strategy?: 'priority';
+    enabled?: boolean;
+};
+
 export type VaultPayload = {
     schema: 1;
     vaultId: string;
     version: number;
     sourceSettingsVersion: number;
     profiles: VaultProfile[];
+    /** Optional Smart Profile groups; additive for older daemons. */
+    smartProfiles?: VaultSmartProfileGroup[];
     /** Daemon tag -> vault public key the wraps were built for; lets republish be idempotent. */
     machineKeys?: Record<string, string>;
     publishedAt: number;
@@ -166,6 +177,7 @@ export function profileSnapshot(profiles: readonly AIBackendProfile[]): VaultPro
 
 export type BuildVaultSnapshotOptions = {
     profiles: readonly AIBackendProfile[];
+    smartProfiles?: readonly VaultSmartProfileGroup[];
     settingsVersion: number;
     accountSigningSecret: Uint8Array;
     accountBoxPublicKey: Uint8Array;
@@ -209,6 +221,9 @@ export async function buildVaultSnapshot(
         version,
         sourceSettingsVersion: options.settingsVersion,
         profiles,
+        ...(options.smartProfiles && options.smartProfiles.length > 0
+            ? { smartProfiles: options.smartProfiles.map((group) => ({ ...group, memberProfileIds: [...group.memberProfileIds] })) }
+            : {}),
         machineKeys,
         publishedAt: now,
     };

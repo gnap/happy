@@ -30,6 +30,14 @@ export function initialProfileIdFromEnv(): string | undefined {
     return value ? value : undefined;
 }
 
+/** The Smart Profile group the daemon selected for this session at spawn. */
+export const INITIAL_SMART_PROFILE_ENV = 'HAPPY_INITIAL_SMART_PROFILE_ID';
+
+export function initialSmartProfileIdFromEnv(): string | undefined {
+    const value = process.env[INITIAL_SMART_PROFILE_ENV]?.trim();
+    return value ? value : undefined;
+}
+
 export function isProfileManagedEnvKey(key: string): boolean {
     return PROFILE_MANAGED_PREFIXES.some((prefix) => key.startsWith(prefix));
 }

@@ -4,7 +4,7 @@ import { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { getUserMessageText } from '@/api/types';
 import type { UserMessage, Metadata } from '@/api/types';
-import type { AgentMessage, StartSessionResult } from '@/agent/core';
+import type { AgentBackend, AgentMessage, StartSessionResult } from '@/agent/core';
 import { AcpBackend, type AcpPermissionHandler } from './AcpBackend';
 import { AcpCursorBackend } from './AcpCursorBackend';
 import { DefaultTransport } from '@/agent/transport';
@@ -46,6 +46,8 @@ import {
 } from '@/utils/profileEnv';
 import { readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from './profileAgyAuth';
 import { ensureFreshAgyAuth, materializeAgyAuthForSession } from './agyAuthStore';
+import { readAcpSessionRef, writeAcpSessionRef } from './sessionRef';
+import { initialLegacySmartProfileId, isLegacySmartProfileAutoTurn, resolveLegacySmartProfileSelection } from '@/smartProfile/legacy';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import {
@@ -307,6 +309,10 @@ type AcpSwitchMode = {
   /** Profile fields only when this message states them. */
   profileId?: string | null;
   profileIdProvided?: boolean;
+  smartProfileId?: string | null;
+  smartProfileIdProvided?: boolean;
+  smartProfileTier?: string | null;
+  smartProfileSelectionMode?: 'human' | 'auto';
   profileEnvironmentVariables?: Record<string, string>;
   profileEnvFallback?: boolean;
   profileProxyViaRelay?: boolean;
@@ -644,6 +650,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   // reconnect to the same server session instead of creating a new one.
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
   connectionState.setBackend(opts.agentName);
+  let currentSmartProfileId: string | null = initialLegacySmartProfileId();
 
   // The environment the daemon gave this process is the baseline a cleared profile returns to,
   // and the snapshot the first message is compared against (the App resends the active profile).
@@ -1121,6 +1128,13 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   let backend = opts.backend ?? backendFactory();
 
+  /** Only Agy needs ACP resume in the first rollout; other ACP runners keep starting fresh. */
+  const canResumeAcpSession = isAntigravity;
+  const persistAcpSession = canResumeAcpSession && opts.startedBy === 'daemon';
+  const persistedAcpSessionId = persistAcpSession
+    ? readAcpSessionRef(configuration.happyHomeDir, sessionTag, opts.agentName)
+    : null;
+
   let thinking = false;
   let acpSessionId: string | null = null;
   let shouldExit = false;
@@ -1129,6 +1143,25 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let abortController = new AbortController();
   let pendingTurn: PendingTurn | null = null;
   let memoryPreambleSent = false;
+
+  const rememberAcpSessionId = (sessionId: string | null): void => {
+    acpSessionId = sessionId;
+    if (persistAcpSession && sessionId) {
+      writeAcpSessionRef(configuration.happyHomeDir, sessionTag, opts.agentName, sessionId);
+    }
+  };
+
+  const startBackendSessionWithResume = async (
+    target: AgentBackend,
+    resumeSessionId: string | null,
+  ): Promise<StartSessionResult> => {
+    if (canResumeAcpSession && resumeSessionId) {
+      const resumed = await target.startSession(undefined, { resumeSessionId });
+      logger.debug(`[${opts.agentName}] Resumed ACP session ${resumed.sessionId}`);
+      return resumed;
+    }
+    return target.startSession();
+  };
 
   const clearPendingTurn = (error?: Error) => {
     if (!pendingTurn) {
@@ -1569,10 +1602,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   backend.onMessage(onBackendMessage);
 
-  /** Replace the managed ACP backend with a fresh process and start its session. */
-  const replaceBackend = async (reason: string): Promise<void> => {
+  /** Replace the managed ACP backend with a fresh process and start/resume its session. */
+  const replaceBackend = async (
+    reason: string,
+    options?: { allowFallbackToNew?: boolean },
+  ): Promise<void> => {
     antigravityBackgroundTasks?.clear();
     backend.offMessage?.(onBackendMessage);
+    const resumeId = canResumeAcpSession ? acpSessionId : null;
     try {
       await backend.dispose();
     } catch (error) {
@@ -1580,10 +1617,69 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
     backend = backendFactory();
     backend.onMessage(onBackendMessage);
-    const restarted = await backend.startSession();
-    acpSessionId = restarted.sessionId;
+    let restarted: StartSessionResult;
+    try {
+      restarted = await startBackendSessionWithResume(backend, resumeId);
+    } catch (error) {
+      if (!resumeId || options?.allowFallbackToNew === false) {
+        throw error;
+      }
+      logger.debug(`[${opts.agentName}] ACP session resume failed after restart; starting fresh: ${error instanceof Error ? error.message : String(error)}`);
+      try {
+        await backend.dispose();
+      } catch { /* ignore dispose errors */ }
+      backend = backendFactory();
+      backend.onMessage(onBackendMessage);
+      restarted = await backend.startSession();
+    }
+    rememberAcpSessionId(restarted.sessionId);
     memoryPreambleSent = false;
-    logger.debug(`[${opts.agentName}] Backend started (${reason}) (new session: ${acpSessionId})`);
+    logger.debug(`[${opts.agentName}] Backend started (${reason}) (session: ${acpSessionId})`);
+  };
+
+  /**
+   * Start a replacement backend beside the old one and only swap after the new session is
+   * ready. A failed resume/profile switch keeps the old backend and context intact, which is
+   * what makes Agy member switching live-preserving instead of destructive.
+   */
+  const restartBackendTransactional = async (reason: string): Promise<void> => {
+    const previousBackend = backend;
+    const previousSessionId = acpSessionId;
+    const nextBackend = backendFactory();
+    const buffered: AgentMessage[] = [];
+    const capture = (message: AgentMessage) => {
+      buffered.push(message);
+    };
+    nextBackend.onMessage(capture);
+    try {
+      const restarted = await startBackendSessionWithResume(
+        nextBackend,
+        canResumeAcpSession ? previousSessionId : null,
+      );
+      nextBackend.offMessage?.(capture);
+      antigravityBackgroundTasks?.clear();
+      try {
+        previousBackend.offMessage?.(onBackendMessage);
+        await previousBackend.dispose();
+      } catch (error) {
+        logger.debug(`[${opts.agentName}] Failed to dispose previous backend for ${reason}:`, error);
+      }
+      backend = nextBackend;
+      backend.onMessage(onBackendMessage);
+      rememberAcpSessionId(restarted.sessionId);
+      memoryPreambleSent = false;
+      for (const message of buffered) {
+        onBackendMessage(message);
+      }
+      logger.debug(`[${opts.agentName}] Backend replaced (${reason}) (session: ${acpSessionId})`);
+    } catch (error) {
+      nextBackend.offMessage?.(capture);
+      try {
+        await nextBackend.dispose();
+      } catch { /* best-effort cleanup of the failed replacement */ }
+      acpSessionId = previousSessionId;
+      throw error;
+    }
   };
 
   /**
@@ -1595,9 +1691,56 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
    * repeats the active profile on every message) does not restart anything.
    */
   const applyProfileChangeIfNeeded = async (mode: AcpSwitchMode): Promise<void> => {
+    const previousProfileId = currentProfileId;
+    const previousProfileEnv = { ...currentProfileEnv };
+    const previousViaRelay = currentViaRelay;
+    const previousSmartProfileId = currentSmartProfileId;
+    const previousMetadataProfileId = metadata.profileId;
+    const previousMetadataSmartProfileId = metadata.currentSmartProfileId;
+
+    const smartProfileProvided = mode.smartProfileIdProvided === true;
+    const rawSmartProfileId = mode.smartProfileId ?? null;
+    let smartProfileChanged = false;
+    if (smartProfileProvided && typeof rawSmartProfileId === 'string' && rawSmartProfileId.trim().length > 0) {
+      const selection = await resolveLegacySmartProfileSelection(rawSmartProfileId, {
+        harness: isAntigravity ? 'agy' : opts.agentName,
+        tier: mode.smartProfileTier ?? mode.model ?? null,
+        currentProfileId: currentProfileId ?? null,
+        mode: mode.smartProfileSelectionMode ?? 'human',
+      });
+      if (!selection) {
+        throw new Error(`Smart Profile group ${rawSmartProfileId} has no available member`);
+      }
+      mode = {
+        ...mode,
+        profileId: selection.profile.id,
+        profileIdProvided: true,
+        profileEnvFallback: true,
+        profileEnvironmentVariables: selection.profile.environmentVariables,
+        ...(selection.profile.proxyViaRelay !== undefined || mode.profileProxyViaRelay !== undefined
+          ? { profileProxyViaRelay: selection.profile.proxyViaRelay ?? mode.profileProxyViaRelay }
+          : {}),
+      };
+      if (currentSmartProfileId !== selection.groupId) {
+        currentSmartProfileId = selection.groupId;
+        smartProfileChanged = true;
+      }
+    } else if (smartProfileProvided) {
+      if (currentSmartProfileId !== null) {
+        currentSmartProfileId = null;
+        smartProfileChanged = true;
+      }
+    } else if (currentSmartProfileId !== null && mode.profileIdProvided === true) {
+      const explicitProfileId = mode.profileId ?? null;
+      if (explicitProfileId !== currentProfileId) {
+        currentSmartProfileId = null;
+        smartProfileChanged = true;
+      }
+    }
+
     const profileIdProvided = mode.profileIdProvided === true;
     const relayProvided = typeof mode.profileProxyViaRelay === 'boolean';
-    if (!profileIdProvided && mode.profileEnvironmentVariables === undefined && !relayProvided && !backendNeedsStart) {
+    if (!smartProfileProvided && !profileIdProvided && mode.profileEnvironmentVariables === undefined && !relayProvided && !backendNeedsStart) {
       reassertNetworkProxy();
       return;
     }
@@ -1671,7 +1814,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       currentViaRelay = nextViaRelay;
     }
 
-    if (profileIdProvided && messageProfileId !== currentProfileId) {
+    const profileIdentityChanged = profileIdProvided && messageProfileId !== currentProfileId;
+    if (profileIdentityChanged) {
       currentProfileId = messageProfileId ?? null;
       // Keep the live metadata snapshot and the child environment in step with the switch:
       // the periodic daemon report, socket hello and any backend process must see the new
@@ -1685,20 +1829,67 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         delete process.env.HAPPY_INITIAL_PROFILE_ID;
         delete currentProfileEnv.HAPPY_INITIAL_PROFILE_ID;
       }
+    }
+    if (smartProfileChanged) {
+      metadata.currentSmartProfileId = currentSmartProfileId;
+      daemonMetadata.currentSmartProfileId = currentSmartProfileId;
+      if (currentSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+      else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+    }
+    if (profileIdentityChanged || smartProfileChanged) {
       process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
       session.updateMetadata((currentMetadata) => ({
         ...currentMetadata,
         profileId: currentProfileId,
-      })).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist profileId to session metadata`, error));
+        currentSmartProfileId: currentSmartProfileId ?? null,
+      })).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist profile/smart profile to session metadata`, error));
       reportSessionToDaemon(session.sessionId);
     }
 
-    if (envChanged || viaRelayChanged || backendNeedsStart) {
-      await configureAntigravityAuth();
-      if (!opts.backend) {
-        logger.debug(`[${opts.agentName}] ${envChanged || viaRelayChanged ? 'Profile changed' : 'Backend start'} (${currentProfileId ?? 'none'}), restarting ACP backend`);
-        await replaceBackend(envChanged || viaRelayChanged ? 'profile change' : 'session start');
-        backendNeedsStart = false;
+    const needsBackendRestart = envChanged || viaRelayChanged || backendNeedsStart;
+    if (needsBackendRestart) {
+      try {
+        await configureAntigravityAuth();
+        if (!opts.backend) {
+          const reason = envChanged || viaRelayChanged ? 'profile change' : 'session start';
+          logger.debug(`[${opts.agentName}] ${envChanged || viaRelayChanged ? 'Profile changed' : 'Backend start'} (${currentProfileId ?? 'none'}), restarting ACP backend`);
+          await restartBackendTransactional(reason);
+          backendNeedsStart = false;
+        }
+      } catch (error) {
+        // A failed resume/profile switch rolls back to the old member and its environment. The
+        // old backend was never disposed by the transactional path, so the conversation survives.
+        logger.debug(`[${opts.agentName}] Backend switch failed; rolling back profile state:`, error);
+        currentProfileId = previousProfileId;
+        currentProfileEnv = { ...previousProfileEnv };
+        currentViaRelay = previousViaRelay;
+        currentSmartProfileId = previousSmartProfileId;
+        metadata.profileId = previousMetadataProfileId;
+        metadata.currentSmartProfileId = previousMetadataSmartProfileId;
+        daemonMetadata.profileId = previousMetadataProfileId;
+        daemonMetadata.currentSmartProfileId = previousMetadataSmartProfileId;
+        await resetNetworkProxyPolicy().catch(() => {});
+        applyProfileEnvToProcess({ ...previousProfileEnv });
+        if (previousProfileId) {
+          process.env.HAPPY_INITIAL_PROFILE_ID = previousProfileId;
+          currentProfileEnv.HAPPY_INITIAL_PROFILE_ID = previousProfileId;
+        } else {
+          delete process.env.HAPPY_INITIAL_PROFILE_ID;
+          delete currentProfileEnv.HAPPY_INITIAL_PROFILE_ID;
+        }
+        if (previousSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = previousSmartProfileId;
+        else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+        process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
+        if (isAntigravity) {
+          try { await configureAntigravityAuth(); } catch { /* best-effort credential restore */ }
+        }
+        session.updateMetadata((currentMetadata) => ({
+          ...currentMetadata,
+          profileId: currentProfileId,
+          currentSmartProfileId: currentSmartProfileId ?? null,
+        })).catch(() => {});
+        reportSessionToDaemon(session.sessionId);
+        throw error;
       }
     }
     reassertNetworkProxy();
@@ -1727,12 +1918,23 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[${opts.agentName}] Requested ACP effort: ${currentEffort ?? 'null'}`);
     }
 
-    const metaProfileIdProvided = message.meta !== undefined
+    const metaSmartProfileProvided = message.meta !== undefined
+      && Object.prototype.hasOwnProperty.call(message.meta, 'smartProfileId');
+    const metaSmartProfileId = metaSmartProfileProvided
+      ? ((message.meta as { smartProfileId?: string | null }).smartProfileId ?? null)
+      : undefined;
+    const smartGroupSelected = typeof metaSmartProfileId === 'string' && metaSmartProfileId.trim().length > 0;
+    // A Smart Profile group is authoritative over the legacy concrete profile fields on the same
+    // message; the daemon resolves the member. Explicit null exits the group and lets any concrete
+    // profile fields apply.
+    const metaProfileIdProvided = !smartGroupSelected
+      && message.meta !== undefined
       && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
     const metaProfileId = metaProfileIdProvided
       ? ((message.meta as { profileId?: string | null }).profileId ?? null)
       : undefined;
-    const metaProfileEnv = message.meta?.environmentVariables
+    const metaProfileEnv = !smartGroupSelected
+      && message.meta?.environmentVariables
       && Object.keys(message.meta.environmentVariables).length > 0
       ? message.meta.environmentVariables
       : undefined;
@@ -1744,6 +1946,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       model: currentModel,
       effort: currentEffort,
       ...(metaProfileIdProvided ? { profileId: metaProfileId ?? null, profileIdProvided: true } : {}),
+      ...(metaSmartProfileProvided ? {
+        smartProfileId: typeof metaSmartProfileId === 'string' ? metaSmartProfileId : null,
+        smartProfileIdProvided: true,
+        smartProfileTier: currentModel ?? null,
+        smartProfileSelectionMode: isLegacySmartProfileAutoTurn(message.meta as Record<string, unknown> | undefined)
+          ? 'auto'
+          : 'human',
+      } : {}),
       ...(metaProfileEnv ? { profileEnvironmentVariables: metaProfileEnv } : {}),
       ...(message.meta?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(metaProxyViaRelay !== undefined ? { profileProxyViaRelay: metaProxyViaRelay } : {}),
@@ -1816,17 +2026,35 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   try {
     let started: StartSessionResult | null = null;
+    let initialStartError: unknown = null;
     try {
-      started = await backend.startSession();
+      started = await startBackendSessionWithResume(backend, persistedAcpSessionId);
     } catch (error) {
+      initialStartError = error;
+      if (persistedAcpSessionId) {
+        logger.debug(`[${opts.agentName}] Persisted ACP session resume failed; starting fresh: ${error instanceof Error ? error.message : String(error)}`);
+        try {
+          await backend.dispose();
+        } catch { /* ignore dispose errors */ }
+        backend = backendFactory();
+        backend.onMessage(onBackendMessage);
+        try {
+          started = await backend.startSession();
+          initialStartError = null;
+        } catch (freshError) {
+          initialStartError = freshError;
+        }
+      }
+    }
+    if (!started && initialStartError) {
       if (!isAntigravity || opts.backend) {
-        throw error;
+        throw initialStartError;
       }
       // Antigravity requires its profile credential during ACP `session/new`, while the App
       // applies a profile with the next message. Keep the Happy session process alive so that
       // message reaches applyProfileChangeIfNeeded and starts the managed ACP backend, instead
       // of exiting before the only process able to receive the profile exists.
-      logger.debug(`[${opts.agentName}] Initial ACP backend could not start (${error instanceof Error ? error.message : String(error)}); waiting for a message`);
+      logger.debug(`[${opts.agentName}] Initial ACP backend could not start (${initialStartError instanceof Error ? initialStartError.message : String(initialStartError)}); waiting for a message`);
       backendNeedsStart = true;
       shouldExit = false;
       backend.offMessage?.(onBackendMessage);
@@ -1839,7 +2067,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       backend.onMessage(onBackendMessage);
     }
     if (started) {
-      acpSessionId = started.sessionId;
+      rememberAcpSessionId(started.sessionId);
 
       if (opts.agentName === 'cursor') {
         // Modes come from session/new response (agent/plan/ask); no need to hardcode here.
@@ -1966,17 +2194,12 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
             bridgeAdapter?.turnFailed(bridgeTurn.msgId, `${opts.agentName} turn cancelled`);
           }
           try {
-            backend.offMessage?.(onBackendMessage);
-            await backend.dispose();
-          } catch { /* ignore dispose errors */ }
-          backend = backendFactory();
-          backend.onMessage(onBackendMessage);
-          const restarted = await backend.startSession();
-          acpSessionId = restarted.sessionId;
-          // A fresh ACP session has no memory instructions from the previous one.
-          memoryPreambleSent = false;
+            await replaceBackend('cancellation', { allowFallbackToNew: true });
+          } catch (restartError) {
+            logger.debug(`[${opts.agentName}] Failed to restart backend after cancellation:`, restartError);
+          }
           session.sendSessionEvent({ type: 'ready' });
-          logAcp('muted', `Backend restarted after cancellation (new session: ${acpSessionId})`);
+          logAcp('muted', `Backend restarted after cancellation (session: ${acpSessionId})`);
           continue;
         }
         antigravityBackgroundTasks?.clear();

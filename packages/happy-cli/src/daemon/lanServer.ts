@@ -2303,6 +2303,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       expect?: unknown;
       generation?: unknown;
       profileId?: unknown;
+      smartProfileId?: unknown;
+      smartProfileTier?: unknown;
       profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
@@ -2317,6 +2319,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       : undefined;
     const profileId = typeof body?.profileId === 'string' || body?.profileId === null
       ? body.profileId as string | null
+      : undefined;
+    const smartProfileId = typeof body?.smartProfileId === 'string' || body?.smartProfileId === null
+      ? body.smartProfileId as string | null
+      : undefined;
+    const smartProfileTier = typeof body?.smartProfileTier === 'string' || body?.smartProfileTier === null
+      ? body.smartProfileTier as string | null
       : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
@@ -2333,9 +2341,11 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       requested,
       generation,
       expectAccepted ? 'accept' : 'wait',
-      profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+      profileId !== undefined || smartProfileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
         ? {
             ...(profileId !== undefined ? { profileId } : {}),
+            ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+            ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
             ...(environmentVariables !== undefined ? { environmentVariables } : {}),
             ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
             ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
@@ -2366,6 +2376,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       token?: unknown;
       agent?: unknown;
       profileId?: unknown;
+      smartProfileId?: unknown;
+      smartProfileTier?: unknown;
       profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
@@ -2394,6 +2406,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const profileId = typeof body?.profileId === 'string' || body?.profileId === null
       ? body.profileId as string | null
       : undefined;
+    const smartProfileId = typeof body?.smartProfileId === 'string' || body?.smartProfileId === null
+      ? body.smartProfileId as string | null
+      : undefined;
+    const smartProfileTier = typeof body?.smartProfileTier === 'string' || body?.smartProfileTier === null
+      ? body.smartProfileTier as string | null
+      : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
           Object.entries(body.environmentVariables as Record<string, unknown>)
@@ -2411,6 +2429,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ...(typeof body?.token === 'string' ? { token: body.token } : {}),
       ...(agent ? { agent } : {}),
       ...(profileId !== undefined ? { profileId } : {}),
+      ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+      ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
       ...(body?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(environmentVariables ? { environmentVariables: environmentVariables as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['environmentVariables']> } : {}),
       ...(typeof body?.proxyViaRelay === 'boolean' ? { proxyViaRelay: body.proxyViaRelay } : {}),

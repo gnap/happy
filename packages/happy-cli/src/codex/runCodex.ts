@@ -50,6 +50,7 @@ import { isPermissionMode } from '@/claude/utils/permissionMode';
 import { resolveCodexExecutionPolicy, shouldAutoApproveCodexApproval } from './executionPolicy';
 import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, resetNetworkProxyPolicy } from '@/utils/networkProxy';
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
+import { initialLegacySmartProfileId, isLegacySmartProfileAutoTurn, LegacySmartProfileError, resolveLegacySmartProfileSelection } from '@/smartProfile/legacy';
 import { createEnvelope } from '@slopus/happy-wire';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
 import { CODEX_SLASH_COMMANDS, codexGoalSetStatus, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, shouldClearGoalBeforeSet, type CodexGoalCommand, type CodexGoalView } from './goal';
@@ -525,6 +526,7 @@ export async function runCodex(opts: {
      * bare with no route and no credential.
      */
     let currentProfileId: string | null | undefined = initialProfileIdFromEnv();
+    let currentSmartProfileId: string | null = initialLegacySmartProfileId();
 
     /**
      * The session's side of the Claude ↔ Codex bridge. Declared here so the cleanup paths, which
@@ -570,19 +572,96 @@ export async function runCodex(opts: {
 
     let handleUserMessage: ((message: UserMessage) => void) | null = null;
     handleUserMessage = (message) => {
+        // Smart Profile selection runs at the start of the turn, before the concrete profile
+        // env is applied. Absent smartProfileId keeps the legacy concrete-profile rules.
+        const smartProfileProvided = message.meta !== undefined
+            && Object.prototype.hasOwnProperty.call(message.meta, 'smartProfileId');
+        const rawSmartProfileId = smartProfileProvided
+            ? (message.meta as { smartProfileId?: string | null }).smartProfileId
+            : undefined;
+        const smartGroupMessage = typeof rawSmartProfileId === 'string' && rawSmartProfileId.trim().length > 0;
         const profileEnv = message.meta?.environmentVariables as Record<string, string> | undefined;
-        if (profileEnv) {
+        if (profileEnv && !smartGroupMessage) {
             pendingProfileEnv = profileEnv;
         }
         // The relay switch is a profile statement too; a profile with no SOCKS5 hop still routes
-        // everything through the relay when it is on.
-        if (typeof message.meta?.proxyViaRelay === 'boolean') {
+        // everything through the relay when it is on. A Smart Profile message resolves its own.
+        if (typeof message.meta?.proxyViaRelay === 'boolean' && !smartGroupMessage) {
             pendingProxyViaRelay = message.meta.proxyViaRelay;
         }
+        if (smartProfileProvided && !smartGroupMessage) {
+            // Explicit null / empty string: leave the group and keep the current concrete profile
+            // unless this message also names another one below.
+            if (currentSmartProfileId !== null) {
+                currentSmartProfileId = null;
+                metadata.currentSmartProfileId = null;
+                delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+                void session.updateMetadata((metadata) => ({
+                    ...metadata,
+                    currentSmartProfileId: null,
+                })).catch((error) => logger.debug('[Codex] Failed to clear currentSmartProfileId', error));
+                reportToDaemon();
+            }
+        }
+
         // An absent profileId means "keep the current profile"; an explicit null means "cleared".
         const profileIdProvided = message.meta !== undefined
             && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
-        if (profileIdProvided) {
+        if (!smartGroupMessage && profileIdProvided && currentSmartProfileId !== null) {
+            const messageProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
+            if (messageProfileId !== currentProfileId) {
+                currentSmartProfileId = null;
+                metadata.currentSmartProfileId = null;
+                delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+                void session.updateMetadata((metadata) => ({
+                    ...metadata,
+                    currentSmartProfileId: null,
+                })).catch((error) => logger.debug('[Codex] Failed to clear currentSmartProfileId', error));
+                reportToDaemon();
+            }
+        }
+
+        if (smartGroupMessage) {
+            const smartGroupId = rawSmartProfileId!.trim();
+            const tier = typeof message.meta?.model === 'string'
+                ? message.meta.model
+                : (currentModel ?? null);
+            const selectionMode = isLegacySmartProfileAutoTurn(message.meta as Record<string, unknown> | undefined)
+                ? 'auto'
+                : 'human';
+            pendingProfileResolution = (pendingProfileResolution ?? Promise.resolve())
+                .then(async () => {
+                    const selection = await resolveLegacySmartProfileSelection(smartGroupId, {
+                        harness: 'codex',
+                        tier,
+                        currentProfileId: currentProfileId ?? null,
+                        mode: selectionMode,
+                    });
+                    if (!selection) {
+                        throw new LegacySmartProfileError(smartGroupId, `Smart Profile group ${smartGroupId} has no available member`);
+                    }
+                    const changed = selection.profile.id !== currentProfileId
+                        || selection.groupId !== currentSmartProfileId;
+                    currentProfileId = selection.profile.id;
+                    currentSmartProfileId = selection.groupId;
+                    metadata.profileId = currentProfileId;
+                    metadata.currentSmartProfileId = currentSmartProfileId;
+                    pendingProfileEnv = selection.profile.environmentVariables;
+                    if (selection.profile.proxyViaRelay !== undefined) {
+                        pendingProxyViaRelay = selection.profile.proxyViaRelay;
+                    }
+                    process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                    process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+                    if (changed) {
+                        void session.updateMetadata((metadata) => ({
+                            ...metadata,
+                            profileId: currentProfileId ?? null,
+                            currentSmartProfileId: currentSmartProfileId ?? null,
+                        })).catch((error) => logger.debug('[Codex] Failed to persist Smart Profile selection', error));
+                        reportToDaemon();
+                    }
+                });
+        } else if (profileIdProvided) {
             const messageProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
             if (messageProfileId !== currentProfileId) {
                 currentProfileId = messageProfileId;
@@ -2064,6 +2143,10 @@ export async function runCodex(opts: {
                     // Abort cancels the current task/inference but keeps the Codex session alive.
                     // Do not clear session state here; the next user message should continue on the
                     // existing session if possible.
+                } else if (error instanceof LegacySmartProfileError) {
+                    const message = `Smart Profile failed: ${error.message}`;
+                    messageBuffer.addMessage(message, 'status');
+                    session.sendSessionEvent({ type: 'message', message });
                 } else if (error instanceof CodexAuthError) {
                     const message = `Codex login error: ${error.message}`;
                     messageBuffer.addMessage(message, 'status');

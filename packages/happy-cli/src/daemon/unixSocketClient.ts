@@ -481,8 +481,9 @@ export type DaemonResolvedProfile = DaemonProfileSummary & {
 };
 
 function requestProfileFromDaemon(
-    method: 'list' | 'resolve',
+    method: 'list' | 'resolve' | 'smart-select',
     profileId?: string,
+    extra?: Record<string, unknown>,
 ): Promise<Record<string, unknown> | null> {
     const client = activeClient;
     const socket = client?.socket ?? null;
@@ -502,6 +503,7 @@ function requestProfileFromDaemon(
                 requestId,
                 method,
                 ...(profileId !== undefined ? { profileId } : {}),
+                ...(extra ?? {}),
             });
         } catch {
             clearTimeout(timer);
@@ -528,6 +530,96 @@ export async function listDaemonProfiles(): Promise<DaemonProfileSummary[] | nul
         });
     }
     return profiles;
+}
+
+export type DaemonSmartProfileSelection = {
+    groupId: string;
+    harness?: string;
+    tier?: string | null;
+    profile: DaemonResolvedProfile;
+    reason: 'current' | 'priority';
+    blocked: Array<{ profileId: string; reason: string; detail?: string }>;
+};
+
+export type DaemonSmartProfileSelectionReply =
+    | { ok: true; selection: DaemonSmartProfileSelection }
+    | {
+        ok: false;
+        error: string;
+        blocked: Array<{ profileId: string; reason: string; detail?: string }>;
+    };
+
+export async function selectDaemonSmartProfileDetailed(options: {
+    groupId: string;
+    harness: string;
+    tier?: string | null;
+    currentProfileId?: string | null;
+    mode?: 'human' | 'auto';
+}): Promise<DaemonSmartProfileSelectionReply | null> {
+    const reply = await requestProfileFromDaemon('smart-select', undefined, {
+        smartProfileId: options.groupId,
+        harness: options.harness,
+        ...(options.tier !== undefined ? { tier: options.tier } : {}),
+        ...(options.currentProfileId !== undefined ? { currentProfileId: options.currentProfileId } : {}),
+        selectionMode: options.mode ?? 'human',
+    });
+    if (!reply) return null;
+    const blocked = Array.isArray(reply.blocked)
+        ? reply.blocked.filter((item): item is { profileId: string; reason: string; detail?: string } =>
+            !!item && typeof item === 'object' && typeof (item as any).profileId === 'string' && typeof (item as any).reason === 'string')
+        : [];
+    if (!reply.ok || !reply.selection || typeof reply.selection !== 'object') {
+        return {
+            ok: false,
+            error: typeof reply.error === 'string' ? reply.error : 'smart profile selection failed',
+            blocked,
+        };
+    }
+    const selection = reply.selection as Record<string, unknown>;
+    const rawProfile = selection.profile;
+    if (!rawProfile || typeof rawProfile !== 'object') return null;
+    const p = rawProfile as Record<string, unknown>;
+    if (typeof p.id !== 'string' || typeof p.name !== 'string' || !p.environmentVariables || typeof p.environmentVariables !== 'object') {
+        return { ok: false, error: 'smart profile selection reply is malformed', blocked };
+    }
+    const environmentVariables: Record<string, string> = {};
+    for (const [key, value] of Object.entries(p.environmentVariables as Record<string, unknown>)) {
+        if (typeof value === 'string') environmentVariables[key] = value;
+    }
+    return {
+        ok: true,
+        selection: {
+        groupId: typeof selection.groupId === 'string' ? selection.groupId : options.groupId,
+        ...(typeof selection.harness === 'string' ? { harness: selection.harness } : {}),
+        ...(typeof selection.tier === 'string' || selection.tier === null ? { tier: selection.tier as string | null } : {}),
+        profile: {
+            id: p.id,
+            name: p.name,
+            ...(p.compatibility && typeof p.compatibility === 'object' && !Array.isArray(p.compatibility)
+                ? { compatibility: p.compatibility as Record<string, boolean> }
+                : {}),
+            environmentVariables,
+            ...(typeof p.proxyRoute === 'string' ? { proxyRoute: p.proxyRoute } : {}),
+            ...(typeof p.proxyViaRelay === 'boolean' ? { proxyViaRelay: p.proxyViaRelay } : {}),
+        },
+        reason: selection.reason === 'current' ? 'current' : 'priority',
+        blocked: Array.isArray(selection.blocked)
+            ? selection.blocked.filter((item): item is { profileId: string; reason: string; detail?: string } =>
+                !!item && typeof item === 'object' && typeof (item as any).profileId === 'string' && typeof (item as any).reason === 'string')
+            : [],
+        },
+    };
+}
+
+export async function selectDaemonSmartProfile(options: {
+    groupId: string;
+    harness: string;
+    tier?: string | null;
+    currentProfileId?: string | null;
+    mode?: 'human' | 'auto';
+}): Promise<DaemonSmartProfileSelection | null> {
+    const reply = await selectDaemonSmartProfileDetailed(options);
+    return reply?.ok ? reply.selection : null;
 }
 
 export async function resolveDaemonProfile(profileId: string): Promise<DaemonResolvedProfile | null> {

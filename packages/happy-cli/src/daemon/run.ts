@@ -80,7 +80,8 @@ import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublish
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { getProviderUsage, observeProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
+import { getProviderUsage, observeProviderUsage, peekCachedProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
+import { resolveSmartProfileFromVault } from '@/smartProfile/resolve';
 import { getHarnessSupport } from '@/harnessSupport';
 import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
@@ -1788,10 +1789,14 @@ export async function startDaemon(): Promise<void> {
         let profileEnv: Record<string, string> = {};
         /** The local profile's relay/direct choice, when that is where the profile came from. */
         let localProfileViaRelay: boolean | undefined;
-        const explicitProfileId = typeof options.profileId === 'string' && options.profileId.trim().length > 0
+        let explicitProfileId = typeof options.profileId === 'string' && options.profileId.trim().length > 0
           ? options.profileId.trim()
           : undefined;
         const explicitNoProfile = options.profileId === null;
+        const requestedSmartProfileId = typeof options.smartProfileId === 'string' && options.smartProfileId.trim().length > 0
+          ? options.smartProfileId.trim()
+          : undefined;
+        let smartProfileEnv: Record<string, string> | undefined;
 
         if (options.environmentVariables && Object.keys(options.environmentVariables).length > 0) {
           // GUI provided profile environment variables - either the profile source (old callers)
@@ -1829,24 +1834,71 @@ export async function startDaemon(): Promise<void> {
         // `profileId` as the primary input; `environmentVariables` is only the fallback when the
         // vault cannot answer (or when an older caller carries the id inside env).
         const carriedProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
-        const initialProfileId = explicitProfileId ?? (carriedProfileId || undefined);
+        let initialProfileId = explicitProfileId ?? (carriedProfileId || undefined);
         const preferCallerEnv = options.profileEnvFallback === true;
+        if (requestedSmartProfileId) {
+          const group = profileVaultClient?.smartProfiles().find((candidate) => candidate.id === requestedSmartProfileId);
+          if (!group) {
+            return { type: 'error', errorMessage: `Smart Profile group ${requestedSmartProfileId} not found` };
+          }
+          const harness = options.agent === 'codex'
+            ? 'codex'
+            : options.agent === 'agy'
+              ? 'agy'
+              : options.agent === 'claude'
+                ? 'claude'
+                : options.agent ?? 'claude';
+          const resolved = resolveSmartProfileFromVault({
+            group,
+            lookupProfile: (profileId) => vaultProfileById(profileId),
+            expandEnvironment: (profile) => expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+            usageFor: (profileId) => {
+              const usage = peekCachedProviderUsage(profileId);
+              return usage
+                ? { windows: usage.windows, credits: usage.credits, exhausted: usage.exhausted }
+                : null;
+            },
+            harness,
+            tier: typeof options.smartProfileTier === 'string' ? options.smartProfileTier : null,
+            currentProfileId: initialProfileId ?? null,
+            mode: 'auto',
+          });
+          if (!resolved.ok) {
+            return { type: 'error', errorMessage: resolved.error };
+          }
+          initialProfileId = resolved.profile.id;
+          explicitProfileId = resolved.profile.id;
+          if (resolved.profile.proxyViaRelay !== undefined) localProfileViaRelay = resolved.profile.proxyViaRelay;
+          smartProfileEnv = {
+            ...resolved.environmentVariables,
+            HAPPY_INITIAL_PROFILE_ID: resolved.profile.id,
+            HAPPY_INITIAL_SMART_PROFILE_ID: requestedSmartProfileId,
+          };
+          logger.debug(`[DAEMON RUN] Smart Profile ${requestedSmartProfileId} selected profile ${resolved.profile.id} for ${options.agent ?? 'agent'} spawn`);
+        }
         if (initialProfileId) {
-          const vault = preferCallerEnv ? null : vaultProfileById(initialProfileId);
-          if (vault) {
+          if (smartProfileEnv) {
             profileEnv = {
               ...stripProfileManagedEnv(profileEnv),
-              ...vault.environmentVariables,
-              HAPPY_INITIAL_PROFILE_ID: initialProfileId,
+              ...smartProfileEnv,
             };
-            if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
-            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for ${options.agent ?? 'agent'} spawn`);
           } else {
-            profileEnv = { ...profileEnv, HAPPY_INITIAL_PROFILE_ID: initialProfileId };
-            if (options.profileEnvFallback === true || options.environmentVariables !== undefined) {
-              logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env fallback`);
+            const vault = preferCallerEnv ? null : vaultProfileById(initialProfileId);
+            if (vault) {
+              profileEnv = {
+                ...stripProfileManagedEnv(profileEnv),
+                ...vault.environmentVariables,
+                HAPPY_INITIAL_PROFILE_ID: initialProfileId,
+              };
+              if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
+              logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for ${options.agent ?? 'agent'} spawn`);
             } else {
-              logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable and no App profile env fallback for ${options.agent ?? 'agent'} spawn`);
+              profileEnv = { ...profileEnv, HAPPY_INITIAL_PROFILE_ID: initialProfileId };
+              if (options.profileEnvFallback === true || options.environmentVariables !== undefined) {
+                logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env fallback`);
+              } else {
+                logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable and no App profile env fallback for ${options.agent ?? 'agent'} spawn`);
+              }
             }
           }
         }
@@ -3210,6 +3262,8 @@ export async function startDaemon(): Promise<void> {
         agent: target.agent,
         ...(spec.tag !== undefined ? { resumeSessionTag: spec.tag } : {}),
         ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
+        ...(recoveredProfile?.smartProfileId !== undefined ? { smartProfileId: recoveredProfile.smartProfileId } : {}),
+        ...(recoveredProfile?.smartProfileTier !== undefined ? { smartProfileTier: recoveredProfile.smartProfileTier } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -3917,11 +3971,19 @@ export async function startDaemon(): Promise<void> {
       }
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
+      const smartProfileIdForSpawn = profile?.smartProfileId !== undefined
+        ? profile.smartProfileId
+        : recoveredProfile?.smartProfileId;
+      const smartProfileTierForSpawn = profile?.smartProfileTier !== undefined
+        ? profile.smartProfileTier
+        : recoveredProfile?.smartProfileTier;
       const result = await spawnSession({
         directory,
         agent,
         resumeSessionTag: sessionTag,
         ...(recoveredProfile?.profileId !== undefined ? { profileId: recoveredProfile.profileId } : {}),
+        ...(smartProfileIdForSpawn !== undefined ? { smartProfileId: smartProfileIdForSpawn } : {}),
+        ...(smartProfileTierForSpawn !== undefined ? { smartProfileTier: smartProfileTierForSpawn } : {}),
         ...(callerProfile?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
@@ -4315,7 +4377,16 @@ export async function startDaemon(): Promise<void> {
             logger.debug('[profile-vault] refresh on request failed:', error);
           });
         }
-        const profiles = profileVaultClient.profiles();
+        const client = profileVaultClient;
+        const profileResponse = (profile: VaultProfile) => ({
+          id: profile.id,
+          name: profile.name,
+          ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
+          environmentVariables: expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+          ...(profile.proxyRoute ? { proxyRoute: profile.proxyRoute } : {}),
+          ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+        });
+        const profiles = client.profiles();
         if (request.method === 'list') {
           return {
             ok: true,
@@ -4327,17 +4398,44 @@ export async function startDaemon(): Promise<void> {
           };
         }
         if (request.method === 'resolve' && typeof request.profileId === 'string') {
-          const profile = profileVaultClient.profile(request.profileId);
+          const profile = client.profile(request.profileId);
           if (!profile) return { ok: false, error: 'profile not found' };
+          return { ok: true, profile: profileResponse(profile) };
+        }
+        if (request.method === 'smart-select' && typeof request.smartProfileId === 'string') {
+          const group = client.smartProfiles().find((candidate) => candidate.id === request.smartProfileId);
+          if (!group) return { ok: false, error: 'smart profile group not found' };
+          const resolved = resolveSmartProfileFromVault({
+            group,
+            lookupProfile: (profileId) => client.profile(profileId),
+            expandEnvironment: (profile) => expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+            usageFor: (profileId) => {
+              const usage = peekCachedProviderUsage(profileId);
+              return usage
+                ? { windows: usage.windows, credits: usage.credits, exhausted: usage.exhausted }
+                : null;
+            },
+            harness: typeof request.harness === 'string' ? request.harness : (group.harness ?? ''),
+            tier: typeof request.tier === 'string' ? request.tier : null,
+            currentProfileId: typeof request.currentProfileId === 'string' ? request.currentProfileId : null,
+            mode: request.selectionMode === 'auto' ? 'auto' : 'human',
+          });
+          if (!resolved.ok) {
+            return {
+              ok: false,
+              error: resolved.error,
+              ...(resolved.blocked ? { blocked: resolved.blocked } : {}),
+            };
+          }
           return {
             ok: true,
-            profile: {
-              id: profile.id,
-              name: profile.name,
-              ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
-              environmentVariables: expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
-              ...(profile.proxyRoute ? { proxyRoute: profile.proxyRoute } : {}),
-              ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+            selection: {
+              groupId: group.id,
+              harness: resolved.harness,
+              tier: resolved.tier,
+              profile: profileResponse(resolved.profile),
+              reason: resolved.selection.reason,
+              blocked: resolved.selection.blocked,
             },
           };
         }
@@ -6066,6 +6164,7 @@ export async function startDaemon(): Promise<void> {
       startedAt: Date.now(),
       startedWithCliVersion: BUILD_VERSION,
       profileIdResolution: true,
+      smartProfile: true,
       restartRequired: versionStateOf(BUILD_VERSION, versionArtifacts(), (path) => {
         try {
           return readFileSync(path, 'utf-8');
@@ -6254,6 +6353,8 @@ export async function startDaemon(): Promise<void> {
               resumeSessionTag: tag,
               resumeAfterSeq,
               ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
+              ...(recoveredProfile?.smartProfileId !== undefined ? { smartProfileId: recoveredProfile.smartProfileId } : {}),
+              ...(recoveredProfile?.smartProfileTier !== undefined ? { smartProfileTier: recoveredProfile.smartProfileTier } : {}),
               environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
               ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
                 ? { proxyViaRelay: recoveredProfile.proxyViaRelay }

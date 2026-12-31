@@ -15,6 +15,7 @@ export const ModelSchema = z.object({
 export const MetadataSchema = z.object({
     models: z.array(ModelSchema).optional(),
     currentModelCode: z.string().optional(),
+    currentSmartProfileId: z.string().nullish(),
     currentModelProviderId: z.string().optional(),
     currentMaxMode: z.boolean().optional(),
     /** Claude Code effort level (low, medium, high, xhigh, max). Written by CLI at turn start. */

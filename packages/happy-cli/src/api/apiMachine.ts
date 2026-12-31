@@ -229,7 +229,7 @@ export class ApiMachineClient {
     }: MachineRpcHandlers) {
         // Register spawn session handler
         this.rpcHandlerManager.registerHandler('spawn-happy-session', async (params: any) => {
-            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, profileId, profileEnvFallback, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
+            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, profileId, smartProfileId, smartProfileTier, profileEnvFallback, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
             // Keys only: the values carry provider tokens, and a profile can name its SOCKS5 hop
             // there too — a URL with credentials this log has no business holding.
             logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} profile=${typeof profileId === 'string' ? profileId : '(none)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} envFallback=${profileEnvFallback === true} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
@@ -241,6 +241,8 @@ export class ApiMachineClient {
             const result = await spawnSession({
                 directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token,
                 ...(typeof profileId === 'string' || profileId === null ? { profileId } : {}),
+                ...(typeof smartProfileId === 'string' || smartProfileId === null ? { smartProfileId } : {}),
+                ...(typeof smartProfileTier === 'string' ? { smartProfileTier } : {}),
                 ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
                 environmentVariables, sandboxConfig,
                 ...(requiresDesktop === true ? { requiresDesktop: true } : {}),
@@ -424,16 +426,24 @@ export class ApiMachineClient {
             const profileId = typeof params?.profileId === 'string' || params?.profileId === null
                 ? params.profileId as string | null
                 : undefined;
+            const smartProfileId = typeof params?.smartProfileId === 'string' || params?.smartProfileId === null
+                ? params.smartProfileId as string | null
+                : undefined;
+            const smartProfileTier = typeof params?.smartProfileTier === 'string' || params?.smartProfileTier === null
+                ? params.smartProfileTier as string | null
+                : undefined;
             const profileEnvFallback = params?.profileEnvFallback === true;
-            const profile: RestartProfileAsk | undefined = profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+            const profile: RestartProfileAsk | undefined = profileId !== undefined || smartProfileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
                 ? {
                     ...(profileId !== undefined ? { profileId } : {}),
+                    ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+                    ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
                     ...(environmentVariables !== undefined ? { environmentVariables } : {}),
                     ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
                     ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
                 }
                 : undefined;
-            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
+            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : smartProfileId !== undefined ? `smart=${smartProfileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
 
             if (expect === 'accepted' || typeof generation === 'number') {
                 // The acceptance answer is synchronous work (the generation checks and recording
@@ -814,6 +824,7 @@ export class ApiMachineClient {
                 // CLI does not have it, and without it Apps fall back to sending full profile
                 // env on every message instead of resolving the profile from this daemon's vault.
                 profileIdResolution: true,
+            smartProfile: true,
             }));
 
 

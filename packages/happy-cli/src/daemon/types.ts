@@ -95,6 +95,9 @@ export type RestartSessionResult = SessionControlResult & {
 export type RestartProfileAsk = {
     /** The profile to boot with; the daemon resolves its environment from the vault. */
     profileId?: string | null;
+    /** Smart Profile group to keep routing inside on restart. */
+    smartProfileId?: string | null;
+    smartProfileTier?: string | null;
     /** Caller-provided environment to use when the vault cannot resolve the profile (fallback). */
     environmentVariables?: Record<string, string>;
     /** True when `environmentVariables` is an intentional fallback rather than a legacy duplicate. */

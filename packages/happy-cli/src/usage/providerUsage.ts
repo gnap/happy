@@ -262,6 +262,17 @@ export class ProviderUsageProbeCache {
         this.inFlight.clear();
     }
 
+    /** Latest cached reading for a profile, without starting a probe. */
+    peekByProfileId(profileId: string): ProviderUsageEntry | null {
+        let best: ProviderUsageEntry | null = null;
+        for (const record of this.records.values()) {
+            const entry = record.entry;
+            if (!entry || entry.profileId !== profileId) continue;
+            if (!best || entry.refreshedAt > best.refreshedAt) best = entry;
+        }
+        return best;
+    }
+
     private remember(key: string, record: ProbeCacheRecord): void {
         this.records.delete(key);
         this.records.set(key, record);
@@ -1451,6 +1462,11 @@ export async function getProviderUsage(
         logger.debug(`[provider-usage] served ${ready.map((entry) => `${entry.harness}:${(entry.profileId ?? '').slice(0, 8)}`).join(',') || '(none)'}`);
     }
     return { providers: ready };
+}
+
+/** Cache-only lookup used by Smart Profile selection; never starts a probe. */
+export function peekCachedProviderUsage(profileId: string): ProviderUsageEntry | null {
+    return providerUsageCache.peekByProfileId(profileId);
 }
 
 // Exported for unit tests of the pure normalizers (no harness processes needed).
