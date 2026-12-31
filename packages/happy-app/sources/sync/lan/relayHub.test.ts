@@ -164,6 +164,48 @@ describe('relay hub transport', () => {
         hub.close();
     });
 
+    it('decodes UTF-8 unary hub responses independently of the global Response polyfill', async () => {
+        // React Native's whatwg-fetch Response decodes a Uint8Array body byte-by-byte as Latin-1.
+        // Simulate that global and prove the hub unary path still returns the daemon's UTF-8 text.
+        class Latin1Response {
+            status: number;
+            headers: Headers;
+            private readonly textValue: string;
+
+            constructor(body: unknown, init?: { status?: number; headers?: HeadersInit }) {
+                this.status = init?.status ?? 200;
+                this.headers = new Headers(init?.headers);
+                if (body instanceof Uint8Array) {
+                    this.textValue = Array.from(body, (byte) => String.fromCharCode(byte)).join('');
+                } else {
+                    this.textValue = body == null ? '' : String(body);
+                }
+            }
+
+            async text(): Promise<string> { return this.textValue; }
+            async json(): Promise<unknown> { return JSON.parse(this.textValue); }
+        }
+        vi.stubGlobal('Response', Latin1Response);
+
+        const { hub, socket } = hubWith();
+        socket.acceptHttp('"v1"', ['hub-http']);
+        const pending = hub.fetchHttp(tag, '/v0/sessions/s1/bootstrap');
+        await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'http')).toBe(true));
+        const frame = socket.frames().find((item) => item.t === 'http');
+        const payload = { title: '看下这个会话', emoji: '🚀' };
+        socket.deliver({
+            t: 'http-res',
+            id: frame.id,
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify(payload)).toString('base64'),
+        });
+
+        const response = await pending;
+        expect(await response.json()).toEqual(payload);
+        hub.close();
+    });
+
     it('multiplexes a streaming response, returns credit, and handles pre-head errors', async () => {
         const { hub, socket } = hubWith();
         socket.acceptHttp('"v1"', ['hub-http', 'hub-http-stream']);

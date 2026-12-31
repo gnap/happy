@@ -357,6 +357,60 @@ function responseHeaders(raw: unknown): Headers {
     return headers;
 }
 
+/**
+ * A Response-shaped view over a complete hub response body.
+ *
+ * React Native's global Response is the whatwg-fetch polyfill. When constructed with a
+ * Uint8Array it keeps the raw bytes and decodes `.text()`/`.json()` with
+ * `String.fromCharCode`, which is Latin-1 rather than UTF-8. A Chinese or emoji Agent API
+ * snapshot then arrives as mojibake on iOS even though the daemon sent valid UTF-8. Decode the
+ * bytes ourselves for unary hub responses just like the stream view does.
+ */
+function responseFromBytes(status: number, headers: Headers, body: Uint8Array | null): Response {
+    if (status === 204 || status === 205 || status === 304) {
+        return new Response(null, { status, headers });
+    }
+    const bytes = body ?? new Uint8Array(0);
+    let bodyUsed = false;
+    const markUsed = (): void => {
+        bodyUsed = true;
+    };
+    const response = {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: '',
+        headers,
+        body: null,
+        get bodyUsed() {
+            return bodyUsed;
+        },
+        url: '',
+        redirected: false,
+        type: 'basic',
+        arrayBuffer: async () => {
+            markUsed();
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        },
+        bytes: async () => {
+            markUsed();
+            return bytes;
+        },
+        blob: async () => {
+            markUsed();
+            return new Blob([bytes as unknown as BlobPart], { type: headers.get('content-type') ?? '' });
+        },
+        json: async () => {
+            markUsed();
+            return JSON.parse(new TextDecoder().decode(bytes));
+        },
+        text: async () => {
+            markUsed();
+            return new TextDecoder().decode(bytes);
+        },
+    };
+    return response as unknown as Response;
+}
+
 function responseFromRelayFrame(frame: RelayFrame): Response {
     const status = typeof frame.status === 'number' && frame.status >= 200 && frame.status <= 599
         ? frame.status
@@ -368,7 +422,7 @@ function responseFromRelayFrame(frame: RelayFrame): Response {
     const body = typeof frame.body === 'string' && frame.body.length > 0
         ? decodeBase64(frame.body)
         : null;
-    return new Response(body as unknown as BodyInit | null, { status, headers });
+    return responseFromBytes(status, headers, body);
 }
 
 function abortError(message = 'Request aborted'): Error {
@@ -383,7 +437,7 @@ function abortError(message = 'Request aborted'): Error {
  * React Native's global Response is the whatwg-fetch polyfill, which does not preserve an
  * arbitrary ReadableStream body. The SSE readers only need `status`/`headers`/`body.getReader()`,
  * so keep the stream directly on a Response-compatible object instead of letting that polyfill
- * stringify it. Unary hub responses still use a real Response backed by decoded bytes.
+ * stringify it. Unary hub responses use `responseFromBytes` for the same reason.
  */
 function streamingResponse(status: number, headers: Headers, stream: ReadableStream<Uint8Array>): Response {
     let consumed: Promise<Uint8Array> | null = null;
