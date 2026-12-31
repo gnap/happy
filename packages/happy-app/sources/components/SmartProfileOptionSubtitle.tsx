@@ -1,17 +1,12 @@
 import * as React from 'react';
 import { Text, type StyleProp, type TextStyle } from 'react-native';
-import { useAccountDocument } from '@/hooks/useAccountDocument';
+import { useProviderUsageRelay } from '@/hooks/useProviderUsageRelay';
 import { useSetting } from '@/sync/storage';
 import {
     authenticatedProviderProfiles,
     type ProviderUsageEntry,
 } from '@/sync/providerUsage';
-import {
-    PROVIDER_USAGE_DOCUMENT_LOGICAL_KEY,
-    mergeProviderUsageDocuments,
-    parseProviderUsageDocument,
-    providerEntriesFromDocument,
-} from '@/sync/usageRefresh';
+import { providerEntriesFromDocument } from '@/sync/usageRefresh';
 import {
     isSmartProfileUsageEntryBlocked,
     mostConfidentSmartProfileMember,
@@ -37,16 +32,10 @@ function CachedSmartProfileSubtitle({
         () => authenticatedProviderProfiles(profiles),
         [profiles],
     );
-    const providerDocument = useAccountDocument(PROVIDER_USAGE_DOCUMENT_LOGICAL_KEY, {
-        merge: mergeProviderUsageDocuments,
-    });
-    const parsed = React.useMemo(
-        () => parseProviderUsageDocument(providerDocument.entry.payload),
-        [providerDocument.entry.payload],
-    );
+    const relay = useProviderUsageRelay();
     const entries = React.useMemo<ProviderUsageEntry[]>(
-        () => providerEntriesFromDocument(parsed, providerProfiles),
-        [parsed, providerProfiles],
+        () => providerEntriesFromDocument(relay.document, providerProfiles),
+        [relay.document, providerProfiles],
     );
     const activeHasKnownUsage = React.useMemo(() => {
         if (!activeMemberId) return false;

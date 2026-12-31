@@ -26,12 +26,10 @@ import {
 } from '@/sync/providerUsage';
 import {
     USAGE_ACTIVITY_DOCUMENT_LOGICAL_KEY,
-    PROVIDER_USAGE_DOCUMENT_LOGICAL_KEY,
     acquireUsageLease,
     activityNeedsRefresh,
     buildUsageActivityDocument,
     failedUsageActivityDocument,
-    mergeProviderUsageDocuments,
     mergeUsageActivityDocuments,
     newUsageLeaseId,
     parseProviderUsageDocument,
@@ -39,6 +37,7 @@ import {
     preferredActivityCandidates,
     providerEntriesFromDocument,
     providerUsageNeedsRefresh,
+    type ProviderUsageDocument,
     queryProviderUsageByOwner,
     rebuildProviderUsageDocument,
     releaseUsageLease,
@@ -47,6 +46,8 @@ import {
     type ProviderUsageFetchResult,
 } from '@/sync/usageRefresh';
 import { useAccountDocument } from '@/hooks/useAccountDocument';
+import { useProviderUsageRelay } from '@/hooks/useProviderUsageRelay';
+import { getProviderUsageRelaySnapshot } from '@/sync/providerUsageRelay';
 import { buildUsageOverview, type UsageOverviewModel } from '@/components/usage/usageModel';
 
 const REFRESH_INTERVAL_MS = 60_000;
@@ -144,20 +145,16 @@ export function useUsageOverview(): {
         [machines, presence],
     );
 
-    const providerDocument = useAccountDocument(PROVIDER_USAGE_DOCUMENT_LOGICAL_KEY, {
-        merge: mergeProviderUsageDocuments,
-    });
+    const providerRelay = useProviderUsageRelay();
+    const [fallbackProviderDocument, setFallbackProviderDocument] = React.useState<ProviderUsageDocument | null>(null);
+    const activeProviderDocument = providerRelay.document ?? fallbackProviderDocument;
     const activityDocument = useAccountDocument(USAGE_ACTIVITY_DOCUMENT_LOGICAL_KEY, {
         merge: mergeUsageActivityDocuments,
     });
 
-    const parsedProviderDocument = React.useMemo(
-        () => parseProviderUsageDocument(providerDocument.entry.payload),
-        [providerDocument.entry.payload],
-    );
     const providerEntries = React.useMemo(
-        () => providerEntriesFromDocument(parsedProviderDocument, providerProfiles),
-        [parsedProviderDocument, providerProfiles],
+        () => providerEntriesFromDocument(activeProviderDocument, providerProfiles),
+        [activeProviderDocument, providerProfiles],
     );
     const parsedActivityDocument = React.useMemo(
         () => parseUsageActivityDocument(activityDocument.entry.payload),
@@ -178,8 +175,12 @@ export function useUsageOverview(): {
     machinesRef.current = machines;
     const presenceRef = React.useRef(presence);
     presenceRef.current = presence;
-    const providerDocumentRef = React.useRef(providerDocument);
-    providerDocumentRef.current = providerDocument;
+    const providerRelayRefreshRef = React.useRef(providerRelay.refresh);
+    providerRelayRefreshRef.current = providerRelay.refresh;
+    const providerDocumentRef = React.useRef(activeProviderDocument);
+    providerDocumentRef.current = activeProviderDocument;
+    const fallbackProviderDocumentRef = React.useRef(fallbackProviderDocument);
+    fallbackProviderDocumentRef.current = fallbackProviderDocument;
     const activityDocumentRef = React.useRef(activityDocument);
     activityDocumentRef.current = activityDocument;
     const providerInFlightRef = React.useRef(false);
@@ -188,7 +189,6 @@ export function useUsageOverview(): {
     const activityPendingRefreshRef = React.useRef(false);
     const providerCooldownRef = React.useRef<Map<string, number>>(new Map());
     const activityCooldownRef = React.useRef<Map<string, number>>(new Map());
-    const providerContextKey = providerDocument.context?.vaultId ?? '';
     const activityContextKey = activityDocument.context?.vaultId ?? '';
 
     React.useEffect(() => {
@@ -217,13 +217,14 @@ export function useUsageOverview(): {
             if (mountedRef.current) setProviderLoading(false);
             return;
         }
-        const doc = providerDocumentRef.current;
-        if (!doc.entry.loaded || !doc.context) return;
 
         providerInFlightRef.current = true;
         try {
-            const parsed = parseProviderUsageDocument(doc.getEntry().payload);
-            let stale = providerUsageNeedsRefresh(parsed, profiles, Date.now());
+            await providerRelayRefreshRef.current();
+            const currentDocument = getProviderUsageRelaySnapshot()?.document
+                ?? fallbackProviderDocumentRef.current
+                ?? providerDocumentRef.current;
+            const stale = providerUsageNeedsRefresh(currentDocument, profiles, Date.now());
             if (stale.length === 0) {
                 if (mountedRef.current) setProviderLoading(false);
                 return;
@@ -237,141 +238,59 @@ export function useUsageOverview(): {
                 return;
             }
 
-            const context = doc.context;
-            const relayUrl = doc.relayUrl;
-            let activeLease: {
-                id: string;
-                refreshId: string;
-                renew: ReturnType<typeof setInterval>;
-            } | null = null;
-            let fallback = !relayUrl;
-
-            if (relayUrl) {
-                const refreshId = await usageRefreshLeaseId({
-                    accountSigningSecret: context.accountSigningSecret,
-                    descriptor: `providers:${providerProfileSignature(profiles)}`,
-                });
-                const candidateLeaseId = newUsageLeaseId();
-                const deadline = Date.now() + USAGE_LEASE_WAIT_DEADLINE_MS;
-                let nextDocumentRefreshAt = 0;
-                while (true) {
-                    const lease = await acquireUsageLease({
-                        relayUrl,
-                        vaultId: context.vaultId,
-                        accountSigningSecret: context.accountSigningSecret,
-                        refreshId,
-                        leaseId: candidateLeaseId,
-                    });
-                    if (lease.kind === 'granted') {
-                        const leaseKeepalive = setInterval(() => {
-                            void acquireUsageLease({
-                                relayUrl,
-                                vaultId: context.vaultId,
-                                accountSigningSecret: context.accountSigningSecret,
-                                refreshId,
-                                leaseId: candidateLeaseId,
-                            }).catch(() => undefined);
-                        }, USAGE_LEASE_RENEW_MS);
-                        activeLease = { id: candidateLeaseId, refreshId, renew: leaseKeepalive };
-                        break;
-                    }
-                    if (lease.kind === 'held') {
-                        const at = Date.now();
-                        if (at >= deadline) break;
-                        if (at >= nextDocumentRefreshAt) {
-                            await doc.refresh();
-                            nextDocumentRefreshAt = at + USAGE_DOC_REFRESH_WAIT_MS;
-                            const fresh = parseProviderUsageDocument(doc.getEntry().payload);
-                            if (providerUsageNeedsRefresh(fresh, providerProfilesRef.current, Date.now()).length === 0) {
-                                if (mountedRef.current) setProviderLoading(false);
-                                return;
-                            }
-                        }
-                        await sleep(USAGE_LEASE_POLL_MS);
-                        continue;
-                    }
-                    fallback = true;
-                    break;
-                }
-                if (!activeLease && !fallback) {
-                    // Another device holds the refresh lease for its full lifetime; wait for the
-                    // next trigger rather than duplicating its probe.
-                    if (mountedRef.current) setProviderLoading(false);
-                    return;
-                }
+            const ownerByProfileId: Record<string, string | undefined> = {};
+            for (const profile of profiles) {
+                ownerByProfileId[profile.profileId] = currentDocument?.profiles[profile.profileId]?.ownerMachineId;
             }
 
-            try {
-                if (activeLease) {
-                    await doc.refresh();
-                    const latestParsed = parseProviderUsageDocument(doc.getEntry().payload);
-                    stale = providerUsageNeedsRefresh(latestParsed, providerProfilesRef.current, Date.now());
-                    if (stale.length === 0) {
-                        if (mountedRef.current) setProviderLoading(false);
-                        return;
-                    }
-                }
-
-                const previous = parseProviderUsageDocument(doc.getEntry().payload);
-                const ownerByProfileId: Record<string, string | undefined> = {};
-                for (const profile of providerProfilesRef.current) {
-                    ownerByProfileId[profile.profileId] = previous?.profiles[profile.profileId]?.ownerMachineId;
-                }
-
-                const result = await queryProviderUsageByOwner({
-                    profiles: stale,
-                    ownerByProfileId,
-                    candidates,
-                    isOnCooldown: (machineId, at) =>
-                        (providerCooldownRef.current.get(machineId) ?? 0) > at,
-                    call: async (machineId, requestProfiles): Promise<ProviderUsageFetchResult> => {
-                        try {
-                            const value = await sync.machineRpc<
-                                ProviderUsageResponse | { error?: unknown },
-                                ProviderUsageRequest
-                            >(
-                                machineId,
-                                'getProviderUsage',
-                                { profiles: requestProfiles },
-                                { timeoutMs: PROVIDER_RPC_TIMEOUT_MS },
-                            );
-                            if (isProviderUsageResponse(value)) {
-                                providerCooldownRef.current.delete(machineId);
-                                return { kind: 'ok', providers: value.providers };
-                            }
-                            const message = rpcErrorText(value);
-                            setCooldown(providerCooldownRef, machineId, message);
-                            return { kind: 'error', message };
-                        } catch (error) {
-                            const message = error instanceof Error ? error.message : String(error);
-                            setCooldown(providerCooldownRef, machineId, message);
-                            return { kind: 'error', message };
+            // Ask one daemon to refresh. The daemon elects a prober and writes the shared
+            // relay document; the App then pulls the full versioned snapshot again.
+            const result = await queryProviderUsageByOwner({
+                profiles: stale,
+                ownerByProfileId,
+                candidates,
+                isOnCooldown: (machineId, at) =>
+                    (providerCooldownRef.current.get(machineId) ?? 0) > at,
+                call: async (machineId, requestProfiles): Promise<ProviderUsageFetchResult> => {
+                    try {
+                        const value = await sync.machineRpc<
+                            ProviderUsageResponse | { error?: unknown },
+                            ProviderUsageRequest
+                        >(
+                            machineId,
+                            'getProviderUsage',
+                            { profiles: requestProfiles },
+                            { timeoutMs: PROVIDER_RPC_TIMEOUT_MS },
+                        );
+                        if (isProviderUsageResponse(value)) {
+                            providerCooldownRef.current.delete(machineId);
+                            return { kind: 'ok', providers: value.providers };
                         }
-                    },
-                });
+                        const message = rpcErrorText(value);
+                        setCooldown(providerCooldownRef, machineId, message);
+                        return { kind: 'error', message };
+                    } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        setCooldown(providerCooldownRef, machineId, message);
+                        return { kind: 'error', message };
+                    }
+                },
+            });
 
-                const attemptedAt = Date.now();
-                const nextDocument = rebuildProviderUsageDocument({
-                    previous,
-                    profiles: providerProfilesRef.current,
+            await providerRelayRefreshRef.current();
+            if (!getProviderUsageRelaySnapshot()?.document) {
+                // Relay unavailable: show what the daemon answered locally.
+                const at = Date.now();
+                const next = rebuildProviderUsageDocument({
+                    previous: fallbackProviderDocumentRef.current,
+                    profiles,
                     staleProfileIds: new Set(stale.map((profile) => profile.profileId)),
                     served: result.served,
-                    attemptedAt,
+                    attemptedAt: at,
                 });
-                await doc.save(nextDocument);
-                if (mountedRef.current) setProviderLoading(false);
-            } finally {
-                if (activeLease) {
-                    clearInterval(activeLease.renew);
-                    await releaseUsageLease({
-                        relayUrl: relayUrl!,
-                        vaultId: context.vaultId,
-                        accountSigningSecret: context.accountSigningSecret,
-                        refreshId: activeLease.refreshId,
-                        leaseId: activeLease.id,
-                    }).catch(() => false);
-                }
+                if (mountedRef.current) setFallbackProviderDocument(next);
             }
+            if (mountedRef.current) setProviderLoading(false);
         } finally {
             providerInFlightRef.current = false;
             if (mountedRef.current) setProviderLoading(false);
@@ -586,8 +505,7 @@ export function useUsageOverview(): {
         loadProviders,
         profileKey,
         reachableMachineKey,
-        providerDocument.entry.loaded,
-        providerContextKey,
+        providerRelay.document,
     ]);
 
     React.useEffect(() => {
