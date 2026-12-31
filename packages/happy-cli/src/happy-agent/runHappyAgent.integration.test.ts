@@ -81,6 +81,7 @@ vi.mock('@/daemon/unixSocketClient', () => ({
     }),
     listDaemonProfiles: vi.fn(async () => []),
     resolveDaemonProfile: vi.fn(async () => null),
+    selectDaemonSmartProfileDetailed: vi.fn(async () => null),
 }));
 
 vi.mock('@/claude/registerKillSessionHandler', () => ({
@@ -163,7 +164,7 @@ vi.mock('./foreignHarnesses', async (importOriginal) => {
 });
 
 import { runHappyAgent } from './runHappyAgent';
-import { forwardAgentApiEventToDaemon, listDaemonProfiles, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, listDaemonProfiles, resolveDaemonProfile, selectDaemonSmartProfileDetailed, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -478,6 +479,13 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Invalid Model Child',
         });
     }
+    if (text.includes('spawn smart child')) {
+        return toolCallEvents('call-smart-child-1', 'create_agent', {
+            prompt: 'smart child thing',
+            harness: 'happy',
+            description: 'Smart Child',
+        });
+    }
     if (text.includes('spawn profile child')) {
         return toolCallEvents('call-profile-child-1', 'create_agent', {
             prompt: 'profile child thing',
@@ -778,6 +786,8 @@ describe('runHappyAgent integration', () => {
         state.providerSessionOptions = [];
         vi.mocked(resolveDaemonProfile).mockReset();
         vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
+        vi.mocked(selectDaemonSmartProfileDetailed).mockReset();
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue(null);
         state.foreignHarnesses = [];
         session = new FakeSession();
         state.session = session;
@@ -1268,6 +1278,62 @@ describe('runHappyAgent integration', () => {
         await waitForText(session, 'CHILD:profile claude child thing:claude-code/sonnet');
         expect(state.foreignEnvCalls.some((env) => env.ANTHROPIC_MODEL === 'model-p' && env.ANTHROPIC_AUTH_TOKEN === 'token-p')).toBe(true);
         expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+    });
+
+    it('lets Smart Profile choose the create_agent profile when none is passed', async () => {
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue({
+            ok: true,
+            selection: {
+                groupId: 'happy-smart:claude',
+                harness: 'claude',
+                tier: null,
+                profile: {
+                    id: 'smart-profile',
+                    name: 'Smart Pick',
+                    environmentVariables: { ANTHROPIC_MODEL: 'model-s' },
+                },
+                reason: 'usage',
+                blocked: [],
+            },
+        });
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => id === 'smart-profile'
+            ? {
+                id: 'smart-profile',
+                name: 'Smart Pick',
+                environmentVariables: {
+                    ANTHROPIC_MODEL: 'model-s',
+                    ANTHROPIC_AUTH_TOKEN: 'token-s',
+                    ANTHROPIC_BASE_URL: 'https://smart.example.test',
+                },
+            }
+            : null);
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn smart child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'smart child thing:model-s:model-a');
+
+        expect(vi.mocked(selectDaemonSmartProfileDetailed)).toHaveBeenCalledWith(expect.objectContaining({
+            groupId: 'happy-smart:claude',
+            harness: 'claude',
+            mode: 'human',
+        }));
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('smart-profile');
+        expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+        expect(session.subagents.find((item) => item.description === 'Smart Child'))
+            .toMatchObject({ status: 'completed', model: 'model-s' });
+    });
+
+    it('inherits the session credentials when Smart Profile has no member for create_agent', async () => {
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue({
+            ok: false,
+            error: 'no available member',
+            blocked: [],
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn smart child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'smart child thing:model-a:model-a');
+        expect(vi.mocked(resolveDaemonProfile)).not.toHaveBeenCalledWith('smart-profile');
     });
 
     it('runs an Antigravity profile through create_agent without resolving the Happy harness provider', async () => {

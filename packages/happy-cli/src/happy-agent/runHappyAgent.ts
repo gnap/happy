@@ -39,7 +39,7 @@ import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessag
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
-import { forwardAgentApiEventToDaemon, forwardProviderUsageToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, forwardProviderUsageToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, selectDaemonSmartProfileDetailed, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -292,6 +292,31 @@ function parseFailureResolutionUpdate(value: unknown): FailureResolutionUpdate |
         action: raw.action,
         ...(typeof raw.model === 'string' && raw.model.length > 0 ? { model: raw.model } : {}),
     };
+}
+
+/**
+ * The Smart Profile harness a create_agent child runs under. The Happy harness uses the family
+ * of the main session's provider; providers without a Smart Profile (Grok, OpenAI-compatible,
+ * opencode) keep inheriting this session's credentials.
+ */
+export function smartProfileHarnessForChild(
+    childHarness: string,
+    mainKind: string,
+): 'claude' | 'codex' | 'agy' | undefined {
+    switch (childHarness) {
+        case 'claude-code':
+            return 'claude';
+        case 'codex-cli':
+            return 'codex';
+        case 'antigravity':
+        case 'agy':
+            return 'agy';
+        case 'happy':
+        case 'happy-agent':
+            return mainKind === 'claude' || mainKind === 'codex' ? mainKind : undefined;
+        default:
+            return undefined;
+    }
 }
 
 async function readMainAgentId(file: string): Promise<string | undefined> {
@@ -1423,7 +1448,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode).',
             'The tool waits for the sub-agent to finish and returns its final output.',
             `Harnesses available with this session's credentials: ${available.join(', ')}.`,
-            'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session; a profile can also unlock an external harness not listed above (for example antigravity).',
+            'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session; a profile can also unlock an external harness not listed above (for example antigravity). Without profile, Smart Profile chooses the account with the most remaining quota for that harness, falling back to this session\'s credentials.',
             profiles,
         ].join(' ');
     };
@@ -1437,7 +1462,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             harness: Type.Optional(Type.String({ description: 'Harness id; defaults to happy.' })),
             model: Type.Optional(Type.String({ description: 'Model id for the chosen harness; defaults to that harness default. Use a harness model id (for example claude-code/opus); unknown ids are rejected.' })),
             effort: Type.Optional(Type.String({ description: 'Reasoning effort for the sub-agent.' })),
-            profile: Type.Optional(Type.String({ description: 'Optional account profile id from the daemon vault; overrides this session\'s provider for the sub-agent.' })),
+            profile: Type.Optional(Type.String({ description: 'Optional account profile id from the daemon vault; overrides this session\'s provider for the sub-agent. When omitted, Smart Profile picks the account with the most remaining quota for that harness.' })),
             background: Type.Optional(Type.Boolean({ description: 'Start the sub-agent in the background and return immediately; use agent_status to collect its result later.' })),
         }),
         returnType: Type.Object({
@@ -1446,6 +1471,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             model: Type.String(),
             output: Type.String(),
             background: Type.Optional(Type.Boolean()),
+            profile: Type.Optional(Type.String({ description: 'Profile Smart Profile chose when none was passed.' })),
         }),
         shouldReviewInAutoMode: () => true,
         async execute(toolCtx, args, call) {
@@ -1453,15 +1479,41 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 throw new Error('Agent system is not ready.');
             }
             const requestedHarness = (args.harness?.trim() || 'happy').toLowerCase();
-            const requestedProfileId = args.profile?.trim();
+            let requestedProfileId = args.profile?.trim();
+            /** The profile Smart Profile picked when the caller named none. */
+            let smartSelectedProfileId: string | undefined;
+            if (!requestedProfileId) {
+                const smartHarness = smartProfileHarnessForChild(requestedHarness, runtime.kind);
+                if (smartHarness) {
+                    const reply = await selectDaemonSmartProfileDetailed({
+                        groupId: `happy-smart:${smartHarness}`,
+                        harness: smartHarness,
+                        tier: null,
+                        currentProfileId: null,
+                        mode: 'human',
+                    }).catch(() => null);
+                    if (reply?.ok) {
+                        requestedProfileId = reply.selection.profile.id;
+                        smartSelectedProfileId = requestedProfileId;
+                        logger.debug(`[happy-agent] create_agent ${requestedHarness}: Smart Profile selected ${requestedProfileId}`);
+                    } else {
+                        logger.debug(`[happy-agent] create_agent ${requestedHarness}: Smart Profile unavailable (${reply ? reply.error : 'daemon unavailable'}); inheriting session credentials`);
+                    }
+                }
+            }
             let profileEnv: NodeJS.ProcessEnv | undefined;
             let profileEnvKeys: string[] | undefined;
             let profileHash = '';
-            if (requestedProfileId) {
-                const resolved = await resolveDaemonProfile(requestedProfileId);
-                if (!resolved) {
+            const resolved = requestedProfileId ? await resolveDaemonProfile(requestedProfileId) : null;
+            if (requestedProfileId && !resolved) {
+                if (!smartSelectedProfileId) {
                     throw new Error(`Profile "${requestedProfileId}" is not available from the daemon vault.`);
                 }
+                logger.debug(`[happy-agent] Smart Profile member ${requestedProfileId} did not resolve; inheriting session credentials`);
+                requestedProfileId = undefined;
+                smartSelectedProfileId = undefined;
+            }
+            if (requestedProfileId && resolved) {
                 const profileVariables: Record<string, string> = { ...resolved.environmentVariables };
                 if (resolved.proxyRoute && !Object.prototype.hasOwnProperty.call(profileVariables, 'HAPPY_PROXY_ROUTE')) {
                     profileVariables.HAPPY_PROXY_ROUTE = resolved.proxyRoute;
@@ -1786,13 +1838,20 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     model: childEntry.actualModel ?? model,
                     output: `Use agent_status with agent_id="${childId}" to collect its result.`,
                     background: true,
+                    ...(smartSelectedProfileId ? { profile: smartSelectedProfileId } : {}),
                 };
             }
 
             try {
                 const output = await runChild();
                 finishChildSuccess(output);
-                return { agent_id: childId, harness: harnessLabel, model: childEntry.actualModel ?? model, output };
+                return {
+                    agent_id: childId,
+                    harness: harnessLabel,
+                    model: childEntry.actualModel ?? model,
+                    output,
+                    ...(smartSelectedProfileId ? { profile: smartSelectedProfileId } : {}),
+                };
             } catch (error) {
                 const aborted = abortedByCaller || lifetime?.aborted === true;
                 throw finishChildFailure(error, aborted);

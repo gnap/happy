@@ -484,6 +484,7 @@ function requestProfileFromDaemon(
     method: 'list' | 'resolve' | 'smart-select',
     profileId?: string,
     extra?: Record<string, unknown>,
+    timeoutMs = 5_000,
 ): Promise<Record<string, unknown> | null> {
     const client = activeClient;
     const socket = client?.socket ?? null;
@@ -495,7 +496,7 @@ function requestProfileFromDaemon(
         const timer = setTimeout(() => {
             client.profileRequests.delete(requestId);
             resolve(null);
-        }, 5_000);
+        }, timeoutMs);
         client.profileRequests.set(requestId, { resolve: (value) => resolve(value), timer });
         try {
             send(socket, {
@@ -562,7 +563,7 @@ export async function selectDaemonSmartProfileDetailed(options: {
         ...(options.tier !== undefined ? { tier: options.tier } : {}),
         ...(options.currentProfileId !== undefined ? { currentProfileId: options.currentProfileId } : {}),
         selectionMode: options.mode ?? 'human',
-    });
+    }, 50_000);
     if (!reply) return null;
     const blocked = Array.isArray(reply.blocked)
         ? reply.blocked.filter((item): item is { profileId: string; reason: string; detail?: string } =>
