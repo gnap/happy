@@ -401,6 +401,7 @@ export const HappyHarnessChatList = React.memo((props: {
                         sessionId={props.session.id}
                         getMessageById={getMessageById}
                         outboxStatus={failed ? 'failed' : 'sending'}
+                        sendError={failed ? item.sendError : undefined}
                         onRetry={failed ? () => retryPendingSend(item.message.id) : undefined}
                     />
                 </View>

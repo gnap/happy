@@ -40,6 +40,8 @@ export type AgentApiClientOptions = {
     getToken: (baseUrl: string, machineKey: Uint8Array) => Promise<{ token: string }>;
     invalidateToken: (baseUrl: string) => void;
     clientVersion?: string;
+    /** Resolved daemon route (lan/relay), included in transport error diagnostics. */
+    route?: string;
     timeoutMs?: number;
 };
 
@@ -133,8 +135,20 @@ async function requestJson<T>(
 ): Promise<T> {
     const url = agentApiUrl(options.baseUrl, path);
     const timeoutMs = options.timeoutMs ?? 20_000;
+    const context = [
+        `${init.method ?? 'GET'} ${path.split('?')[0]}`,
+        ...(options.route ? [`route=${options.route}`] : []),
+    ].join(', ');
     for (let attempt = 0; attempt < 2; attempt += 1) {
-        const credential = await options.getToken(options.baseUrl, options.machineKey);
+        let credential: { token: string };
+        try {
+            credential = await options.getToken(options.baseUrl, options.machineKey);
+        } catch (error) {
+            throw new AgentApiError(
+                `auth: ${error instanceof Error ? error.message : String(error)} (${context})`,
+                'network',
+            );
+        }
         const headers = new Headers(init.headers);
         headers.set('accept', 'application/json');
         headers.set('authorization', `Bearer ${credential.token}`);
@@ -146,7 +160,11 @@ async function requestJson<T>(
         }
 
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, timeoutMs);
         (timer as unknown as { unref?: () => void }).unref?.();
         let response: Response;
         try {
@@ -156,10 +174,12 @@ async function requestJson<T>(
                 signal: controller.signal,
             });
         } catch (error) {
-            throw new AgentApiError(
-                error instanceof Error ? error.message : 'Agent API request failed',
-                'network',
-            );
+            const reason = timedOut
+                ? `timeout after ${timeoutMs}ms`
+                : error instanceof Error
+                    ? `${error.name === 'AbortError' ? 'aborted' : 'network'}: ${error.message}`
+                    : 'network failure';
+            throw new AgentApiError(`${reason} (${context})`, 'network');
         } finally {
             clearTimeout(timer);
         }
@@ -171,8 +191,11 @@ async function requestJson<T>(
         }
         if (!response.ok) {
             const detail = await readErrorDetail(response);
-            const message = detail && typeof detail === 'object' && 'error' in detail
+            const detailMessage = detail && typeof detail === 'object' && 'error' in detail
                 ? String((detail as { error?: unknown }).error)
+                : null;
+            const message = detailMessage
+                ? `${detailMessage} (HTTP ${response.status})`
                 : `Agent API answered ${response.status}`;
             throw new AgentApiError(
                 message,
