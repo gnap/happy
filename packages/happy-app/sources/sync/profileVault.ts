@@ -27,12 +27,23 @@ export type VaultProfile = {
     proxyViaRelay?: boolean;
 };
 
+export type VaultSmartProfileGroup = {
+    id: string;
+    name: string;
+    harness?: string;
+    memberProfileIds: string[];
+    strategy?: 'priority';
+    enabled?: boolean;
+};
+
 export type VaultPayload = {
     schema: 1;
     vaultId: string;
     version: number;
     sourceSettingsVersion: number;
     profiles: VaultProfile[];
+    /** Smart Profile groups; additive for older daemons. */
+    smartProfiles?: VaultSmartProfileGroup[];
     /** Daemon tag -> vault public key the wraps were built for; lets republish be idempotent. */
     machineKeys?: Record<string, string>;
     /** Account-level Git remote for memory sync; absent in older snapshots. */
@@ -170,6 +181,7 @@ export function profileSnapshot(profiles: readonly AIBackendProfile[]): VaultPro
 
 export type BuildVaultSnapshotOptions = {
     profiles: readonly AIBackendProfile[];
+    smartProfiles?: readonly VaultSmartProfileGroup[];
     memoryGitRemote?: string | null;
     settingsVersion: number;
     accountSigningSecret: Uint8Array;
@@ -214,6 +226,14 @@ export async function buildVaultSnapshot(
         version,
         sourceSettingsVersion: options.settingsVersion,
         profiles,
+        ...(options.smartProfiles && options.smartProfiles.length > 0
+            ? {
+                smartProfiles: options.smartProfiles.map((group) => ({
+                    ...group,
+                    memberProfileIds: [...group.memberProfileIds],
+                })),
+            }
+            : {}),
         machineKeys,
         memoryGitRemote: normalizeMemoryGitRemote(options.memoryGitRemote),
         publishedAt: now,
@@ -330,6 +350,32 @@ export function vaultProfilesEqual(a: readonly VaultProfile[], b: readonly Vault
     return canonicalVaultProfiles(a) === canonicalVaultProfiles(b);
 }
 
+function canonicalVaultSmartProfileGroup(group: VaultSmartProfileGroup): Record<string, unknown> {
+    return {
+        id: group.id,
+        name: group.name,
+        ...(group.harness !== undefined ? { harness: group.harness } : {}),
+        memberProfileIds: [...group.memberProfileIds],
+        ...(group.strategy !== undefined ? { strategy: group.strategy } : {}),
+        ...(group.enabled !== undefined ? { enabled: group.enabled } : {}),
+    };
+}
+
+function canonicalVaultSmartProfiles(groups: readonly VaultSmartProfileGroup[]): string {
+    return JSON.stringify(
+        [...groups]
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            .map(canonicalVaultSmartProfileGroup),
+    );
+}
+
+export function vaultSmartProfilesEqual(
+    a: readonly VaultSmartProfileGroup[],
+    b: readonly VaultSmartProfileGroup[],
+): boolean {
+    return canonicalVaultSmartProfiles(a) === canonicalVaultSmartProfiles(b);
+}
+
 /**
  * Whether the remote snapshot names the same profiles as local but still uses the legacy
  * `*_AUTH_JSON` placeholder wire form for a login reference instead of `*_AUTH_ACCOUNT_ID`.
@@ -358,11 +404,17 @@ export function decideVaultConflict(input: {
     localSettingsVersion: number;
     remoteProfiles: readonly VaultProfile[];
     localProfiles: readonly VaultProfile[];
+    remoteSmartProfiles?: readonly VaultSmartProfileGroup[];
+    localSmartProfiles?: readonly VaultSmartProfileGroup[];
     hasPendingProfileEdit: boolean;
 }): 'publish' | 'wait' {
     if (input.remoteSettingsVersion > input.localSettingsVersion) return 'wait';
     if (input.remoteSettingsVersion < input.localSettingsVersion) return 'publish';
-    if (vaultProfilesEqual(input.remoteProfiles, input.localProfiles)) {
+    if (vaultProfilesEqual(input.remoteProfiles, input.localProfiles)
+        && vaultSmartProfilesEqual(
+            input.remoteSmartProfiles ?? [],
+            input.localSmartProfiles ?? [],
+        )) {
         return 'publish';
     }
     return input.hasPendingProfileEdit ? 'publish' : 'wait';
@@ -377,13 +429,15 @@ export function decideVaultConflict(input: {
  * the snapshot without a daemon key.
  */
 export function vaultSnapshotMatchesLocal(input: {
-    payload: Pick<VaultPayload, 'profiles' | 'machineKeys' | 'memoryGitRemote'>;
+    payload: Pick<VaultPayload, 'profiles' | 'smartProfiles' | 'machineKeys' | 'memoryGitRemote'>;
     envelope: Pick<VaultEnvelope, 'wraps'>;
     profiles: readonly VaultProfile[];
+    smartProfiles?: readonly VaultSmartProfileGroup[];
     machineKeys: Record<string, string>;
     memoryGitRemote?: string | null;
 }): boolean {
     if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    if (!vaultSmartProfilesEqual(input.payload.smartProfiles ?? [], input.smartProfiles ?? [])) return false;
     if (normalizeMemoryGitRemote(input.payload.memoryGitRemote) !== normalizeMemoryGitRemote(input.memoryGitRemote)) return false;
     const remoteKeys = input.payload.machineKeys ?? {};
     if (Object.keys(remoteKeys).length !== Object.keys(input.machineKeys).length) return false;
@@ -408,13 +462,15 @@ export function vaultSnapshotMatchesLocal(input: {
  * the relay snapshot are left in place until profiles actually change.
  */
 export function vaultSnapshotCoversLocal(input: {
-    payload: Pick<VaultPayload, 'profiles' | 'machineKeys' | 'memoryGitRemote'>;
+    payload: Pick<VaultPayload, 'profiles' | 'smartProfiles' | 'machineKeys' | 'memoryGitRemote'>;
     envelope: Pick<VaultEnvelope, 'wraps'>;
     profiles: readonly VaultProfile[];
+    smartProfiles?: readonly VaultSmartProfileGroup[];
     machineKeys: Record<string, string>;
     memoryGitRemote?: string | null;
 }): boolean {
     if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    if (!vaultSmartProfilesEqual(input.payload.smartProfiles ?? [], input.smartProfiles ?? [])) return false;
     if (normalizeMemoryGitRemote(input.payload.memoryGitRemote) !== normalizeMemoryGitRemote(input.memoryGitRemote)) return false;
     if (!input.envelope.wraps.some((wrap) => wrap.kind === 'account')) return false;
     const remoteKeys = input.payload.machineKeys ?? {};

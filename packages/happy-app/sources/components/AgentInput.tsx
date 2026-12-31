@@ -28,6 +28,8 @@ import type { AgentState } from '@/sync/storageTypes';
 import { Metadata } from '@/sync/storageTypes';
 
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
+import { findSmartProfileChoice, getSmartProfileChoices } from '@/sync/smartProfiles';
+import { SmartProfileOptionSubtitle } from '@/components/SmartProfileOptionSubtitle';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import type { ProfileHarnessSupport } from '@/sync/harnessSupport';
 import { useRouter } from 'expo-router';
@@ -154,6 +156,12 @@ interface AgentInputProps {
     minHeight?: number;
     profileId?: string | null;
     onProfileChange?: (profileId: string | null) => void;
+    smartProfileId?: string | null;
+    onSmartProfileChange?: (smartProfileId: string | null) => void;
+    /** The concrete profile the CLI last chose while Smart Profile is active. */
+    smartProfileActiveProfileId?: string | null;
+    /** Whether the selected machine's daemon understands Smart Profile fields. */
+    smartProfileSupported?: boolean;
     /** Per-profile harness support from the daemon, for the current agent/harness. */
     profileSupport?: Record<string, ProfileHarnessSupport>;
     /** Keep incompatible profiles visible when support reasons explain why they are unavailable. */
@@ -590,6 +598,24 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         () => getProfilesForAgent(customProfiles, props.showAllProfiles ? undefined : props.agentType),
         [customProfiles, props.agentType, props.showAllProfiles],
     );
+    const smartProfileChoices = React.useMemo(
+        () => props.smartProfileSupported === false
+            ? []
+            : getSmartProfileChoices(props.agentType, customProfiles),
+        [customProfiles, props.agentType, props.smartProfileSupported],
+    );
+    const currentSmartProfile = React.useMemo(
+        () => findSmartProfileChoice(props.smartProfileId, props.agentType, customProfiles),
+        [customProfiles, props.agentType, props.smartProfileId],
+    );
+    const activeSmartProfileMember = React.useMemo(() => {
+        const id = props.smartProfileActiveProfileId ?? props.profileId ?? null;
+        if (!id) return null;
+        return currentSmartProfile?.members.find((member) => member.id === id)
+            ?? customProfiles.find((profile) => profile.id === id)
+            ?? getBuiltInProfile(id)
+            ?? null;
+    }, [currentSmartProfile, customProfiles, props.profileId, props.smartProfileActiveProfileId]);
     const profileOptionSupport = React.useCallback((profile: AIBackendProfile) => {
         const support = props.profileSupport?.[profile.id];
         const locallyCompatible = !props.agentType || validateProfileForAgent(profile, props.agentType);
@@ -619,7 +645,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [customProfiles, props.profileId, props.agentType]);
     // Available even with no profiles yet: "None" and "Manage profiles…" keep
     // the env-profile menu reachable from the composer.
-    const showProfileControls = !!props.onProfileChange;
+    const showProfileControls = !!props.onProfileChange || !!props.onSmartProfileChange;
+    const hasActiveSmartProfile = !!props.smartProfileId && !!currentSmartProfile;
     const hasActiveProfile = !!props.profileId && !!currentProfile;
 
     // Calculate context warning - use CLI /context pct when available
@@ -914,8 +941,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     );
 
     const renderModelSelector = (onPress?: () => void) => {
+        const smartProfileLabel = hasActiveSmartProfile ? t('agentInput.profile.smartProfile') : null;
         const label = [
-            hasActiveProfile ? currentProfile!.name : null,
+            hasActiveSmartProfile ? smartProfileLabel : hasActiveProfile ? currentProfile!.name : null,
             props.modelMode?.name,
             modelSupportsEffort && props.thinkingLevel != null && props.thinkingLevel !== 'auto'
                 ? currentEffortLabel
@@ -954,6 +982,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 onPress={() => {
                     if (unavailable) return;
                     hapticsLight();
+                    props.onSmartProfileChange?.(null);
                     props.onProfileChange?.(profile.id);
                     setShowModelMenu(false);
                 }}
@@ -964,7 +993,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 ]}
             >
                 <View style={styles.modelMenuCheck}>
-                    {props.profileId === profile.id && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                    {!hasActiveSmartProfile && props.profileId === profile.id && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
                 </View>
                 <View style={styles.modelMenuOptionLabels}>
                     <Text style={styles.modelMenuOptionText} numberOfLines={1}>{profile.name}</Text>
@@ -977,6 +1006,37 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             {reason ?? t('newSession.failedToStart')}
                         </Text>
                     ) : null}
+                </View>
+            </Pressable>
+        );
+    };
+
+    const renderSmartProfileOption = (choice: (typeof smartProfileChoices)[number]) => {
+        return (
+            <Pressable
+                key={choice.id}
+                testID={`smart-profile-option-${choice.id}`}
+                onPress={() => {
+                    hapticsLight();
+                    props.onSmartProfileChange?.(choice.id);
+                    setShowModelMenu(false);
+                }}
+                style={({ pressed }) => [
+                    styles.modelMenuOption,
+                    pressed && { backgroundColor: theme.colors.surfacePressed },
+                ]}
+            >
+                <View style={styles.modelMenuCheck}>
+                    {props.smartProfileId === choice.id && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                </View>
+                <View style={styles.modelMenuOptionLabels}>
+                    <Text style={styles.modelMenuOptionText} numberOfLines={1}>{t('agentInput.profile.smartProfile')}</Text>
+                    <SmartProfileOptionSubtitle
+                        members={choice.members}
+                        activeMemberId={activeSmartProfileMember?.id ?? null}
+                        activeMemberName={activeSmartProfileMember?.name ?? null}
+                        style={styles.modelMenuOptionReason}
+                    />
                 </View>
             </Pressable>
         );
@@ -1132,16 +1192,28 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                     testID="profile-option-none"
                                                     onPress={() => {
                                                         hapticsLight();
+                                                        props.onSmartProfileChange?.(null);
                                                         props.onProfileChange?.(null);
                                                         setShowModelMenu(false);
                                                     }}
                                                     style={({ pressed }) => [styles.modelMenuOption, pressed && { backgroundColor: theme.colors.surfacePressed }]}
                                                 >
                                                     <View style={styles.modelMenuCheck}>
-                                                        {!props.profileId && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                                                        {!props.profileId && !hasActiveSmartProfile && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
                                                     </View>
                                                     <Text style={styles.modelMenuOptionText}>{t('agentInput.profile.none')}</Text>
                                                 </Pressable>
+                                                {smartProfileChoices.length > 0 ? (
+                                                    <>
+                                                        <Text
+                                                            testID="profile-section-smart"
+                                                            style={styles.modelMenuSection}
+                                                        >
+                                                            {t('agentInput.profile.smartProfiles')}
+                                                        </Text>
+                                                        {smartProfileChoices.map(renderSmartProfileOption)}
+                                                    </>
+                                                ) : null}
                                                 {profileGroups.unavailable.length === 0 ? (
                                                     profileGroups.available.map(renderProfileOption)
                                                 ) : (
@@ -1572,7 +1644,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 {/* One session-level selector: model and thinking effort are
                                     different settings, so the bottom shows one control and its
                                     menu names both. Effort only appears for models that offer
-                                    one; Default and Adaptive Usage have none. */}
+                                    one; Default has none. */}
                                 {props.modelMode && (
                                     <View style={styles.composerSelectors}>
                                         {renderModelSelector(handleModelSettingsPress)}

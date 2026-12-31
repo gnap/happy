@@ -1,0 +1,27 @@
+appId: ${APP_ID}
+---
+# Smart Profile is built in per harness; profile settings no longer offer group creation.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-profiles"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-profiles"
+- extendedWaitUntil:
+    visible:
+      id: "profiles-add"
+    timeout: 30000
+- assertNotVisible:
+    id: "smart-profiles-add"
+- takeScreenshot: "smart-profiles-settings-none"

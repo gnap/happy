@@ -10,7 +10,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { appVaultCrypto, type VaultCrypto } from './profileVault';
 
-export const ACCOUNT_AUTH_NAMESPACES = ['codex', 'agy'] as const;
+export const ACCOUNT_AUTH_NAMESPACES = ['codex', 'agy', 'usage'] as const;
 export type AccountAuthNamespace = (typeof ACCOUNT_AUTH_NAMESPACES)[number];
 
 const ACCOUNT_AUTH_CONFIG: Record<AccountAuthNamespace, {
@@ -27,6 +27,11 @@ const ACCOUNT_AUTH_CONFIG: Record<AccountAuthNamespace, {
         signingPrefix: 'happy-agy-auth-v1.put',
         readPrefix: 'happy-agy-auth-v1.get',
         docIdPrefix: 'happy-agy-auth-v1',
+    },
+    usage: {
+        signingPrefix: 'happy-usage-v1.put',
+        readPrefix: 'happy-usage-v1.get',
+        docIdPrefix: 'happy-usage-v1',
     },
 };
 

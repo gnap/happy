@@ -805,6 +805,9 @@ export type RestartAsk = {
     expectAccepted?: boolean;
     /** The profile to boot with; the daemon resolves its environment from the vault. */
     profileId?: string | null;
+    /** Keep routing inside this Smart Profile group on restart. */
+    smartProfileId?: string | null;
+    smartProfileTier?: string | null;
     /**
      * The profile's environment as it is *now*, sent only as the fallback when the daemon cannot
      * resolve `profileId` from its vault (old daemon or an edit not yet published).
@@ -829,6 +832,8 @@ export function restartAskBody(
     generation?: number;
     expect?: 'accepted';
     profileId?: string | null;
+    smartProfileId?: string | null;
+    smartProfileTier?: string | null;
     environmentVariables?: Record<string, string>;
     profileEnvFallback?: boolean;
     proxyViaRelay?: boolean;
@@ -841,6 +846,8 @@ export function restartAskBody(
         generation?: number;
         expect?: 'accepted';
         profileId?: string | null;
+        smartProfileId?: string | null;
+        smartProfileTier?: string | null;
         environmentVariables?: Record<string, string>;
         profileEnvFallback?: boolean;
         proxyViaRelay?: boolean;
@@ -849,6 +856,8 @@ export function restartAskBody(
         ...(ask.generation !== undefined ? { generation: ask.generation } : {}),
         ...(ask.expectAccepted ? { expect: 'accepted' as const } : {}),
         ...(ask.profileId !== undefined ? { profileId: ask.profileId } : {}),
+        ...(ask.smartProfileId !== undefined ? { smartProfileId: ask.smartProfileId } : {}),
+        ...(ask.smartProfileTier !== undefined ? { smartProfileTier: ask.smartProfileTier } : {}),
         ...(ask.environmentVariables !== undefined ? { environmentVariables: ask.environmentVariables } : {}),
         ...(ask.profileEnvFallback ? { profileEnvFallback: true } : {}),
         ...(ask.proxyViaRelay !== undefined ? { proxyViaRelay: ask.proxyViaRelay } : {}),
@@ -933,6 +942,8 @@ export type LanSpawnRequest = {
     agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'happy-agent';
     clientRequestId?: string;
     profileId?: string | null;
+    smartProfileId?: string | null;
+    smartProfileTier?: string | null;
     profileEnvFallback?: boolean;
     environmentVariables?: Record<string, string>;
     proxyViaRelay?: boolean;
