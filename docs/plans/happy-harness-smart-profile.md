@@ -1,5 +1,13 @@
 # Happy Harness Smart Profile 与 Adaptive Usage 升级设计
 
+> **实现更新（2026-12-31）**：Smart Profile 不再需要用户创建组。它是每个受支持
+> harness（`claude` / `codex` / `agy`）内置的调度策略，成员自动取该 harness 下所有兼容
+> profile，App 用稳定 ID `happy-smart:<harness>` 选择。策略改为**不设优先级、按可用额度
+> 自动选择**：硬阻断（耗尽、不可用、不支持当前 tier）的成员跳过；人工回合选剩余额度最高的
+> 成员，未知用量只作兜底、不压过已知用量；自动/后台回合在成员仍可用时保持当前成员。
+> 下文关于“手动创建/排序组”和 `priority` 策略的内容视为早期设计记录，以本节和当前代码为准。
+
+
 > 状态：设计已评审，待实施
 > 日期：2026-12-31
 > 涉及：`happy-app`（profile 设置、provider/model 选择器、用量展示）、`happy-cli`（daemon vault、happy-agent provider 运行时、Agent API）、`happy-wire`（新增可选字段）

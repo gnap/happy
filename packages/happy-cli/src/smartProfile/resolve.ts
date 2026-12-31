@@ -5,8 +5,42 @@ import type {
     SmartProfileSelectionResult,
     SmartProfileUsageLike,
 } from './types';
-import { isSmartProfileUsageBlocked, selectSmartProfileMember } from './selection';
+import { isSmartProfileUsageBlocked, selectSmartProfileMember, smartProfileUsageRemaining } from './selection';
 import { supportsLegacySmartProfileTier } from './tiers';
+
+
+export const SMART_PROFILE_ID_PREFIX = 'happy-smart:';
+
+export function builtInSmartProfileGroupId(harness: string): string {
+    return `${SMART_PROFILE_ID_PREFIX}${normalizeSmartProfileHarness(harness) ?? harness}`;
+}
+
+/**
+ * Resolve the group a caller names. Smart Profile is built in per supported harness: its members
+ * are every vault profile for that harness. Explicit groups remain readable for older callers.
+ */
+export function resolveSmartProfileGroupForRequest(input: {
+    groupId: string;
+    harness: string;
+    profiles: readonly SmartProfileVaultProfile[];
+    explicitGroups?: readonly SmartProfileGroup[];
+}): SmartProfileGroup | null {
+    const id = input.groupId.trim();
+    const requestedHarness = normalizeSmartProfileHarness(input.harness);
+    if (id.startsWith(SMART_PROFILE_ID_PREFIX)) {
+        const groupHarness = normalizeSmartProfileHarness(id.slice(SMART_PROFILE_ID_PREFIX.length));
+        if (!groupHarness || (requestedHarness && groupHarness !== requestedHarness)) return null;
+        return {
+            id,
+            name: 'Smart Profile',
+            harness: groupHarness,
+            memberProfileIds: input.profiles.map((profile) => profile.id),
+            strategy: 'priority',
+            enabled: true,
+        };
+    }
+    return input.explicitGroups?.find((group) => group.id === id) ?? null;
+}
 
 export interface SmartProfileVaultProfile {
     id: string;
@@ -89,7 +123,7 @@ export function resolveSmartProfileFromVault<TProfile extends SmartProfileVaultP
             return { profileId, available: false, unavailableReason: 'profile not found' };
         }
         const env = input.expandEnvironment(profile);
-        const compatible = isProfileCompatibleWithHarness(profile, requestedHarness);
+        const compatible = isSmartProfileCompatibleWithHarness(profile, requestedHarness);
         const usage = input.usageFor(profileId);
         return {
             profileId,
@@ -125,6 +159,9 @@ export function resolveSmartProfileFromVault<TProfile extends SmartProfileVaultP
             if (isSmartProfileUsageBlocked(candidate.usage, input.now)) {
                 return [{ profileId: candidate.profileId, reason: 'usage_limit' }];
             }
+            if (smartProfileUsageRemaining(candidate.usage, input.now) === null) {
+                return [{ profileId: candidate.profileId, reason: 'usage_unknown' }];
+            }
             return [];
         });
         return {
@@ -149,7 +186,7 @@ export function resolveSmartProfileFromVault<TProfile extends SmartProfileVaultP
     };
 }
 
-function isProfileCompatibleWithHarness(profile: SmartProfileVaultProfile, harness: string): boolean {
+export function isSmartProfileCompatibleWithHarness(profile: SmartProfileVaultProfile, harness: string): boolean {
     const compatibility = profile.compatibility;
     if (!compatibility || typeof compatibility !== 'object') return true;
     const keys = harness === 'claude'

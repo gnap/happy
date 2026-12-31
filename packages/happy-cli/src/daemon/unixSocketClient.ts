@@ -537,7 +537,7 @@ export type DaemonSmartProfileSelection = {
     harness?: string;
     tier?: string | null;
     profile: DaemonResolvedProfile;
-    reason: 'current' | 'priority';
+    reason: 'current' | 'usage';
     blocked: Array<{ profileId: string; reason: string; detail?: string }>;
 };
 
@@ -602,7 +602,7 @@ export async function selectDaemonSmartProfileDetailed(options: {
             ...(typeof p.proxyRoute === 'string' ? { proxyRoute: p.proxyRoute } : {}),
             ...(typeof p.proxyViaRelay === 'boolean' ? { proxyViaRelay: p.proxyViaRelay } : {}),
         },
-        reason: selection.reason === 'current' ? 'current' : 'priority',
+        reason: selection.reason === 'current' ? 'current' : 'usage',
         blocked: Array.isArray(selection.blocked)
             ? selection.blocked.filter((item): item is { profileId: string; reason: string; detail?: string } =>
                 !!item && typeof item === 'object' && typeof (item as any).profileId === 'string' && typeof (item as any).reason === 'string')

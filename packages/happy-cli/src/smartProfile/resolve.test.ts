@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSmartProfileHarness, resolveSmartProfileFromVault, type SmartProfileVaultProfile } from './resolve';
+import {
+    builtInSmartProfileGroupId,
+    normalizeSmartProfileHarness,
+    resolveSmartProfileFromVault,
+    resolveSmartProfileGroupForRequest,
+    SMART_PROFILE_ID_PREFIX,
+    type SmartProfileVaultProfile,
+} from './resolve';
 
 function resolve(overrides: Partial<Parameters<typeof resolveSmartProfileFromVault>[0]> = {}) {
     const profiles = new Map<string, SmartProfileVaultProfile>([
@@ -16,7 +23,7 @@ function resolve(overrides: Partial<Parameters<typeof resolveSmartProfileFromVau
         group: { id: 'g1', name: 'Claude subscription', harness: 'claude', memberProfileIds: ['a', 'b'] },
         lookupProfile: (id): SmartProfileVaultProfile | null => profiles.get(id) ?? null,
         expandEnvironment: (profile) => ({ ...(profile.environmentVariables ?? {}) }),
-        usageFor: () => null,
+        usageFor: () => ({ windows: [{ usedPercent: 10 }] }),
         harness: 'claude',
         ...overrides,
     });
@@ -32,7 +39,7 @@ describe('normalizeSmartProfileHarness', () => {
 });
 
 describe('resolveSmartProfileFromVault', () => {
-    it('selects the first eligible profile in priority order', () => {
+    it('selects the first eligible profile when usage is unknown', () => {
         const result = resolve();
         expect(result.ok).toBe(true);
         if (!result.ok) return;
@@ -45,7 +52,7 @@ describe('resolveSmartProfileFromVault', () => {
             now: 1_000,
             usageFor: (profileId) => profileId === 'a'
                 ? { windows: [{ usedPercent: 100, resetsAt: 2_000 }] }
-                : null,
+                : { windows: [{ usedPercent: 50 }] },
         });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
@@ -92,7 +99,7 @@ describe('resolveSmartProfileFromVault', () => {
 
     it('treats an incompatible member as unavailable', () => {
         const result = resolve({
-            usageFor: () => null,
+            usageFor: () => ({ windows: [{ usedPercent: 10 }] }),
             lookupProfile: (id): SmartProfileVaultProfile | null => id === 'a'
                 ? { id: 'a', compatibility: { claude: false }, environmentVariables: {} }
                 : id === 'b'
@@ -125,5 +132,49 @@ describe('resolveSmartProfileFromVault', () => {
             .toMatchObject({ ok: false, error: 'smart profile group is disabled' });
         expect(resolve({ group: { id: 'g', name: 'g', memberProfileIds: [] } }))
             .toMatchObject({ ok: false, error: 'smart profile group has no members' });
+    });
+});
+
+describe('built-in Smart Profile groups', () => {
+    const profiles: SmartProfileVaultProfile[] = [
+        { id: 'claude-a', compatibility: { claude: true, codex: false } },
+        { id: 'claude-b', compatibility: { claude: true } },
+        { id: 'codex-a', compatibility: { codex: true } },
+    ];
+
+    it('builds a group from every vault profile for the harness', () => {
+        const group = resolveSmartProfileGroupForRequest({
+            groupId: builtInSmartProfileGroupId('claude'),
+            harness: 'claude',
+            profiles,
+        });
+        expect(group).toMatchObject({
+            id: `${SMART_PROFILE_ID_PREFIX}claude`,
+            harness: 'claude',
+            memberProfileIds: ['claude-a', 'claude-b', 'codex-a'],
+        });
+    });
+
+    it('rejects a built-in id for a different harness', () => {
+        expect(resolveSmartProfileGroupForRequest({
+            groupId: builtInSmartProfileGroupId('codex'),
+            harness: 'claude',
+            profiles,
+        })).toBeNull();
+    });
+
+    it('still resolves legacy explicit groups', () => {
+        const explicit = {
+            id: 'smart-claude-live',
+            name: 'live',
+            harness: 'claude' as const,
+            memberProfileIds: ['claude-a'],
+        };
+        expect(resolveSmartProfileGroupForRequest({
+            groupId: explicit.id,
+            harness: 'claude',
+            profiles,
+            explicitGroups: [explicit],
+        })).toBe(explicit);
     });
 });

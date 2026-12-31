@@ -878,6 +878,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // concrete-profile logic runs. The resolved selection patches profileId/environmentVariables
         // into the message meta, so the rest of this handler stays the single env switcher.
         let smartProfileChanged = false;
+        let resolvedSmartProfileId: string | null = null;
         if (message.meta !== undefined) {
             try {
                 const smartResolution = await resolveSmartProfileMetaForTurn({
@@ -891,6 +892,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 if (smartResolution.handled) {
                     if (smartResolution.smartProfileId) {
                         message.meta = smartResolution.meta as UserMessage['meta'];
+                        resolvedSmartProfileId = smartResolution.selection.profile.id;
                         if (currentSmartProfileId !== smartResolution.smartProfileId) {
                             currentSmartProfileId = smartResolution.smartProfileId;
                             smartProfileChanged = true;
@@ -1072,6 +1074,18 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             }
         } else {
             logger.debug(`[loop] User message received with no profileId override, using current: ${currentProfileId ?? '(none)'}`);
+        }
+        // Smart Profile may resolve to the profile the process already uses; the env-switch
+        // branch above only stamps metadata when something changed, so persist the selected
+        // member explicitly so the App can show which account is currently active.
+        if (resolvedSmartProfileId
+            && currentProfileId === resolvedSmartProfileId
+            && metadata.profileId !== resolvedSmartProfileId) {
+            metadata.profileId = resolvedSmartProfileId;
+            process.env.HAPPY_INITIAL_PROFILE_ID = resolvedSmartProfileId;
+            session.updateMetadata((m) => ({ ...m, profileId: resolvedSmartProfileId }))
+                .catch((err) => logger.debug('[loop] Failed to persist Smart Profile member to metadata', err));
+            reportToDaemon();
         }
         // A cleared profile resets the process to the daemon baseline, which still carries the
         // spawn-time Smart Profile env. Re-assert the current selection after that reset.

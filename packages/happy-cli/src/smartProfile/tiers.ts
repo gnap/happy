@@ -26,7 +26,10 @@ export function supportsLegacySmartProfileTier(
             // Native Claude Code accounts understand the aliases without a profile override.
             return !hasExplicitOverride;
         }
-        if (requested === 'adaptiveusage') return false;
+        // Adaptive Usage is the App's legacy model-level routing mode. Smart Profile already does
+        // the routing, and Claude Code treats this code as "use the profile's configured default",
+        // so it is a valid default-like tier instead of blocking every member.
+        if (requested === 'adaptiveusage') return true;
         // A concrete model id is accepted as a literal; callers can use it as a tier.
         return true;
     }

@@ -25,7 +25,7 @@ const selection = {
         environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'token-b' },
         proxyViaRelay: true,
     },
-    reason: 'priority' as const,
+    reason: 'usage' as const,
     blocked: [{ profileId: 'profile-a', reason: 'usage_limit' }],
 };
 

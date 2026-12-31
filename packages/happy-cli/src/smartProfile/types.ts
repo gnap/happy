@@ -51,6 +51,7 @@ export interface SmartProfileBlockedMember {
         | 'unavailable'
         | 'tier_unsupported'
         | 'usage_limit'
+        | 'usage_unknown'
         | 'signin_missing';
     detail?: string;
 }
@@ -58,7 +59,7 @@ export interface SmartProfileBlockedMember {
 export interface SmartProfileSelectionResult {
     profileId: string;
     /** Why this member was chosen. */
-    reason: 'current' | 'priority';
+    reason: 'current' | 'usage';
     /** Members considered and why they were skipped (selected member excluded). */
     blocked: SmartProfileBlockedMember[];
 }

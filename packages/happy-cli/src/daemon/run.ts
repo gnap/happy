@@ -81,7 +81,7 @@ import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
 import { getProviderUsage, observeProviderUsage, peekCachedProviderUsage, type ProviderUsageObservation } from '@/usage/providerUsage';
-import { resolveSmartProfileFromVault } from '@/smartProfile/resolve';
+import { isSmartProfileCompatibleWithHarness, normalizeSmartProfileHarness, resolveSmartProfileFromVault, resolveSmartProfileGroupForRequest } from '@/smartProfile/resolve';
 import { getHarnessSupport } from '@/harnessSupport';
 import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
@@ -1837,10 +1837,6 @@ export async function startDaemon(): Promise<void> {
         let initialProfileId = explicitProfileId ?? (carriedProfileId || undefined);
         const preferCallerEnv = options.profileEnvFallback === true;
         if (requestedSmartProfileId) {
-          const group = profileVaultClient?.smartProfiles().find((candidate) => candidate.id === requestedSmartProfileId);
-          if (!group) {
-            return { type: 'error', errorMessage: `Smart Profile group ${requestedSmartProfileId} not found` };
-          }
           const harness = options.agent === 'codex'
             ? 'codex'
             : options.agent === 'agy'
@@ -1848,6 +1844,18 @@ export async function startDaemon(): Promise<void> {
               : options.agent === 'claude'
                 ? 'claude'
                 : options.agent ?? 'claude';
+          const group = profileVaultClient
+            ? resolveSmartProfileGroupForRequest({
+                groupId: requestedSmartProfileId,
+                harness,
+                profiles: profileVaultClient.profiles(),
+                explicitGroups: profileVaultClient.smartProfiles(),
+              })
+            : null;
+          if (!group) {
+            return { type: 'error', errorMessage: `Smart Profile group ${requestedSmartProfileId} not found` };
+          }
+          await warmSmartProfileUsage(group, harness);
           const resolved = resolveSmartProfileFromVault({
             group,
             lookupProfile: (profileId) => vaultProfileById(profileId),
@@ -3461,6 +3469,44 @@ export async function startDaemon(): Promise<void> {
       if (!profileVaultClient) return null;
       return profileVaultClient.profile(profileId);
     };
+    /**
+     * Refresh account usage for Smart Profile members before ranking them.
+     *
+     * Usage is cached in memory and lost on daemon restart; without this a fresh daemon has only
+     * unknown readings and could fall back to an account that cannot report quota at all. The
+     * probe is bounded/cached by providerUsage and failures leave the member unknown.
+     */
+    const warmSmartProfileUsage = async (
+      group: { memberProfileIds: readonly string[] },
+      harness: string,
+    ): Promise<void> => {
+      const normalized = normalizeSmartProfileHarness(harness);
+      if (!profileVaultClient || !normalized) return;
+      if (normalized !== 'claude' && normalized !== 'codex' && normalized !== 'agy') return;
+      const probeHarness = normalized as 'claude' | 'codex' | 'agy';
+      const profiles = group.memberProfileIds.flatMap((profileId) => {
+        const profile = profileVaultClient?.profile(profileId);
+        if (!profile || !isSmartProfileCompatibleWithHarness(profile, normalized)) return [];
+        return [{
+          profileId: profile.id,
+          harness: probeHarness,
+          environmentVariables: profile.environmentVariables ?? {},
+        }];
+      });
+      if (profiles.length === 0) return;
+      try {
+        const warmed = await getProviderUsage({ profiles }, providerUsageContext());
+        logger.debug(
+          '[DAEMON RUN] Smart Profile usage warm: '
+          + (warmed.providers.map((entry) => (
+            `${(entry.profileId ?? entry.providerId).slice(0, 8)}:${entry.windows.map((window) => window.usedPercent).join('/') || '-'}:exhausted=${entry.exhausted === true}:credits=${JSON.stringify(entry.credits ?? null)}`
+          )).join(', ') || '(none)'),
+        );
+      } catch (error) {
+        logger.debug('[DAEMON RUN] Smart Profile usage warm failed:', error instanceof Error ? error.message : String(error));
+      }
+    };
+
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
 
@@ -4403,8 +4449,15 @@ export async function startDaemon(): Promise<void> {
           return { ok: true, profile: profileResponse(profile) };
         }
         if (request.method === 'smart-select' && typeof request.smartProfileId === 'string') {
-          const group = client.smartProfiles().find((candidate) => candidate.id === request.smartProfileId);
+          const requestedHarness = typeof request.harness === 'string' ? request.harness : '';
+          const group = resolveSmartProfileGroupForRequest({
+            groupId: request.smartProfileId,
+            harness: requestedHarness,
+            profiles: client.profiles(),
+            explicitGroups: client.smartProfiles(),
+          });
           if (!group) return { ok: false, error: 'smart profile group not found' };
+          await warmSmartProfileUsage(group, requestedHarness || (group.harness ?? ''));
           const resolved = resolveSmartProfileFromVault({
             group,
             lookupProfile: (profileId) => client.profile(profileId),
@@ -4415,7 +4468,7 @@ export async function startDaemon(): Promise<void> {
                 ? { windows: usage.windows, credits: usage.credits, exhausted: usage.exhausted }
                 : null;
             },
-            harness: typeof request.harness === 'string' ? request.harness : (group.harness ?? ''),
+            harness: requestedHarness || (group.harness ?? ''),
             tier: typeof request.tier === 'string' ? request.tier : null,
             currentProfileId: typeof request.currentProfileId === 'string' ? request.currentProfileId : null,
             mode: request.selectionMode === 'auto' ? 'auto' : 'human',

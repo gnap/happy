@@ -7,5 +7,6 @@ describe('supportsLegacySmartProfileTier', () => {
         expect(supportsLegacySmartProfileTier('claude', {}, 'opus')).toBe(true);
         expect(supportsLegacySmartProfileTier('claude', { ANTHROPIC_MODEL: 'deepseek-reasoner' }, 'opus')).toBe(false);
         expect(supportsLegacySmartProfileTier('claude', { ANTHROPIC_MODEL: 'deepseek-reasoner' }, 'default')).toBe(true);
+        expect(supportsLegacySmartProfileTier('claude', { ANTHROPIC_MODEL: 'deepseek-reasoner' }, 'adaptiveUsage')).toBe(true);
     });
 });
