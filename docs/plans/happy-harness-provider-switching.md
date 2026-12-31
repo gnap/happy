@@ -16,7 +16,7 @@ Upstream 已经完整实现了“同一会话内切换 provider/account/model/ha
 - **本地必须补齐的缺口**：多 provider 配置投影、`providerId` 透传、真正的 `switchAndContinue`、provider 生命周期与原子切换、兼容矩阵、handoff 与历史读取、App 选择与提示。
 - **兼容底线**：旧 App、旧 CLI、旧 daemon、旧会话、旧 profile 流程、LAN/relay/Agent API 均不回归；server 不改 schema；新能力通过 capability + feature flag 逐步开启。
 
-本文档描述目标架构、协议形状、兼容矩阵、实施阶段和验收方式。当前尚未开始实现。
+本文档描述目标架构、协议形状、兼容矩阵、实施阶段和验收方式。本计划能力尚未开始实现；Smart Profile 内置版已在此之前落地，两者的边界与现状见 §1.6。
 
 ## 1. 调研结论
 
@@ -91,6 +91,74 @@ Upstream 的 `ProviderModelCompatibility` 语义如下：
 - 原阶段 2 拆为 **2a 兼容切换** 与 **2b 不兼容切换/handoff**。Smart Profile 只需要 2a（同家族成员切换保留上下文），不需要 2b。
 - 推荐顺序：Provider 阶段 1 → Provider 2a → Smart Profile（组配置、虚拟 provider、策略）→ 共享 App UI → Provider 2b（跨家族 reset/handoff）→ Provider 阶段 4。
 - Smart Profile 不能建在旧的 profile 签名重置逻辑上；跨 family 的自动切换明确不做，组外/跨 family 只允许显式切换并依赖 2b 的 handoff。
+
+### 1.6 术语与阶段边界
+
+本节用于消除“profile / provider / harness / Smart Profile”之间的歧义；实现和评审以本节的分层为准。
+
+#### 1.6.1 术语
+
+| 术语 | 含义 | 本计划中的例子 |
+|---|---|---|
+| **Profile** | daemon vault 里的一项账号/凭证配置，是凭证与端点的事实源；不另建账号库 | Profile A（Claude OAuth）、Profile B（Codex 账号）、Profile C（Grok / OpenAI-compatible 端点） |
+| **Provider / runtime 类型** | Happy Harness 内部实际调用的模型提供方类型；通常由 profile 的凭证/env 解析得到 | `claude`、`codex`、`grok`、`bedrock`、`openai_compatible` |
+| **Provider entry / providerId** | Provider 目录中面向客户端的稳定条目；首期为 “profile + Happy runtime”，只投影展示信息，不暴露密钥 | `happy-profile:<profileId>`；legacy `happy` 保留为当前 profile 的旧入口 |
+| **Harness** | Agent 的外层执行形态/外壳，不等同于模型 provider | `happy`（Happy Harness）；foreign harness：`claude-code`、`codex-cli`、`antigravity`、`opencode`、`acp` |
+| **Mode / route** | 会话持久保存的运行选择：`providerId` + `modelId` + `effort` + `serviceTier` + `permissionMode` | 新客户端选择 `happy-profile:<id>`；旧客户端继续使用 `happy` + profile/model |
+| **Provider session** | 某个 route 对应的私有运行态（SDK 会话、thread、连接等）；切换时只替换它 | Claude provider session、Codex provider session |
+| **Durable public history** | 用户可见的持久会话历史（消息、工具摘要、配置记录等），跨 provider 始终保留 | 本地会话日志及 Agent API 投影 |
+| **Provider-private context** | 仅属于某个 provider session 的上下文（SDK/thread 状态、内部 handoff 种子等），不可跨不兼容 provider 迁移 | Claude SDK 会话上下文、Codex thread 私有状态 |
+
+两个容易混淆的层次：
+
+- **切换 profile 可以同时切换 provider/runtime 类型**：在 Happy Harness 主会话里，目标 profile 解析出哪种 runtime，route 就使用哪种 provider session。例如 Claude profile → Codex profile 会改变 provider session 类型；是否保留上下文由兼容矩阵决定，外层 `happy-agent` 进程、会话 ID、Agent API 和 durable history 不变。
+- **切换 harness 是另一回事**：主 Agent 从 `happy` 切到 foreign harness（如 `claude-code`、`codex-cli`）属于阶段 4，不是首期的 profile/provider 切换。现有 `create_agent(harness, profile)` 是子 Agent 能力，不等同于主会话切换。
+- **providerId 不是 harnessId**：首期 Provider entry 的 `harness` 固定为 `happy`；之后若要支持主 Agent foreign harness，才会出现带 foreign harness 的 entry（如 `happy-profile:<profileId>:<harness>` 或独立 harness provider）。
+
+#### 1.6.2 Provider Switching 与 Smart Profile 的边界
+
+| 维度 | Smart Profile（独立计划，已落地内置版） | Provider Switching（本计划） |
+|---|---|---|
+| 目标 | 同 harness/同兼容家族内按用量自动选成员 | 显式选择 provider/account/model route；覆盖跨 family 和后续 foreign harness |
+| 入口 | `happy-smart:<harness>` 虚拟 provider、daemon `smart-select`、usage relay | Provider 目录 + `mode.providerId` + `switchAndContinue` |
+| 切换范围 | 仅同一兼容家族；不跨 family、不跨 harness | 阶段 2a 同家族兼容切换；阶段 2b 跨家族 reset + handoff；阶段 4 foreign harness |
+| 触发方式 | 人工回合按用量选择；自动回合保持当前成员，硬阻断时 failover | 用户保存 mode/选择 provider，或失败卡片显式 switch；不做自动 fallback 链 |
+| 上下文 | 兼容切换保留上下文 | 兼容保留；不兼容重置 + handoff + `read_agent_history` |
+| Legacy 主会话 | 三家 legacy 的 session-start / live-preserving 由 Smart Profile 计划负责 | 本计划首期不改传统 `runClaude` / `runCodex` / `runAcp` 主会话 |
+| 现状 | CLI/App 已有内置 Smart Profile、provider usage relay 与 App 选择器 | 阶段 1–4 尚未实现 |
+
+当前实现注记（2026-12-31）：Smart Profile 内置版已经先行落地，使用 `happy-smart:<harness>`、legacy message meta 的 `smartProfileId` 和 daemon `smart-select`；本计划阶段 1 的虚拟 provider 预留应直接对接现有 Smart Profile 形态，而不是重复引入早期的“用户手动创建组”模型。Provider Switching 的 canonical provider 目录、`mode.providerId` 路由和切换引擎仍需按本计划实现。
+
+#### 1.6.3 阶段边界
+
+- **阶段 1（Provider 目录与 mode 透传）**
+  - 做：profile 到 provider 目录的投影（`happy-profile:<profileId>`）、共享 route/compat 类型、`mode.providerId` 穿透 Agent API/legacy meta、capability/feature flag、旧会话兼容和惰性映射。
+  - 不做：真正的 provider session 切换、跨 provider 自动切换、handoff、App 多 provider UI、主 Agent foreign harness。
+  - 验收状态：flag 关闭时行为与当前等价；没有用户可见变化。
+- **阶段 2a（兼容切换引擎）**
+  - 做：同兼容家族内换 profile/route 时重建 provider session 并保留上下文；`switchAndContinue` 真正使用 `providerId`；route identity 与 credential revision 分离；原子替换/恢复清理和 configuration 记录。
+  - 不做：跨家族 reset/handoff；`openai_compatible` / 未知类型仍 fail-closed 不开放 canonical 跨家族切换。
+  - 这是 Smart Profile 组内自动成员切换依赖的兼容切换基础。
+- **阶段 2b（不兼容切换与上下文交接）**
+  - 做：跨兼容家族切换时清空 provider-private context、从 durable history 生成 handoff、注入 `read_agent_history`、产生 `context_reset` notice、原子切换与失败回滚、幂等 `switchAndContinue`。
+  - 不做：主 Agent foreign harness、subagent 跨 provider 切换。
+- **阶段 3（共享 App 选择器与 UI）**
+  - 做：同时支持具体 `happy-profile:<id>` 与 `happy-smart:<harness>` 虚拟 provider 的选择器、tier/effort/mode 保存、失败卡片 switch、configuration/active member/上下文重置提示、旧会话回退。
+  - 不做：新增第二套账号/组模型；Smart Profile 组配置仍以其独立计划为准。
+- **阶段 4（扩展）**
+  - 做：主 Agent foreign harness 作为可选 route、subagent provider 切换与 handoff、后续策略（如 Round Robin/更多调度策略等）。
+  - 不在首期承诺。
+
+#### 1.6.4 典型 case 对照
+
+| 操作 | 结果 |
+|---|---|
+| Happy Harness 会话内 Claude Profile A → Claude Profile B | Provider session 重建，保留上下文；属于阶段 2a / Smart Profile 兼容切换范围 |
+| Happy Harness 会话内 Claude Profile → Codex Profile | 切换到 Codex provider session；阶段 2b 起重置私有上下文并注入 handoff |
+| 同一 profile 只轮换 API key/token | credential revision 变化，不重置上下文；必要时重建 session 并重放兼容上下文 |
+| 主 Agent 从 `happy` 切到 `claude-code` / `codex-cli` | Harness 切换，不是首期 profile/provider 切换；阶段 4 才支持 |
+| Subagent 通过 `create_agent(harness, profile)` 选 foreign harness | 现有子 Agent 能力；不等同于本计划的主 Agent provider switching |
+| Smart Profile 组内成员自动切换 | 只用同兼容家族成员；状态/用量由 daemon 驱动；跨家族不自动切 |
 
 ## 2. 本地现状与缺口
 
