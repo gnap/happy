@@ -2043,6 +2043,9 @@ class Sync {
                 }
                 const batch = pending.splice(0, pending.length);
                 this.applyMessages(sessionId, batch);
+                // Live socket pushes arrive here rather than through a fetch; persist the window
+                // now that it changed. The save guard skips unhydrated one-message entries.
+                this.scheduleCacheSave(sessionId);
             }
         }).finally(() => {
             this.sessionQueueProcessing.delete(sessionId);
@@ -4922,6 +4925,9 @@ class Sync {
             // Marked only once the window is in the store. Marking first meant a cancelled read
             // disabled the cache for the rest of the process.
             this.hydratedSessions.add(sessionId);
+            // A live slice that beat the cache is part of this window now; persist the merge even
+            // when the network read that follows is slow or fails.
+            this.scheduleCacheSave(sessionId);
             log.log(
                 `💬 hydrate: applied ${messages.length} cached messages for ${sessionId}` +
                 ` in ${Date.now() - startedAt}ms (lastSeq=${lastSeq}, oldestSeq=${oldestSeq}` +
@@ -5337,6 +5343,9 @@ class Sync {
                 } else {
                     this.ingestChannelRead(sessionId, { messages: normalizedMessages });
                 }
+                // A fresh session has no hydrated cache; this page is its first loaded window.
+                // Mark it loaded before the save below, which the guard would otherwise skip.
+                storage.getState().applyMessagesLoaded(sessionId);
 
                 // The server answered, so this session is back on the primary channel — stop the
                 // polling an outage started.
@@ -5750,6 +5759,7 @@ class Sync {
         }
         log.log(`🕳️ gap ${sessionId}: ${gap.site} [${gap.missing.join(',')}] — ${read.messages.length} entries from the machine`);
         this.applyMessages(sessionId, read.messages);
+        this.scheduleCacheSave(sessionId);
     }
 
     /**
