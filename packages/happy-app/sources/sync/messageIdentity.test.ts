@@ -153,7 +153,9 @@ describe('mergePageIntoWindow', () => {
             { id: 'server-2', localId: 'local-2', createdAt: 200 },
         ];
         const result = mergePageIntoWindow(window, page);
-        expect(result).toBeNull(); // no *new* message: the caller leaves its state alone
+        expect(result?.messages.map((message) => message.id)).toEqual(['server-2']);
+        expect(result?.added).toHaveLength(0);
+        expect(result?.replaced.map((message) => message.id)).toEqual(['server-2']);
     });
 
     it('keeps the cached acknowledged copy instead of an echoed pending bubble', () => {

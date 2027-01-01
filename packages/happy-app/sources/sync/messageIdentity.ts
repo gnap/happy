@@ -175,7 +175,10 @@ export function hydrateWindowRelation(
     return newestCached > newestHeld ? 'cached-newer' : 'held-newer';
 }
 
-export function mergePageIntoWindow<T extends Identified>(held: T[], page: T[]): { messages: T[]; added: T[]; fresh: number } | null {
+export function mergePageIntoWindow<T extends Identified>(
+    held: T[],
+    page: T[],
+): { messages: T[]; added: T[]; replaced: T[]; fresh: number } | null {
     const byIdentity = new Map<string, T>();
     const keyOf = (message: T): string => message.localId ?? message.id;
     const queuedCopy = (message: T): boolean => isPendingMessage(message);
@@ -183,6 +186,7 @@ export function mergePageIntoWindow<T extends Identified>(held: T[], page: T[]):
         byIdentity.set(keyOf(message), message);
     }
     const added: T[] = [];
+    const replaced: T[] = [];
     for (const message of page) {
         const key = keyOf(message);
         const current = byIdentity.get(key);
@@ -191,12 +195,13 @@ export function mergePageIntoWindow<T extends Identified>(held: T[], page: T[]):
             byIdentity.set(key, message);
         } else if (!queuedCopy(message) && queuedCopy(current)) {
             byIdentity.set(key, message);
+            replaced.push(message);
         }
     }
-    if (added.length === 0) {
+    if (added.length === 0 && replaced.length === 0) {
         return null;
     }
     const messages = [...byIdentity.values()];
     messages.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-    return { messages, added, fresh: added.length };
+    return { messages, added, replaced, fresh: added.length };
 }
