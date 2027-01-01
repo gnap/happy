@@ -34,6 +34,8 @@ export interface PersistedReducerMessage {
     seq?: number;
     text: string | null;
     isThinking?: boolean;
+    /** Local optimistic user bubble not yet settled by an echo. */
+    pending?: boolean;
     event: AgentEvent | null;
     tool: ToolCall | null;
     meta?: MessageMeta;

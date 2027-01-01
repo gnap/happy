@@ -443,6 +443,21 @@ describe('loadOlderCachedMessages', () => {
         expect(second?.hasMore).toBe(false);
     });
 
+    it('refuses old cached rows when the held window is newer than the coverage edge', async () => {
+        const session = { ...makeSession('claude'), id: 'sess-coverage-edge' };
+        await saveMessageCache(session, makeMessages(50), createReducer(), 50, 1, true);
+
+        // A disjoint replacement page has become the window, but its cache save has not landed
+        // yet: the row still covers the old window. Those rows are not contiguous with the new
+        // window, so cache-first paging must decline and leave the server cursor to fill the gap.
+        const older = await loadOlderCachedMessages(
+            session.id,
+            { createdAt: 20_000, messageId: 'new-0' },
+            100,
+        );
+        expect(older).toBeNull();
+    });
+
     it('returns null when the saved window has no coverage edge', async () => {
         const session = { ...makeSession('claude'), id: 'sess-no-coverage' };
         await db.saveSessionCache(

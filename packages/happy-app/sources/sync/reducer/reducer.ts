@@ -127,6 +127,8 @@ type ReducerMessage = {
     seq?: number;
     text: string | null;
     isThinking?: boolean;
+    /** Optimistic local user bubble not yet confirmed by a server/daemon echo. */
+    pending?: boolean;
     event: AgentEvent | null;
     tool: ToolCall | null;
     /** The writer's `(site, n)` stamp, when the record carried one. Survives a cache round-trip. */
@@ -390,6 +392,32 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
     let changed: Set<string> = new Set();
     let hasReadyEvent = false;
 
+    /** Settles an optimistic user bubble when the server/daemon echo for its localId arrives. */
+    const settleUserEcho = (msg: NormalizedMessage): void => {
+        if (!msg.localId) return;
+        const existingId = state.localIds.get(msg.localId);
+        if (existingId === undefined) return;
+        state.messageIds.set(msg.id, existingId);
+        const existing = state.messages.get(existingId);
+        if (!existing) return;
+        let settled = false;
+        if (existing.pending) {
+            existing.pending = false;
+            settled = true;
+        }
+        if (msg.seq !== undefined && existing.seq === undefined) {
+            existing.seq = msg.seq;
+            settled = true;
+        }
+        if (msg.writer && !existing.writer) {
+            existing.writer = msg.writer;
+            settled = true;
+        }
+        if (settled) {
+            changed.add(existingId);
+        }
+    };
+
     /**
      * The `(site, n)` stamp of every record in this batch, by its original id.
      *
@@ -433,6 +461,9 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
             // The second copy still names a real wire id; record it so a later fetch that carries
             // only that id is ignored too.
             state.messageIds.set(msg.id, state.messageLocalIds.get(msg.localId) ?? state.localIds.get(msg.localId) ?? msg.id);
+            if (msg.role === 'user') {
+                settleUserEcho(msg);
+            }
             return false;
         }
         heldLocalIds.add(msg.localId);
@@ -457,8 +488,8 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
         // Check if we've already processed this message
         if (msg.role === 'user' && msg.localId && state.localIds.has(msg.localId)) {
             // Register this server-assigned id so future fetches (e.g. GET API without localId)
-            // are also deduplicated via messageIds.
-            state.messageIds.set(msg.id, state.localIds.get(msg.localId)!);
+            // are also deduplicated via messageIds, and settle the optimistic bubble.
+            settleUserEcho(msg);
             continue;
         }
         if (state.messageIds.has(msg.id)) {
@@ -988,7 +1019,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
         if (msg.role === 'user') {
             // Check if we've seen this localId before
             if (msg.localId && state.localIds.has(msg.localId)) {
-                state.messageIds.set(msg.id, state.localIds.get(msg.localId)!);
+                settleUserEcho(msg);
                 continue;
             }
             // Check if we've seen this message ID before
@@ -1030,6 +1061,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 event: null,
                 meta: msg.meta,
                 files: userFiles,
+                ...(msg.localId && msg.id === msg.localId ? { pending: true } : {}),
             });
 
             // Track both localId and messageId
@@ -2065,6 +2097,7 @@ function convertReducerMessageToMessage(
             text: reducerMsg.text || '',
             ...withWriter,
             ...withSeq,
+            ...(reducerMsg.pending ? { pending: true } : {}),
             ...(reducerMsg.meta?.displayText && { displayText: reducerMsg.meta.displayText }),
             ...(reducerMsg.files && reducerMsg.files.length > 0 ? { files: reducerMsg.files } : {}),
             meta: reducerMsg.meta
