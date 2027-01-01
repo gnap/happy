@@ -2773,8 +2773,7 @@ describe('runHappyAgent integration', () => {
             },
         });
         await waitForText(session, 'persist my mode:model-a');
-        const modeFile = join(state.happyHome, 'happy-agent', session.sessionTag ?? '', 'main-mode.json');
-        // The session tag is generated; locate the persisted mode under the state directory.
+        // Locate the persisted mode under the generated session tag state directory.
         const stateRoot = join(state.happyHome, 'happy-agent');
         await vi.waitFor(async () => {
             const { readdir } = await import('node:fs/promises');
@@ -2791,7 +2790,6 @@ describe('runHappyAgent integration', () => {
             }));
             expect(found.some(Boolean)).toBe(true);
         });
-        void modeFile;
         await session.kill();
         await runPromise.catch(() => undefined);
 
@@ -2813,6 +2811,19 @@ describe('runHappyAgent integration', () => {
                     permissionMode: 'full_access',
                 },
             },
+        });
+        // The onConnect path resolves the restored profile runtime before projecting config.
+        const onConnect = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[5] as (() => void) | undefined;
+        onConnect?.();
+        await vi.waitFor(async () => {
+            const answer = await restartedApi({ op: 'config' });
+            expect(answer.result.config.providers['happy-profile:claude-a']).toMatchObject({
+                type: 'claude',
+                compatibility: 'claude',
+                availability: { available: true },
+            });
+            expect(answer.result.config.providers.happy).toMatchObject({ type: 'claude' });
+            expect(answer.result.config.providers['happy-profile:claude-a'].models?.[0]?.id).toBe('model-a');
         });
     });
 

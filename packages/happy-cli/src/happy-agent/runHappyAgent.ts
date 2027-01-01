@@ -96,6 +96,7 @@ import {
     areHappyHarnessRoutesCompatible,
     buildSmartProfileCatalogInputs,
     classifyHappyHarnessProviderId,
+    HAPPY_SMART_PROVIDER_PREFIX,
     happyCredentialRevision,
     happyProfileProviderId,
     happyRouteCompatibilityIdentity,
@@ -760,7 +761,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 method: `${session.sessionId}:${rpc.method}`,
                 params: rpc.params ?? '',
             });
-        }, () => session.getPresence(), () => { void refreshVaultProfiles(); },
+        }, () => session.getPresence(), () => {
+            void (async () => {
+                await restorePersistedMainRoute();
+                await refreshVaultProfiles();
+                agentApiEvents?.onConfigUpdated();
+            })();
+        },
         (request) => agentApiHandler
             ? agentApiHandler(request as AgentApiRequest)
             : Promise.resolve<AgentApiResponse>({ ok: false, error: 'agent api is not ready', reason: 'error' }));
@@ -2220,6 +2227,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentPermissionMode: AgentPermissionMode | undefined;
     let currentContextTokens: number | null = null;
     let currentDraft: AgentWireDraft | null = null;
+    let mainRouteRevision = 0;
     let mainModeSave: Promise<void> = Promise.resolve();
     const persistMainMode = (): void => {
         const payload = JSON.stringify({
@@ -2729,6 +2737,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             excludeMessageIds?: string[];
         } = {},
     ): Promise<AppliedMainRoute> => {
+        mainRouteRevision += 1;
         const previousProfileId = currentProfileId;
         const previousProviderId = currentProviderId;
         const previousAgentProviderId = currentAgentProviderId;
@@ -2911,6 +2920,59 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             resetExpected,
             handoffKind,
         };
+    };
+
+    let persistedMainRouteRestoreAttempted = false;
+    const restorePersistedMainRoute = async (): Promise<void> => {
+        if (persistedMainRouteRestoreAttempted || !restoredMainMode || mainRouteRevision > 0) return;
+        const mode = restoredMainMode;
+        if (!mode.profileId || mode.providerId === HAPPY_AGENT_PROVIDER_ID) return;
+        persistedMainRouteRestoreAttempted = true;
+        try {
+            const smart = mode.smartProfileId ?? (mode.providerId.startsWith(HAPPY_SMART_PROVIDER_PREFIX) ? mode.providerId : null);
+            const route = await resolveProfileRoute(mode.profileId, {
+                reportedProviderId: mode.providerId,
+                smartProfileId: smart,
+                source: smart ? 'smart' : 'profile',
+            });
+            if (mainRouteRevision > 0 || shouldExit) return;
+            if (route.variables) {
+                applyProfileEnvToProcess(route.variables, { expanded: true });
+                process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(route.variables).join(',');
+            }
+            if (route.profileId) process.env.HAPPY_INITIAL_PROFILE_ID = route.profileId;
+            if (route.smartProfileId) process.env[INITIAL_SMART_PROFILE_ENV] = route.smartProfileId;
+            else delete process.env[INITIAL_SMART_PROFILE_ENV];
+            currentProfileSignature = happyProfileSignature(process.env);
+            runtime = route.runtime;
+            registerHappyProvider(providers, route.runtime, true);
+            currentProviderId = route.reportedProviderId;
+            currentAgentProviderId = route.agentProviderId;
+            currentProfileId = route.profileId;
+            currentProfileName = route.profileName;
+            currentRouteIdentity = route.routeIdentity;
+            currentCompatibility = route.compatibility;
+            currentCredentialRevision = route.credentialRevision;
+            currentSmartProfileId = route.smartProfileId;
+            currentModelCode = selectHappyModelCode(runtime, mode.modelCode, currentModelCode);
+            currentModel = resolveHappyHarnessModel(runtime, currentModelCode);
+            currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+            currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+            metadata.currentModelProviderId = currentProviderId;
+            daemonMetadata.currentModelProviderId = currentProviderId;
+            metadata.currentModelCode = currentModelCode;
+            metadata.currentSmartProfileId = currentSmartProfileId;
+            metadata.profileId = currentProfileId;
+            daemonMetadata.profileId = currentProfileId;
+            metadata.sessionModel = modelLabel(currentModel);
+            // Force the next catalog refresh to project the restored active runtime, not the
+            // spawn environment that built the initial catalog signature.
+            providerCatalogSignature = null;
+            logger.debug(`[happy-agent] restored main route provider=${currentProviderId} profile=${currentProfileId ?? '-'} model=${currentModel} code=${currentModelCode}`);
+        } catch (error) {
+            persistedMainRouteRestoreAttempted = false;
+            logger.debug('[happy-agent] could not restore persisted main route:', error);
+        }
     };
 
     const switchInFlight = new Map<string, Promise<void>>();
