@@ -52,7 +52,7 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, updateSessionRequirementsAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, clientVersion as lanClientVersion, type LanFederationStatus, type LanFederationLinkBody, type LanRequirementsVerdict, type LanRestartVerdict, type LanSessionRequirement, type RestartAsk } from './lan/client';
+import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, updateSessionRequirementsAt, fetchCliProxyServiceAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, clientVersion as lanClientVersion, type LanFederationStatus, type LanFederationLinkBody, type LanRequirementsVerdict, type LanRestartVerdict, type LanSessionRequirement, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
 import { getLanCredential, invalidateLanCredential, withLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
@@ -92,7 +92,7 @@ import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
-import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, SessionChannel } from './lan/types';
+import type { CliProxyServiceSnapshot, DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
 import {
@@ -10014,6 +10014,31 @@ class Sync {
             return 0;
         }
         return this.applyDaemonRosterAnswers(answers);
+    }
+
+    /** Reads the daemon-managed CLI proxy machine service status. */
+    async cliProxyStatus(machineId: string): Promise<CliProxyServiceSnapshot | null> {
+        const outcome = await this.carryChannelAction<{ service: CliProxyServiceSnapshot }>(null, {
+            machineId,
+            operation: 'service',
+            proof: { operation: 'cli-proxy', target: 'cli-proxy' },
+            run: async (baseUrl, token, proof) => {
+                const service = await fetchCliProxyServiceAt(baseUrl, token, proof ?? undefined);
+                return service ? { service } : null;
+            },
+            onServer: async () => {
+                try {
+                    const answer = await apiSocket.machineRPC<{ service: CliProxyServiceSnapshot }, Record<string, never>>(
+                        machineId, 'cliProxyStatus', {},
+                    );
+                    return answer ?? null;
+                } catch (error) {
+                    if (error instanceof Error && /not found/i.test(error.message)) return null;
+                    throw error;
+                }
+            },
+        });
+        return outcome.kind === 'done' ? outcome.value.service : null;
     }
 
     /**

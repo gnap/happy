@@ -3,6 +3,7 @@ import { View, Text, ScrollView, ActivityIndicator, RefreshControl, Platform, Pr
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Item } from '@/components/Item';
 import { MachineGitAuthorization } from '@/components/MachineGitAuthorization';
+import { MachineCliProxySection } from '@/components/MachineCliProxySection';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Typography } from '@/constants/Typography';
@@ -93,6 +94,7 @@ export default function MachineDetailScreen() {
     const [federation, setFederation] = useState<LanFederationStatus | null>(null);
     const [federationLoading, setFederationLoading] = useState(false);
     const [federationBusy, setFederationBusy] = useState<string | null>(null);
+    const [cliProxyRefreshKey, setCliProxyRefreshKey] = useState(0);
 
     const otherMachines = useMemo(
         () => machines.filter((candidate) => candidate.id !== machineId),
@@ -288,6 +290,7 @@ export default function MachineDetailScreen() {
         try {
             await sync.refreshMachines();
             await loadFederation();
+            setCliProxyRefreshKey((value) => value + 1);
         } finally {
             setIsRefreshing(false);
         }
@@ -650,6 +653,12 @@ export default function MachineDetailScreen() {
                     host={metadata?.host}
                     displayName={metadata?.displayName}
                     onOpenProviders={() => router.push('/settings/git-providers' as any)}
+                />
+
+                <MachineCliProxySection
+                    machineId={machineId!}
+                    reachable={reachable}
+                    refreshKey={cliProxyRefreshKey}
                 />
 
                 {/* Daemon links */}
