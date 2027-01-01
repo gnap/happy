@@ -48,7 +48,7 @@ import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSes
 import { createFederationService, type FederationService } from '@/federation/service';
 import { deriveFederationIdentity } from '@/federation/identity';
 import { SidecarHub } from './sidecarHub';
-import { CliProxyService } from './cliProxyService';
+import { CliProxyService, type CliProxyCodexAuthContext } from './cliProxyService';
 import {
   CapabilityRegistry,
   DAEMON_PROVIDER_ID,
@@ -6250,6 +6250,28 @@ export async function startDaemon(): Promise<void> {
                   machineKey: credentials.encryption.machineKey,
                   happyHomeDir: configuration.happyHomeDir,
                 });
+                const syncProfileCodexProjection = () => {
+                  if (!profileVaultClient) return;
+                  void cliProxyService.syncProfileCodexAuths().catch((error) => {
+                    logger.debug('[CLI-PROXY] profile codex projection failed:', error);
+                  });
+                };
+                cliProxyService.configureProfileCodexAuths({
+                  getProfileVault: () => {
+                    const vault = profileVaultClient?.snapshot();
+                    return vault ? { profiles: vault.profiles } : null;
+                  },
+                  getCodexAuthContext: (): CliProxyCodexAuthContext | null => {
+                    const context = providerUsageContext();
+                    if (!context.machineKey || !context.accountSigningPublicKey) return null;
+                    return {
+                      happyHomeDir: context.happyHomeDir,
+                      relayUrl: context.relayUrl,
+                      machineKey: context.machineKey,
+                      accountSigningPublicKey: context.accountSigningPublicKey,
+                    };
+                  },
+                });
                 refreshProfileVault = () => {
                   const client = profileVaultClient;
                   if (!client) return;
@@ -6261,9 +6283,11 @@ export async function startDaemon(): Promise<void> {
                       }
                       if (vault) applyVaultMemoryRemote(vault);
                     })
-                    .catch((error) => logger.debug('[profile-vault] refresh failed:', error));
+                    .catch((error) => logger.debug('[profile-vault] refresh failed:', error))
+                    .finally(() => syncProfileCodexProjection());
                 };
                 applyVaultMemoryRemote(profileVaultClient.snapshot());
+                syncProfileCodexProjection();
                 refreshProfileVault();
                 profileVaultTimer = setInterval(() => refreshProfileVault?.(), 30_000);
                 (profileVaultTimer as unknown as { unref?: () => void }).unref?.();

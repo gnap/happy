@@ -21,11 +21,29 @@ import {
     openSync,
     readFileSync,
     renameSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { configuration } from '@/configuration';
+import {
+    CODEX_AUTH_REFRESH_BEFORE_MS,
+    codexAccessTokenExpiresAt,
+    codexAccountIdOfAuth,
+    codexAuthFilePath,
+    ensureFreshCodexAuth,
+    parseCodexAuthJson,
+    type CodexAuthDotJson,
+} from '@/codex/codexAuthStore';
+import {
+    buildProjectedCodexAuth,
+    isProjectedCodexAuthFileName,
+    projectedCodexAuthFileName,
+    resolveProfileCodexAccounts,
+    resolveProfileProxy,
+    type CliProxyProfileVaultSnapshot,
+} from './cliProxyCodexAuths';
 import {
     type CapabilityProviderRegistration,
 } from './machineCapabilities';
@@ -119,6 +137,21 @@ export type CliProxyServiceOptions = {
     onProviderChange?: (provider: CapabilityProviderRegistration) => void;
 };
 
+export type CliProxyCodexAuthContext = {
+    happyHomeDir: string;
+    relayUrl: string | null;
+    machineKey: Uint8Array;
+    accountSigningPublicKey: Uint8Array;
+};
+
+export type CliProxyProfileCodexOptions = {
+    /** Null while the profile vault has not loaded; existing projections are kept in that case. */
+    getProfileVault: () => CliProxyProfileVaultSnapshot | null;
+    getCodexAuthContext: () => CliProxyCodexAuthContext | null;
+    /** Test seam; production uses Happy's leased/CAS Codex auth refresh. */
+    ensureFreshCodexAuth?: typeof ensureFreshCodexAuth;
+};
+
 function writeFileAtomic(path: string, content: string, mode: number): void {
     const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(temp, content, { mode });
@@ -186,6 +219,7 @@ export class CliProxyService {
     private readonly runtimePath: string;
     private readonly logPath: string;
     private readonly authDir: string;
+    private readonly projectedCodexManifestPath: string;
     private readonly fetchImpl: typeof fetch;
     private readonly isPidAlive: (pid: number) => boolean;
     private readonly killProcess: (pid: number, signal: NodeJS.Signals) => void;
@@ -196,6 +230,10 @@ export class CliProxyService {
     private config: StoredCliProxyConfig;
     private runtime: StoredCliProxyRuntime = {};
     private cachedSnapshot: CliProxyServiceSnapshot;
+    private profileCodexOptions: CliProxyProfileCodexOptions | null = null;
+    private ensureCodexAuth: typeof ensureFreshCodexAuth = ensureFreshCodexAuth;
+    private profileCodexSyncInFlight: Promise<void> | null = null;
+    private profileCodexSyncQueued = false;
 
     constructor(options: CliProxyServiceOptions = {}) {
         this.rootDir = options.rootDir ?? join(configuration.happyHomeDir, 'cli-proxy');
@@ -207,6 +245,7 @@ export class CliProxyService {
         this.runtimePath = join(this.rootDir, 'state.json');
         this.logPath = join(this.rootDir, 'cli-proxy.log');
         this.authDir = join(this.rootDir, 'auths');
+        this.projectedCodexManifestPath = join(this.rootDir, 'projected-codex-auths.json');
         this.fetchImpl = options.fetchImpl ?? fetch;
         this.isPidAlive = options.isPidAlive ?? ((pid) => {
             try {
@@ -293,6 +332,44 @@ export class CliProxyService {
                 ...(reason ? { reason } : {}),
             }],
         };
+    }
+
+    /** Attach the profile vault / Codex auth sources used to project profile-managed accounts. */
+    configureProfileCodexAuths(options: CliProxyProfileCodexOptions): void {
+        this.profileCodexOptions = options;
+        if (options.ensureFreshCodexAuth) {
+            this.ensureCodexAuth = options.ensureFreshCodexAuth;
+        }
+    }
+
+    /**
+     * Reconcile CLIProxyAPI's Codex auth files with the profiles that reference OAuth accounts.
+     *
+     * Access tokens are projected without refresh tokens; the account store remains the sole
+     * refresh owner. A vault that has not loaded yet keeps the existing projection instead of
+     * clearing it, and concurrent calls coalesce into one follow-up pass.
+     */
+    async syncProfileCodexAuths(): Promise<void> {
+        const options = this.profileCodexOptions;
+        if (!options) return;
+        if (this.profileCodexSyncInFlight) {
+            this.profileCodexSyncQueued = true;
+            return await this.profileCodexSyncInFlight;
+        }
+        const run = (async () => {
+            do {
+                this.profileCodexSyncQueued = false;
+                await this.reconcileProfileCodexAuths(options);
+            } while (this.profileCodexSyncQueued);
+        })();
+        this.profileCodexSyncInFlight = run;
+        try {
+            await run;
+        } finally {
+            if (this.profileCodexSyncInFlight === run) {
+                this.profileCodexSyncInFlight = null;
+            }
+        }
     }
 
     async start(): Promise<CliProxyActionResult> {
@@ -594,6 +671,163 @@ export class CliProxyService {
         this.log(`stopped pid ${pid}`);
     }
 
+    private async reconcileProfileCodexAuths(options: CliProxyProfileCodexOptions): Promise<void> {
+        const snapshot = options.getProfileVault();
+        if (!snapshot) return; // Vault has not loaded; leave the last projection in place.
+        const context = options.getCodexAuthContext();
+        if (!context) {
+            this.log('profile codex projection skipped: Codex auth context is unavailable');
+            return;
+        }
+        const accounts = resolveProfileCodexAccounts(snapshot.profiles);
+        mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
+        mkdirSync(this.authDir, { recursive: true, mode: 0o700 });
+        const previousFiles = new Set(this.loadProjectedCodexManifest());
+        const nextFiles = new Set<string>();
+        const now = this.clock();
+        let written = 0;
+        let keptStale = 0;
+        for (const account of accounts) {
+            const fileName = projectedCodexAuthFileName(account.accountId);
+            const managedPath = join(this.authDir, fileName);
+            const proxy = resolveProfileProxy(account.proxyRoute, context.happyHomeDir);
+            if (proxy.kind === 'unavailable') {
+                // Fail closed: never publish an account whose profile asked for a route this
+                // machine does not serve, or the request would leave by another path.
+                this.log(
+                    `profile codex route "${proxy.routeName}" is not served for `
+                    + `${account.accountId.slice(0, 8)}; skipping projection`,
+                );
+                continue;
+            }
+            const proxyUrl = proxy.kind === 'direct'
+                ? 'direct'
+                : proxy.kind === 'proxy' ? proxy.proxyUrl : undefined;
+            const refreshProxyUrl = proxy.kind === 'direct'
+                ? null
+                : proxy.kind === 'proxy' ? proxy.proxyUrl : undefined;
+            let auth = this.readCanonicalCodexAuth(context.happyHomeDir, account.accountId);
+            if (this.shouldEnsureProfileCodexAuth(auth, now)) {
+                try {
+                    await this.ensureCodexAuth({
+                        accountId: account.accountId,
+                        happyHomeDir: context.happyHomeDir,
+                        relayUrl: context.relayUrl,
+                        machineKey: context.machineKey,
+                        accountSigningPublicKey: context.accountSigningPublicKey,
+                        now: () => this.clock(),
+                        refreshBeforeMs: CODEX_AUTH_REFRESH_BEFORE_MS,
+                        ...(refreshProxyUrl !== undefined ? { proxyUrl: refreshProxyUrl } : {}),
+                    });
+                } catch (error) {
+                    this.log(
+                        `profile codex auth refresh failed for ${account.accountId.slice(0, 8)}: `
+                        + (error instanceof Error ? error.message : String(error)),
+                    );
+                }
+                auth = this.readCanonicalCodexAuth(context.happyHomeDir, account.accountId);
+            }
+            const actualAccountId = auth ? codexAccountIdOfAuth(auth) : undefined;
+            const usable = auth !== null
+                && (actualAccountId === undefined || actualAccountId === account.accountId);
+            const expiresAt = usable && auth ? codexAccessTokenExpiresAt(auth) : null;
+            const expired = expiresAt !== null && expiresAt <= now;
+            const record = usable && auth && !expired
+                ? buildProjectedCodexAuth(auth, account, { proxyUrl })
+                : null;
+            if (!record) {
+                if (existsSync(managedPath)) {
+                    // Keep the previous projection on a transient refresh failure; the next pass
+                    // retries and a removed profile still cleans it up below.
+                    nextFiles.add(fileName);
+                    keptStale += 1;
+                } else {
+                    this.log(`profile codex auth unavailable for ${account.accountId.slice(0, 8)}; skipping projection`);
+                }
+                continue;
+            }
+            const content = JSON.stringify(record, null, 2) + '\n';
+            if (this.writeFileIfChanged(managedPath, content, 0o600)) {
+                written += 1;
+            }
+            nextFiles.add(fileName);
+        }
+        let removed = 0;
+        for (const fileName of previousFiles) {
+            if (nextFiles.has(fileName)) continue;
+            if (!isProjectedCodexAuthFileName(fileName)) continue;
+            try {
+                unlinkSync(join(this.authDir, fileName));
+                removed += 1;
+            } catch {
+                // Already gone or managed by something else; the manifest forgets it below.
+            }
+        }
+        this.saveProjectedCodexManifest(Array.from(nextFiles).sort());
+        if (written > 0 || removed > 0 || keptStale > 0) {
+            this.log(
+                `profile codex projection synced: ${nextFiles.size} account(s), `
+                + `${written} written, ${removed} removed, ${keptStale} kept on refresh failure`,
+            );
+        }
+    }
+
+    private readCanonicalCodexAuth(happyHomeDir: string, accountId: string): CodexAuthDotJson | null {
+        try {
+            const path = codexAuthFilePath(happyHomeDir, accountId);
+            if (!existsSync(path)) return null;
+            return parseCodexAuthJson(readFileSync(path, 'utf8'));
+        } catch {
+            return null;
+        }
+    }
+
+    private shouldEnsureProfileCodexAuth(auth: CodexAuthDotJson | null, now: number): boolean {
+        if (!auth) return true;
+        const accessToken = auth.tokens?.access_token;
+        if (typeof accessToken !== 'string' || accessToken.trim().length === 0) return true;
+        const expiresAt = codexAccessTokenExpiresAt(auth);
+        return expiresAt !== null && expiresAt - now <= CODEX_AUTH_REFRESH_BEFORE_MS;
+    }
+
+    private loadProjectedCodexManifest(): string[] {
+        try {
+            if (!existsSync(this.projectedCodexManifestPath)) return [];
+            const parsed = JSON.parse(readFileSync(this.projectedCodexManifestPath, 'utf8')) as unknown;
+            if (!isRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.files)) return [];
+            return parsed.files.filter((file): file is string =>
+                typeof file === 'string' && isProjectedCodexAuthFileName(file));
+        } catch {
+            return [];
+        }
+    }
+
+    private saveProjectedCodexManifest(files: string[]): void {
+        const content = JSON.stringify({ v: 1, files }, null, 2) + '\n';
+        try {
+            if (existsSync(this.projectedCodexManifestPath)
+                && readFileSync(this.projectedCodexManifestPath, 'utf8') === content) {
+                return;
+            }
+        } catch {
+            // Rewrite below.
+        }
+        writeFileAtomic(this.projectedCodexManifestPath, content, 0o600);
+    }
+
+    private writeFileIfChanged(path: string, content: string, mode: number): boolean {
+        try {
+            if (existsSync(path) && readFileSync(path, 'utf8') === content) {
+                try { chmodSync(path, mode); } catch { /* mode is best effort */ }
+                return false;
+            }
+        } catch {
+            // Write below.
+        }
+        writeFileAtomic(path, content, mode);
+        return true;
+    }
+
     private loadConfig(): StoredCliProxyConfig {
         try {
             if (!existsSync(this.configPath)) return defaultConfig();
@@ -648,6 +882,10 @@ export class CliProxyService {
             keys.length === 0
                 ? '  api-keys: []'
                 : ['  api-keys:', ...keys.map((key) => `    - ${yamlString(key)}`)].join('\n'),
+            'routing:',
+            '  strategy: "round-robin"',
+            '  session-affinity: true',
+            '  session-affinity-ttl: "1h"',
             'oauth:',
             `  auth-dir: ${yamlString(this.authDir)}`,
         ];
