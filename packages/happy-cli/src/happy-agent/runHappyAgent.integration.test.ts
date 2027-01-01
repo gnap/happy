@@ -2700,6 +2700,70 @@ describe('runHappyAgent integration', () => {
         });
     });
 
+    it('rejects a Smart Profile with no available member before delivery', async () => {
+        process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        delete process.env.HAPPY_PROFILE_ENV_KEYS;
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-missing-a', name: 'Claude Missing A', compatibility: { claude: true } },
+            { id: 'claude-missing-b', name: 'Claude Missing B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => ({
+            id,
+            name: id === 'claude-missing-a' ? 'Claude Missing A' : 'Claude Missing B',
+            compatibility: { claude: true },
+            environmentVariables: { ANTHROPIC_BASE_URL: 'https://missing.example.test' },
+        }));
+
+        startAgent();
+        await waitForReady();
+        // One successful legacy turn builds the provider catalog from the vault above.
+        session.sendUserMessage(
+            { type: 'text', text: 'warm smart catalog' },
+            { permissionMode: 'full_access' },
+        );
+        await waitForText(session, 'warm smart catalog:model-a');
+
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+        let config: any;
+        await vi.waitFor(async () => {
+            const answer = await agentApi!({ op: 'config' });
+            expect(answer.ok).toBe(true);
+            config = answer.result.config;
+            expect(config.providers['happy-smart:claude']?.availability?.available).toBe(false);
+        }, { timeout: 5_000 });
+        expect(config.providers['happy-smart:claude'].availability.reason)
+            .toBe('No available profile in this Smart Profile.');
+
+        const deliverSpy = vi.spyOn(session, 'deliverApiUserMessage');
+        const requestsBefore = state.mainRequests.length;
+        const modeBefore = await agentApi!({ op: 'getMode' });
+        const rejected = await agentApi!({
+            op: 'send',
+            body: {
+                id: 'smart-unavailable-1',
+                text: 'must not be delivered',
+                delivery: 'queue',
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                    effort: 'medium',
+                    serviceTier: null,
+                    permissionMode: 'full_access',
+                },
+            },
+        });
+        expect(rejected).toMatchObject({ ok: false, reason: 'invalid' });
+        expect(rejected.error).toContain('No available profile in this Smart Profile.');
+        expect(deliverSpy).not.toHaveBeenCalled();
+        deliverSpy.mockRestore();
+        expect(state.mainRequests).toHaveLength(requestsBefore);
+        expect(await agentApi!({ op: 'getMode' })).toEqual(modeBefore);
+    });
+
     it('switches provider on a failed turn through Agent API and ignores duplicate mutations', async () => {
         const claudeEnv = (token: string) => ({
             ANTHROPIC_MODEL: 'model-a',

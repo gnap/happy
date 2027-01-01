@@ -693,7 +693,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 throw new Error(`Smart Profile "${providerId}" is not available.`);
             }
             if (smart.available === false) {
-                throw new Error(smart.unavailableReason ?? `Smart Profile "${providerId}" is unavailable.`);
+                throw new Error(`Smart Profile "${providerId}" is unavailable: ${smart.unavailableReason ?? 'Smart Profile is unavailable.'}`);
             }
         }
     };
