@@ -2648,10 +2648,18 @@ describe('runHappyAgent integration', () => {
             .toEqual(['provider three']);
         expect(state.providerSessionOptions.at(-1)?.tools?.some((tool: any) => tool.name === 'read_agent_history'))
             .toBe(true);
-        expect(session.envelopes.some((envelope) =>
+        const resetNotice = session.envelopes.find((envelope) =>
             envelope.role === 'agent'
             && envelope.ev?.t === 'service'
-            && /Provider context was reset/.test(String(envelope.ev.text)))).toBe(true);
+            && /Provider context was reset/.test(String(envelope.ev.text)));
+        expect(resetNotice).toBeDefined();
+        expect(resetNotice?.turn).toBeTruthy();
+        const resetTurnEnd = session.envelopes.find((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'turn-end'
+            && envelope.turn === resetNotice?.turn);
+        expect(resetTurnEnd).toBeDefined();
+        expect(session.envelopes.indexOf(resetNotice!)).toBeLessThan(session.envelopes.indexOf(resetTurnEnd!));
     });
 
     it('switches provider on a failed turn through Agent API and ignores duplicate mutations', async () => {

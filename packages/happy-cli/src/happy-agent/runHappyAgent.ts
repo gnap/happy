@@ -1397,7 +1397,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (pendingContextResetNotice && scope.agent.id === mainAgentId) {
                     const notice = pendingContextResetNotice;
                     pendingContextResetNotice = null;
-                    sendEnvelopes([createEnvelope('agent', { t: 'service', text: notice })]);
+                    const route = routeForAgent(scope.agent.id);
+                    sendEnvelopes(route
+                        ? route.target.serviceNotice(notice)
+                        : [createEnvelope('agent', { t: 'service', text: notice })]);
                 }
             },
             beforeTurn: async (_hookCtx, scope) => {
@@ -1565,6 +1568,14 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     const contextWindowTokens = route.main
                         ? currentContextWindow
                         : route.child?.contextWindow ?? undefined;
+                    if (route.main && pendingContextResetNotice) {
+                        const notice = pendingContextResetNotice;
+                        pendingContextResetNotice = null;
+                        // Send inside the open turn so the notice stays attached to the run that
+                        // caused the reset; a turn-less service row is projected as standalone and
+                        // can linger at the end of the App transcript after later turns.
+                        sendEnvelopes(route.target.serviceNotice(notice));
+                    }
                     sendEnvelopes(route.target.endTurn(
                         turn.aborted ? 'cancelled' : 'completed',
                         {
@@ -1575,11 +1586,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         },
                     ));
                     if (route.main) {
-                        if (pendingContextResetNotice) {
-                            const notice = pendingContextResetNotice;
-                            pendingContextResetNotice = null;
-                            sendEnvelopes([createEnvelope('agent', { t: 'service', text: notice })]);
-                        }
                         if (activeGoal?.status === 'pending') {
                             activeGoal = {
                                 ...activeGoal,

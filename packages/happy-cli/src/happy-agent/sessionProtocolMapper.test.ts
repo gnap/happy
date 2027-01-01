@@ -296,6 +296,28 @@ describe('HappyHarnessSessionMapper', () => {
         ]);
     });
 
+    it('attaches a service notice to the open turn before turn-end', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        const started = mapper.startTurn();
+        mapper.mapEvent({ type: 'text_delta', delta: 'final answer' });
+        const noticeEnvelopes = mapper.serviceNotice('Provider context was reset. Durable conversation history was handed off to the new provider.');
+        expect(noticeEnvelopes.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'final answer', stream: expect.any(String) },
+            {
+                t: 'service',
+                text: 'Provider context was reset. Durable conversation history was handed off to the new provider.',
+            },
+        ]);
+        expect(noticeEnvelopes[1]?.turn).toBe(started[0]?.turn);
+        const ended = mapper.endTurn('completed');
+        expect(ended.map((envelope) => envelope.ev.t)).toEqual(['turn-end']);
+        expect(ended[0]?.turn).toBe(started[0]?.turn);
+
+        const idleNotice = mapper.serviceNotice('Goal cleared.');
+        expect(idleNotice).toHaveLength(1);
+        expect(idleNotice[0]?.turn).toBeUndefined();
+    });
+
     it('uses the context-overflow wording the App maps to New chat', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();
