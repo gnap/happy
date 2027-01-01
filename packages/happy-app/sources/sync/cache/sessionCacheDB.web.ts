@@ -27,6 +27,8 @@ export interface CachedSessionRow {
     reducerStateJson: string;
     coverageOldestCreatedAt?: number;
     coverageOldestMessageId?: string;
+    coverageNewestCreatedAt?: number;
+    coverageNewestMessageId?: string;
 }
 
 export type MessageOrderCursor = { createdAt: number; messageId: string };
@@ -221,6 +223,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     reducerState: string;
                     coverageOldestCreatedAt?: number;
                     coverageOldestMessageId?: string;
+                    coverageNewestCreatedAt?: number;
+                    coverageNewestMessageId?: string;
                 } | undefined;
                 if (!row) {
                     resolve(null);
@@ -236,6 +240,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     reducerStateJson: row.reducerState,
                     coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
                     coverageOldestMessageId: row.coverageOldestMessageId ?? '',
+                    coverageNewestCreatedAt: row.coverageNewestCreatedAt ?? 0,
+                    coverageNewestMessageId: row.coverageNewestMessageId ?? '',
                 });
             };
             req.onerror = () => reject(req.error);
@@ -335,6 +341,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                 reducerState: row.reducerStateJson,
                 coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
                 coverageOldestMessageId: row.coverageOldestMessageId ?? '',
+                coverageNewestCreatedAt: row.coverageNewestCreatedAt ?? 0,
+                coverageNewestMessageId: row.coverageNewestMessageId ?? '',
             });
             // Merged with what the record already holds, not written over it: the window is what is
             // on screen, and it can be narrower than what was cached — an open on a narrow window, a

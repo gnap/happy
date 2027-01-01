@@ -65,6 +65,17 @@ class HotStore implements HotWindowStore {
     getAllKeys(): string[] { return [...this.values.keys()]; }
 }
 
+/** Mirrors the native/IndexedDB backends: a save adds rows and never discards ones already stored. */
+class RetainingSessionCacheDB extends MemorySessionCacheDB {
+    override async saveSessionCache(row: Parameters<MemorySessionCacheDB['saveSessionCache']>[0], messages: Message[]): Promise<void> {
+        const existing = await this.getSessionMessages(row.sessionId);
+        const byIdentity = new Map<string, Message>();
+        for (const message of existing) byIdentity.set(message.localId ?? message.id, message);
+        for (const message of messages) byIdentity.set(message.localId ?? message.id, message);
+        await super.saveSessionCache(row, [...byIdentity.values()]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // isCacheEnabled
 // ---------------------------------------------------------------------------
@@ -437,6 +448,59 @@ describe('loadOlderCachedMessages', () => {
         );
         expect(page).toBeNull();
     });
+
+    it('keeps older cached rows reachable when a cold load saves its narrower window', async () => {
+        const retaining = new RetainingSessionCacheDB();
+        overrideSessionCacheDB(retaining);
+        const session = { ...makeSession('claude'), id: 'sess-narrow-save' };
+        await saveMessageCache(session, makeMessages(250), createReducer(), 250, 1, true);
+
+        const loaded = await loadMessageCache(session);
+        expect(loaded?.messages).toHaveLength(60);
+        const oldestLoaded = loaded!.messages[0]!;
+
+        // A cold load hydrates only the newest 60; its cache save must not move the coverage floor
+        // past the 190 older rows still in the database.
+        await saveMessageCache(
+            session,
+            loaded!.messages,
+            loaded!.reducerState,
+            250,
+            oldestLoaded.seq ?? 0,
+            true,
+        );
+        const row = await retaining.getSessionCache(session.id);
+        expect(row?.coverageOldestCreatedAt).toBe(1000);
+        expect(row?.coverageNewestCreatedAt).toBe(1000 + 249);
+
+        const older = await loadOlderCachedMessages(
+            session.id,
+            { createdAt: oldestLoaded.createdAt, messageId: oldestLoaded.id },
+            100,
+        );
+        expect(older?.messages.map((message) => message.id)).toEqual(
+            Array.from({ length: 100 }, (_, i) => `m${90 + i}`),
+        );
+        expect(older?.hasMore).toBe(true);
+    });
+
+    it('does not bridge a gap when a disjoint newer window is saved', async () => {
+        const retaining = new RetainingSessionCacheDB();
+        overrideSessionCacheDB(retaining);
+        const session = { ...makeSession('claude'), id: 'sess-disjoint-save' };
+        await saveMessageCache(session, makeMessages(50), createReducer(), 50, 1, true);
+        const newer: Message[] = Array.from({ length: 10 }, (_, i) => ({
+            id: `new-${i}`,
+            localId: null,
+            createdAt: 10_000 + i,
+            kind: 'user-text' as const,
+            text: `New ${i}`,
+        }));
+        await saveMessageCache(session, newer, createReducer(), 60, 51, false);
+        const row = await retaining.getSessionCache(session.id);
+        expect(row?.coverageOldestCreatedAt).toBe(10_000);
+        expect(row?.coverageNewestCreatedAt).toBe(10_009);
+    });
 });
 
 describe('saveMessageCache', () => {
@@ -539,6 +603,15 @@ describe('clearMessageCache', () => {
         await clearMessageCache(session.id);
         expect(await db.getSessionCache(session.id)).toBeNull();
         expect(await db.getSessionMessages(session.id)).toEqual([]);
+    });
+
+    it('writes again after a clear even when the rebuilt window matches the previous one', async () => {
+        const session = makeSession('cursor');
+        await saveMessageCache(session, makeMessages(2), createReducer(), 3);
+        await clearMessageCache(session.id);
+        await saveMessageCache(session, makeMessages(2), createReducer(), 3);
+        expect(await db.getSessionCache(session.id)).not.toBeNull();
+        expect(await db.getSessionMessages(session.id)).toHaveLength(2);
     });
 
     it('is safe to call when there is nothing to clear', async () => {
