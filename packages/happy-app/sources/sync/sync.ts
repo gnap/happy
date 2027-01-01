@@ -4926,8 +4926,11 @@ class Sync {
             // disabled the cache for the rest of the process.
             this.hydratedSessions.add(sessionId);
             // A live slice that beat the cache is part of this window now; persist the merge even
-            // when the network read that follows is slow or fails.
-            this.scheduleCacheSave(sessionId);
+            // when the network read that follows is slow or fails. Without one this is just the
+            // window already on disk, so do not pay for rewriting it on every open.
+            if (held.some((message) => !isPendingMessage(message))) {
+                this.scheduleCacheSave(sessionId);
+            }
             log.log(
                 `💬 hydrate: applied ${messages.length} cached messages for ${sessionId}` +
                 ` in ${Date.now() - startedAt}ms (lastSeq=${lastSeq}, oldestSeq=${oldestSeq}` +
