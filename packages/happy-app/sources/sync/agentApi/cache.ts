@@ -1,4 +1,5 @@
 import type { AgentApiSessionState } from './store';
+import type { AgentHarnessConfig } from './config';
 import { dedupeAgentWireRuns } from './runDedupe';
 import { getSyncStore, type HotWindowStore } from '../cache/hotWindow';
 
@@ -36,7 +37,10 @@ type StoredState = {
         | 'lastSyncedAt'
         | 'messageEventSeq'
         | 'hasMore'
-    >;
+    > & {
+        /** Secret-free provider directory; optional on snapshots saved before it existed. */
+        config?: AgentHarnessConfig | null;
+    };
 };
 
 type IndexEntry = { at: number; bytes: number };
@@ -100,6 +104,7 @@ function serializableState(state: AgentApiSessionState): StoredState['state'] {
         sessionId: state.sessionId,
         availability: state.bootstrap !== null ? 'available' : 'unavailable',
         bootstrap: state.bootstrap,
+        config: state.config ?? null,
         runs: dedupeAgentWireRuns(state.runs),
         pending: state.pending,
         questions: state.questions,
@@ -131,6 +136,7 @@ export function loadAgentApiCachedState(sessionId: string): AgentApiSessionState
             sessionId,
             availability: stored.availability === 'available' ? 'available' : 'unavailable',
             bootstrap: stored.bootstrap,
+            config: stored.config && typeof stored.config === 'object' ? stored.config : null,
             runs: Array.isArray(stored.runs) ? dedupeAgentWireRuns(stored.runs) : [],
             pending: Array.isArray(stored.pending) ? stored.pending : [],
             questions: stored.questions && typeof stored.questions === 'object' ? stored.questions : {},

@@ -251,6 +251,51 @@ describe('HappyAgentApiClient', () => {
         expect(calls[7]).toMatchObject({ method: 'POST', body: { mode } });
     });
 
+    it('reads the provider config for one session and sends switch mutation ids', async () => {
+        const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push({ url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined });
+            if (url.includes('/v0/config')) {
+                return new Response(JSON.stringify({
+                    config: {
+                        capabilities: ['route-switch'],
+                        providers: {
+                            'happy-profile:p1': {
+                                name: 'Work', type: 'claude', profileId: 'p1', kind: 'profile',
+                                compatibility: 'claude', availability: { available: true },
+                                models: [{ enabled: true, id: 'claude-sonnet-5', name: 'Sonnet' }],
+                            },
+                        },
+                    },
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl);
+        const response = await client.config('agent-1');
+        expect(calls[0]).toEqual({
+            url: 'http://10.0.0.2:55673/v0/config?agentId=agent-1',
+            method: 'GET',
+            body: undefined,
+        });
+        expect(response.config.providers?.['happy-profile:p1']).toMatchObject({ name: 'Work' });
+        await client.switchAndContinue('agent-1', 'msg-2', {
+            providerId: 'happy-profile:p1',
+            modelId: 'claude-sonnet-5',
+            model: 'Sonnet',
+            mutationId: 'mutation-1',
+        });
+        expect(calls[1]).toMatchObject({
+            method: 'POST',
+            body: {
+                providerId: 'happy-profile:p1',
+                modelId: 'claude-sonnet-5',
+                model: 'Sonnet',
+                mutationId: 'mutation-1',
+            },
+        });
+    });
+
     it('sends messages and aborts through POST with the agent id', async () => {
         const calls: Array<{ url: string; init?: RequestInit }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {

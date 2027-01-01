@@ -217,6 +217,7 @@ export class AgentApiSessionController {
                 if (reconnected) {
                     this.lastPendingReconcileAt = this.now();
                     void this.store.refreshMessages();
+                    void this.store.refreshConfig();
                 }
             },
             onUnsupported: (reason) => {
@@ -261,8 +262,14 @@ export class AgentApiSessionController {
         await this.store.retryFailedTurn(messageId);
     }
 
-    async switchAndContinue(messageId: string, providerId: string, modelId: string, modelLabel?: string): Promise<void> {
-        await this.store.switchAndContinue(messageId, providerId, modelId, modelLabel);
+    async switchAndContinue(
+        messageId: string,
+        providerId: string,
+        modelId: string,
+        modelLabel?: string,
+        mutationId?: string,
+    ): Promise<void> {
+        await this.store.switchAndContinue(messageId, providerId, modelId, modelLabel, mutationId);
     }
 
     async compact(): Promise<void> {
@@ -275,6 +282,7 @@ export class AgentApiSessionController {
 
     async refresh(): Promise<void> {
         await this.store.refreshMessages();
+        await this.store.refreshConfig();
         this.lastPendingReconcileAt = this.now();
     }
 

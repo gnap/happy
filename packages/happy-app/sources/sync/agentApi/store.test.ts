@@ -665,6 +665,7 @@ describe('reduceAgentApiEvent', () => {
 describe('AgentApiSessionStore', () => {
     it('loads bootstrap and messages, and marks old daemons unsupported', async () => {
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
             return new Response(JSON.stringify({ runs: [run('turn:t1')], hasMore: false, cursor: '7' }), { status: 200 });
@@ -688,6 +689,7 @@ describe('AgentApiSessionStore', () => {
         let messageCalls = 0;
         let latestRuns = [run('turn:t1')];
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), cursor }), { status: 200 });
             messageCalls += 1;
@@ -722,6 +724,7 @@ describe('AgentApiSessionStore', () => {
         const messageUrls: string[] = [];
         let fullRuns = ['r1', 'r2', 'r3', 'r4', 'r5'].map((id) => run(id));
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), cursor }), { status: 200 });
             messageUrls.push(url);
@@ -755,6 +758,7 @@ describe('AgentApiSessionStore', () => {
     it('cold-opens with the latest runs page before bootstrap resolves', async () => {
         let resolveBootstrap: ((response: Response) => void) | null = null;
         const fetchImpl = vi.fn((url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             if (url.endsWith('/bootstrap')) {
                 return new Promise<Response>((resolve) => { resolveBootstrap = resolve; });
             }
@@ -789,6 +793,7 @@ describe('AgentApiSessionStore', () => {
     it('loads older history before the oldest run and keeps live state across pages', async () => {
         const requests: URL[] = [];
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const parsed = new URL(url);
             requests.push(parsed);
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
@@ -830,6 +835,7 @@ describe('AgentApiSessionStore', () => {
         let latestRuns = [run('turn:t4'), run('turn:t5')];
         let latestHasMore = true;
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const parsed = new URL(url);
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
@@ -866,6 +872,7 @@ describe('AgentApiSessionStore', () => {
     it('keeps a paging failure on the transcript and retries cleanly', async () => {
         let failOlder = true;
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const parsed = new URL(url);
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
@@ -913,6 +920,7 @@ describe('AgentApiSessionStore', () => {
             answers: null,
         };
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), questions: [pending] }), { status: 200 });
             if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
@@ -936,6 +944,7 @@ describe('AgentApiSessionStore', () => {
 
     it('applies live events and notifies subscribers', async () => {
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
             if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
@@ -958,6 +967,7 @@ describe('AgentApiSessionStore', () => {
     it('sends optimistically, persists drafts, and keeps API failures from hiding the session', async () => {
         const calls: Array<{ url: string; method: string; body: unknown }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const body = init?.body ? JSON.parse(String(init.body)) : undefined;
             calls.push({ url, method: init?.method ?? 'GET', body });
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
@@ -1003,6 +1013,7 @@ describe('AgentApiSessionStore', () => {
     it('does not re-add a pending bubble when the send response lands after SSE acceptance', async () => {
         let resolveSend: ((response: Response) => void) | null = null;
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const body = init?.body ? JSON.parse(String(init.body)) : undefined;
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
             if (url.endsWith('/messages?limit=5')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '0' }), { status: 200 });
@@ -1046,6 +1057,7 @@ describe('AgentApiSessionStore', () => {
     it('keeps an optimistic pending bubble across a snapshot that has not seen it yet', async () => {
         let latestRuns: AgentWireRun[] = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const body = init?.body ? JSON.parse(String(init.body)) : undefined;
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
@@ -1099,6 +1111,7 @@ describe('AgentApiSessionStore', () => {
     it('keeps a skill tool_call_request in the optimistic pending message', async () => {
         const calls: Array<{ url: string; body: unknown }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const body = init?.body ? JSON.parse(String(init.body)) : undefined;
             calls.push({ url, body });
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
@@ -1125,9 +1138,64 @@ describe('AgentApiSessionStore', () => {
         });
     });
 
+    it('loads the provider directory, refreshes on config.updated and sends switch mutation ids', async () => {
+        let capabilities = ['route-switch'];
+        let providerName = 'Claude Work';
+        const switches: Array<Record<string, unknown>> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) {
+                return new Response(JSON.stringify({
+                    config: {
+                        capabilities,
+                        providers: {
+                            'happy-profile:p1': {
+                                name: providerName,
+                                type: 'claude',
+                                profileId: 'p1',
+                                kind: 'profile',
+                                compatibility: 'claude',
+                                availability: { available: true },
+                                models: [{ enabled: true, id: 'claude-sonnet-5', name: 'Sonnet' }],
+                            },
+                        },
+                    },
+                }), { status: 200 });
+            }
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.includes('/messages?')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.includes('/messages/') && url.endsWith('/switch')) {
+                switches.push(init?.body ? JSON.parse(String(init.body)) : {});
+                return new Response('{}', { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        expect(await store.initialize()).toBe('available');
+        expect(store.getState().config?.capabilities).toEqual(['route-switch']);
+        expect(store.getState().config?.providers?.['happy-profile:p1']?.name).toBe('Claude Work');
+
+        providerName = 'Claude Work Renamed';
+        capabilities = ['route-switch', 'context-handoff'];
+        store.applyEvent({ type: 'config.updated', cursor: '2', payload: {} });
+        await vi.waitFor(() => {
+            expect(store.getState().config?.providers?.['happy-profile:p1']?.name).toBe('Claude Work Renamed');
+        });
+        expect(store.getState().config?.capabilities).toEqual(['route-switch', 'context-handoff']);
+        expect(store.getState().lastCursor).toBe('2');
+
+        await store.switchAndContinue('msg-1', 'happy-profile:p1', 'claude-sonnet-5', 'Sonnet', 'mutation-1');
+        expect(switches[0]).toEqual({
+            providerId: 'happy-profile:p1',
+            modelId: 'claude-sonnet-5',
+            model: 'Sonnet',
+            mutationId: 'mutation-1',
+        });
+    });
+
     it('keeps a failed pending bubble and retries with the original send body', async () => {
         const sends: Array<Record<string, unknown>> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });

@@ -191,7 +191,10 @@ function configurationChanges(
         changes.push({ field: 'model', before: '', after: modeLabel(after) });
         return changes;
     }
-    if (before.modelId !== after.modelId || before.providerId !== after.providerId) {
+    if (before.providerId !== after.providerId) {
+        changes.push({ field: 'provider', before: before.providerId, after: after.providerId });
+    }
+    if (before.modelId !== after.modelId) {
         changes.push({ field: 'model', before: modeLabel(before), after: modeLabel(after) });
     }
     if (before.effort !== after.effort) {
