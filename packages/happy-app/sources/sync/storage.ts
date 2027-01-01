@@ -1702,7 +1702,10 @@ export const storage = create<StorageState>()((set, get) => {
                     messages: visible.messages,
                     messagesMap: visible.messagesMap,
                     reducerState: existingSession.reducerState, // Explicitly include the mutated reducer state
-                    isLoaded: true
+                    // A live push for a session the reader has not opened creates a one-message
+                    // window. It is not a loaded conversation: the cache save guard uses this flag
+                    // to refuse overwriting the durable window with that slice. Fetch/hydrate paths
+                    // mark the window loaded once it actually represents the conversation.
                 });
 
                 // A message append is not a list event: the two keyed stores carry everything it
