@@ -26,6 +26,7 @@ import { agentApiReportedModel } from '@/sync/agentApi/usage';
 import * as Clipboard from 'expo-clipboard';
 import { Modal } from '@/modal';
 import { sessionArchive, sessionDelete, sessionRestart, sessionUpdateRequirements } from '@/sync/ops';
+import { desktopRequirementNeedsAttention } from '@/sync/daemonSessionList';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
 import { t } from '@/text';
@@ -815,7 +816,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons
                             name="desktop-outline"
                             size={29}
-                            color={desktop?.required && desktop.status !== 'satisfied' ? '#FF9500' : '#5856D6'}
+                            color={desktopRequirementNeedsAttention(desktop) ? '#FF9500' : '#5856D6'}
                         />}
                         onPress={handleChooseGuiRequirement}
                     />

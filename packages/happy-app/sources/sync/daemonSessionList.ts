@@ -69,6 +69,23 @@ export type SessionDesktopState = {
     status?: string;
 };
 
+/**
+ * Whether a declared GUI/desktop requirement currently warrants an attention colour.
+ *
+ * A requirement alone is not a failure: metadata-only rows (no live machine answer) and an
+ * `unknown` activation state are neutral. Orange means the machine cannot satisfy it right now,
+ * or the process is known not to be running in the required environment and needs a restart.
+ */
+export function desktopRequirementNeedsAttention(desktop: { required: boolean; available: boolean; availableKnown?: boolean; status?: string } | null | undefined): boolean {
+    if (!desktop?.required) return false;
+    if (desktop.status !== undefined) {
+        return desktop.status === 'needs_restart'
+            || desktop.status === 'unsatisfied'
+            || desktop.status === 'unsupported';
+    }
+    return desktop.availableKnown === true && !desktop.available;
+}
+
 /** The session fields needed to find its machine row across every alias the App holds. */
 export type SessionDesktopSubject = {
     id?: string;
