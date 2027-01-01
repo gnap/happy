@@ -1949,10 +1949,10 @@ export async function runCodex(opts: {
                     }
                 }
 
-                // The tier keys the App offers name the plan's own models: `model/list` on a
-                // ChatGPT login returns gpt-6.2-sol / gpt-6.2-astra / gpt-6.1-terra — the same
-                // slugs this table maps to. Sending the selected tier is what lets a person move
-                // off a model the backend says is at capacity.
+                // The tier keys the App offers name the plan's own models: the tier map in
+                // `modelTiers.ts` (or the profile's `CODEX_MODEL_<TIER>`) gives each tier's current
+                // build, the slugs `model/list` returns on a ChatGPT login. Sending the selected
+                // tier is what lets a person move off a model the backend says is at capacity.
                 const model = resolveCodexModel(message.mode.model);
                 publishModelCatalog(message.mode.model);
                 // Before the thread answers: the model this turn will actually send. The

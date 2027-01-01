@@ -588,3 +588,22 @@ diff --git a/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/cla
                              : "bypassPermissions",
              },
          ],
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
+index 194c656..0000000 100644
+--- a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
+@@ -17,6 +17,14 @@ const MODEL_PROPERTIES = {
+         defaultEffort: "medium",
+         responsesLite: false,
+     },
++    // GPT-6.3 Astra has no published properties yet (not in OpenAI's models page or Codex's
++    // models.json). Inferred: the window, Lite shape and low default follow GPT-6.2 Astra.
++    "gpt-6.3-astra": {
++        compactionHash: "3000",
++        contextWindow: 272_000,
++        defaultEffort: "low",
++        responsesLite: true,
++    },
+     // OpenAI's Codex models page gives the subscription windows (Astra 272k, Sol 500k, both up to
+     // 1M opt-in): https://learn.chatgpt.com/docs/models. Codex's models.json has no 6.2 entry yet,
+     // so the hash, Lite shape, and low default follow the GPT-6.1 Sol and GPT-6 Astra entries.

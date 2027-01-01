@@ -67,6 +67,44 @@ describe('createForeignHarnesses', () => {
         expect(harnesses.filter((harness) => harness.id !== 'opencode').every((harness) => harness.models.length > 0)).toBe(true);
     });
 
+    it('offers each Codex tier current build, including GPT-6.3 Astra, and accepts tier names', async () => {
+        const dir = await root();
+        const harnesses = createForeignHarnesses(dir, { OPENAI_API_KEY: 'key' });
+        const codex = harnesses.find((harness) => harness.id === 'codex-cli')!;
+        const ids = codex.models.map((model) => model.id);
+        // Default (Sol) first, then the other tiers' current builds, then the shipped slugs.
+        expect(ids.slice(0, 4)).toEqual([
+            'codex-cli/gpt-6.2-sol',
+            'codex-cli/gpt-6.3-astra',
+            'codex-cli/gpt-6.1-terra',
+            'codex-cli/gpt-6-luna',
+        ]);
+        expect(ids).toContain('codex-cli/gpt-6.2-astra');
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(codex.defaultModel).toBe('codex-cli/gpt-6.2-sol');
+        expect(codex.models.find((model) => model.id === 'codex-cli/gpt-6.3-astra')).toMatchObject({
+            providerId: 'codex-cli',
+            defaultEffort: 'high',
+            contextWindow: 272_000,
+        });
+        expect(codex.resolveModelAlias?.('astra')).toBe('codex-cli/gpt-6.3-astra');
+        expect(codex.resolveModelAlias?.('Sol')).toBe('codex-cli/gpt-6.2-sol');
+        expect(codex.resolveModelAlias?.('gpt-6.3-astra')).toBeUndefined();
+    });
+
+    it('follows the profile tier map and default for the Codex CLI catalog', async () => {
+        const dir = await root();
+        const harnesses = createForeignHarnesses(dir, {
+            OPENAI_API_KEY: 'key',
+            CODEX_MODEL_ASTRA: 'gpt-6.4-astra',
+            CODEX_MODEL: 'astra',
+        });
+        const codex = harnesses.find((harness) => harness.id === 'codex-cli')!;
+        expect(codex.defaultModel).toBe('codex-cli/gpt-6.4-astra');
+        expect(codex.models[0]!.id).toBe('codex-cli/gpt-6.4-astra');
+        expect(codex.resolveModelAlias?.('astra')).toBe('codex-cli/gpt-6.4-astra');
+    });
+
     it('materialises a Codex profile login into a managed home per session key', async () => {
         const dir = await root();
         const authJson = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'a', refresh_token: 'r', account_id: 'acct-1' } });

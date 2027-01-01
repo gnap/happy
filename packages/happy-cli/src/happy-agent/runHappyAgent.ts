@@ -1615,8 +1615,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 const requestedModel = args.model?.trim();
                 let selectedForeignModel: HappyForeignHarnessModel | undefined;
                 if (requestedModel) {
+                    const aliased = foreign.resolveModelAlias?.(requestedModel);
                     selectedForeignModel = foreign.models.find(
-                        (candidate) => candidate.id === requestedModel || candidate.id.endsWith(`/${requestedModel}`),
+                        (candidate) => candidate.id === requestedModel
+                            || candidate.id.endsWith(`/${requestedModel}`)
+                            || (aliased !== undefined && candidate.id === aliased),
                     );
                     if (!selectedForeignModel && foreign.models.length > 0) {
                         // Harnesses with a known catalog (Claude Code, Codex CLI, Antigravity) pass an

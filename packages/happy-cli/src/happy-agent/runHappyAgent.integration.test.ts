@@ -493,6 +493,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Real Claude Child',
         });
     }
+    if (text.includes('spawn astra codex child')) {
+        return toolCallEvents('call-astra-codex-child-1', 'create_agent', {
+            prompt: 'astra child thing',
+            harness: 'codex-cli',
+            model: 'astra',
+            description: 'Astra Codex Child',
+        });
+    }
     if (text.includes('spawn invalid claude child')) {
         return toolCallEvents('call-invalid-claude-child-1', 'create_agent', {
             prompt: 'invalid child thing',
@@ -1514,6 +1522,31 @@ describe('runHappyAgent integration', () => {
         expect(process.env.ANTHROPIC_BASE_URL).toBe('https://example.test');
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
         expect(process.env.HTTPS_PROXY).toBe('http://main-proxy.example:8080');
+    });
+
+    it('resolves a Codex tier name through the harness alias to its current build', async () => {
+        const { codexCliModelAlias, codexCliModels } = await vi.importActual<typeof import('./foreignHarnesses')>('./foreignHarnesses');
+        const shipped = [{
+            providerId: 'codex-cli',
+            id: 'codex-cli/gpt-6.2-astra',
+            name: 'Codex · GPT-6.2 Astra',
+            effortLevels: ['low', 'medium', 'high'] as const,
+            defaultEffort: 'high' as const,
+        }];
+        state.foreignHarnesses.push({
+            id: 'codex-cli',
+            type: 'codex-cli',
+            label: 'Codex CLI',
+            description: 'test foreign harness',
+            models: codexCliModels(shipped as any, {}),
+            defaultModel: 'codex-cli/gpt-6.2-sol',
+            resolveModelAlias: (requested: string) => codexCliModelAlias(requested, {}),
+            createProvider: () => state.foreignProvider,
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn astra codex child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:astra child thing:codex-cli/gpt-6.3-astra');
     });
 
     it('rejects an unknown foreign-harness model alias instead of letting it silently fall back', async () => {

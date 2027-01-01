@@ -18,7 +18,6 @@ import {
 } from '@/codex/modelTiers';
 
 export const DEFAULT_CLAUDE_MODEL = 'anthropic/sonnet-5';
-export const DEFAULT_CODEX_MODEL = 'openai/gpt-6.2-sol';
 export const DEFAULT_GROK_MODEL = 'grok-4.5';
 export const GROK_MODEL_IDS = [
     'grok-4.7',
