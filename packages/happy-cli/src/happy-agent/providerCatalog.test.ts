@@ -162,12 +162,17 @@ describe('provider catalog', () => {
         )).toBe(false);
     });
 
-    it('keeps route identity stable across credential rotation but not endpoint changes', () => {
+    it('keeps native route identity compatible across accounts and credentials, but resets moved compatible endpoints', () => {
         const base = { ANTHROPIC_BASE_URL: 'https://claude.example', ANTHROPIC_AUTH_TOKEN: 'secret-1', ANTHROPIC_MODEL: 'claude-opus-4-6' };
         const rotated = { ...base, ANTHROPIC_AUTH_TOKEN: 'secret-2' };
         const moved = { ...base, ANTHROPIC_BASE_URL: 'https://other.example' };
+        const compatibleBase = { OPENAI_COMPATIBLE_BASE_URL: 'https://vendor.example', OPENAI_COMPATIBLE_API_KEY: 'secret-1' };
+        const compatibleMoved = { ...compatibleBase, OPENAI_COMPATIBLE_BASE_URL: 'https://other.example' };
         expect(happyRouteCompatibilityIdentity('claude', rotated)).toBe(happyRouteCompatibilityIdentity('claude', base));
-        expect(happyRouteCompatibilityIdentity('claude', moved)).not.toBe(happyRouteCompatibilityIdentity('claude', base));
+        expect(happyRouteCompatibilityIdentity('claude', moved)).toBe(happyRouteCompatibilityIdentity('claude', base));
+        expect(happyRouteCompatibilityIdentity('codex', moved)).toBe('codex');
+        expect(happyRouteCompatibilityIdentity('openai_compatible', compatibleMoved))
+            .not.toBe(happyRouteCompatibilityIdentity('openai_compatible', compatibleBase));
         expect(happyCredentialRevision(rotated)).not.toBe(happyCredentialRevision(base));
         expect(happyCredentialRevision({ ...base, ANTHROPIC_MODEL: 'claude-sonnet-4-6' }))
             .toBe(happyCredentialRevision(base));

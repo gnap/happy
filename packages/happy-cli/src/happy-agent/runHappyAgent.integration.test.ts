@@ -2483,10 +2483,10 @@ describe('runHappyAgent integration', () => {
 
     it('switches canonical providers through Agent API, keeps compatible history and hands off across families', async () => {
         process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
-        const claudeEnv = (token: string) => ({
+        const claudeEnv = (token: string, baseUrl = 'https://example.test') => ({
             ANTHROPIC_MODEL: 'model-a',
             ANTHROPIC_AUTH_TOKEN: token,
-            ANTHROPIC_BASE_URL: 'https://example.test',
+            ANTHROPIC_BASE_URL: baseUrl,
         });
         const codexEnv = {
             OPENAI_API_KEY: 'codex-token',
@@ -2496,11 +2496,13 @@ describe('runHappyAgent integration', () => {
         const resolvedById: Record<string, any> = {
             'claude-a': { id: 'claude-a', name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') },
             'claude-b': { id: 'claude-b', name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') },
+            'claude-c': { id: 'claude-c', name: 'Claude C', compatibility: { claude: true }, environmentVariables: claudeEnv('token-c', 'https://gateway.example.test') },
             'codex-c': { id: 'codex-c', name: 'Codex C', compatibility: { codex: true }, environmentVariables: codexEnv },
         };
         vi.mocked(listDaemonProfiles).mockResolvedValue([
             { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
             { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+            { id: 'claude-c', name: 'Claude C', compatibility: { claude: true } },
             { id: 'codex-c', name: 'Codex C', compatibility: { codex: true } },
         ]);
         vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => resolvedById[id] ?? null);
@@ -2564,6 +2566,7 @@ describe('runHappyAgent integration', () => {
                 'happy',
                 'happy-profile:claude-a',
                 'happy-profile:claude-b',
+                'happy-profile:claude-c',
                 'happy-profile:codex-c',
                 'happy-smart:claude',
             ]));
@@ -2577,7 +2580,7 @@ describe('runHappyAgent integration', () => {
         });
         expect(config.providers['happy-smart:claude']).toMatchObject({
             kind: 'smart_profile',
-            memberProfileIds: ['claude-a', 'claude-b'],
+            memberProfileIds: ['claude-a', 'claude-b', 'claude-c'],
             compatibility: 'claude',
         });
         expect(JSON.stringify(config)).not.toContain('token-a');
@@ -2606,6 +2609,23 @@ describe('runHappyAgent integration', () => {
                 { field: 'provider', before: 'happy-profile:claude-a', after: 'happy-profile:claude-b' },
                 { field: 'profile', before: 'claude-a', after: 'claude-b' },
             ]));
+
+        // Same-family account on another endpoint also keeps context (native transcript family),
+        // while the route still updates to the new account.
+        const sessionsBeforeEndpointMove = state.providerSessionOptions.length;
+        await sendViaApi('mp-2b', 'happy-profile:claude-c', 'provider two b');
+        await waitForText(session, 'provider two b:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-c');
+        expect(process.env.ANTHROPIC_BASE_URL).toBe('https://gateway.example.test');
+        expect(state.providerSessionOptions.length).toBeGreaterThan(sessionsBeforeEndpointMove);
+        const movedRequest = state.mainRequests.at(-1)!;
+        expect(movedRequest.context.messages.some((message: any) =>
+            message.role === 'user' && messageText(message).includes('provider two'))).toBe(true);
+        const movedSystemText = movedRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(movedSystemText).not.toContain('<model-switch-history-context>');
 
         // Cross-family switch: durable history is cleared, handoff injected, notice emitted.
         const sessionsBeforeReset = state.providerSessionOptions.length;

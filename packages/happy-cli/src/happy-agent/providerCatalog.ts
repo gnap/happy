@@ -246,14 +246,21 @@ function hashEntries(prefix: string, entries: readonly (readonly [string, string
     return `${prefix}-${createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 24)}`;
 }
 
+const NATIVE_CONTEXT_KINDS = new Set<HappyHarnessKind>(['claude', 'codex', 'grok']);
+
 /**
- * Opaque route identity used for context compatibility: provider kind + non-secret endpoint
- * identity. Credential rotation must not change it; an endpoint/runtime change does.
+ * Opaque route identity used for context compatibility.
+ *
+ * Native providers share their transcript format across accounts of the same family even when
+ * one account uses a gateway endpoint and another the vendor directly, matching the provider
+ * compatibility matrix. Credential rotation never changes it. OpenAI-compatible endpoints keep
+ * endpoint identity in the route so a moved upstream fails closed and resets.
  */
 export function happyRouteCompatibilityIdentity(
     runtimeKind: HappyHarnessKind,
     env: NodeJS.ProcessEnv,
 ): string {
+    if (NATIVE_CONTEXT_KINDS.has(runtimeKind)) return runtimeKind;
     const entries = Object.entries(env)
         .filter(([key, value]) => ROUTE_IDENTITY_ENV_KEYS.has(key) && typeof value === 'string' && value.trim().length > 0)
         .map(([key, value]) => [key, (value as string).trim()] as const)
