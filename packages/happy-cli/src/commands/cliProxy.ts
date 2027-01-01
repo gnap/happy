@@ -183,7 +183,9 @@ async function installProxy(args: string[], update: boolean): Promise<void> {
     const service = status.ok ? status.value : null;
     const servicesError = status.ok ? null : status.error;
     const shouldEnable = flags.enable;
-    const shouldRestart = Boolean(service && (shouldEnable || service.enabled));
+    // Up-to-date installs/updates are no-ops unless the operator is explicitly enabling the
+    // service; do not bounce a healthy proxy just to report "already installed".
+    const shouldRestart = Boolean(service && (shouldEnable || (changed && service.enabled)));
 
     if (shouldRestart) {
         const action = await restartServicesCliProxy();

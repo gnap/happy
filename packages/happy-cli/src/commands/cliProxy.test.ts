@@ -10,6 +10,9 @@ const {
     revokeServicesCliProxyKey,
     startServicesCliProxy,
     stopServicesCliProxy,
+    installCliProxy,
+    finalizeCliProxyInstall,
+    rollbackCliProxyInstall,
 } = vi.hoisted(() => ({
     callServicesCliProxyStatus: vi.fn(),
     createServicesCliProxyKey: vi.fn(),
@@ -17,6 +20,9 @@ const {
     revokeServicesCliProxyKey: vi.fn(),
     startServicesCliProxy: vi.fn(),
     stopServicesCliProxy: vi.fn(),
+    installCliProxy: vi.fn(),
+    finalizeCliProxyInstall: vi.fn(),
+    rollbackCliProxyInstall: vi.fn(),
 }));
 
 vi.mock('@/services/controlClient', () => ({
@@ -42,6 +48,9 @@ describe('happy cli-proxy command', () => {
         revokeServicesCliProxyKey.mockReset();
         startServicesCliProxy.mockReset();
         stopServicesCliProxy.mockReset();
+        installCliProxy.mockReset();
+        finalizeCliProxyInstall.mockReset();
+        rollbackCliProxyInstall.mockReset();
     });
 
     afterEach(() => {
@@ -61,6 +70,15 @@ describe('happy cli-proxy command', () => {
 
     async function loadCommand() {
         vi.resetModules();
+        vi.doMock('@/daemon/cliProxyInstall', async () => {
+            const actual = await vi.importActual<typeof import('@/daemon/cliProxyInstall')>('@/daemon/cliProxyInstall');
+            return {
+                ...actual,
+                installCliProxy,
+                finalizeCliProxyInstall,
+                rollbackCliProxyInstall,
+            };
+        });
         return await import('./cliProxy');
     }
 
@@ -170,5 +188,77 @@ describe('happy cli-proxy command', () => {
         const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
         expect(output).toContain('CLI proxy started: ready');
         expect(output).toContain('pid 777');
+    });
+
+    it('does not restart an enabled proxy when update finds the pinned version already installed', async () => {
+        tempHome();
+        installCliProxy.mockResolvedValue({
+            status: 'up-to-date',
+            manifest: { version: '8.2.0', target: 'darwin-aarch64' },
+            binaryPath: '/tmp/cli-proxy-api',
+            previousManifest: null,
+            hadPreviousBinary: false,
+        });
+        callServicesCliProxyStatus.mockResolvedValue({
+            ok: true,
+            value: { enabled: true, state: 'ready' },
+        });
+        const { handleCliProxyCommand } = await loadCommand();
+        logSpy.mockClear();
+        await handleCliProxyCommand(['update']);
+        expect(restartServicesCliProxy).not.toHaveBeenCalled();
+        expect(finalizeCliProxyInstall).not.toHaveBeenCalled();
+        const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+        expect(output).toContain('already installed');
+    });
+
+    it('restarts the local services module after changing the binary when it is enabled', async () => {
+        tempHome();
+        installCliProxy.mockResolvedValue({
+            status: 'updated',
+            manifest: { version: '8.2.0', target: 'darwin-aarch64' },
+            binaryPath: '/tmp/cli-proxy-api',
+            previousManifest: { version: '8.1.0' },
+            hadPreviousBinary: true,
+        });
+        callServicesCliProxyStatus.mockResolvedValue({
+            ok: true,
+            value: { enabled: true, state: 'ready' },
+        });
+        restartServicesCliProxy.mockResolvedValue({
+            ok: true,
+            value: {
+                success: true,
+                service: { state: 'ready', pid: 901, baseUrl: 'http://127.0.0.1:8317' },
+            },
+        });
+        const { handleCliProxyCommand } = await loadCommand();
+        logSpy.mockClear();
+        await handleCliProxyCommand(['update', '--force']);
+        expect(installCliProxy).toHaveBeenCalledWith(expect.objectContaining({ force: true }));
+        expect(restartServicesCliProxy).toHaveBeenCalledTimes(1);
+        expect(finalizeCliProxyInstall).toHaveBeenCalledTimes(1);
+        const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+        expect(output).toContain('CLIProxyAPI service ready (pid 901)');
+    });
+
+    it('leaves a disabled module stopped after a fresh install', async () => {
+        tempHome();
+        installCliProxy.mockResolvedValue({
+            status: 'installed',
+            manifest: { version: '8.2.0', target: 'darwin-aarch64' },
+            binaryPath: '/tmp/cli-proxy-api',
+            previousManifest: null,
+            hadPreviousBinary: false,
+        });
+        callServicesCliProxyStatus.mockResolvedValue({
+            ok: true,
+            value: { enabled: false, state: 'stopped' },
+        });
+        const { handleCliProxyCommand } = await loadCommand();
+        logSpy.mockClear();
+        await handleCliProxyCommand(['install']);
+        expect(restartServicesCliProxy).not.toHaveBeenCalled();
+        expect(finalizeCliProxyInstall).toHaveBeenCalledTimes(1);
     });
 });
