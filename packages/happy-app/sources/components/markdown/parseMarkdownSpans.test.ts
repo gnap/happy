@@ -46,4 +46,31 @@ describe('parseMarkdownSpans', () => {
     it('leaves a header without emphasis, as before', () => {
         expect(stylesOf('**Title**', true)).toEqual(['plain:Title']);
     });
+
+    it('parses links and inline code nested inside bold emphasis', () => {
+        // The assistant shape that exposed this: bold list items link evidence files inside the
+        // bold run. Parsing bold as one opaque span rendered `[...](file:///…)` as literal text.
+        const spans = parseMarkdownSpans(
+            '- **`r1102`（[v81_r1102_body.md](file:///tmp/v81_r1102_body.md)）**：done',
+            false,
+        );
+        const link = spans.find((span) => span.url !== null);
+        expect(link).toEqual({
+            styles: ['bold'],
+            text: 'v81_r1102_body.md',
+            url: 'file:///tmp/v81_r1102_body.md',
+        });
+        expect(spans.find((span) => span.styles.includes('code'))).toEqual({
+            styles: ['bold', 'code'],
+            text: 'r1102',
+            url: null,
+        });
+        expect(spans.some((span) => span.url === null && span.text.includes(']('))).toBe(false);
+    });
+
+    it('combines italic and bold when they nest', () => {
+        expect(stylesOf('*italic and **bold** together*')).toEqual([
+            'italic:italic and ', 'italic+bold:bold', 'italic: together',
+        ]);
+    });
 });

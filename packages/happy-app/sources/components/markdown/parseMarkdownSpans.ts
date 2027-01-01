@@ -13,61 +13,62 @@ import type { MarkdownSpan } from "./parseMarkdown";
  * Both now require their own delimiters and nothing else's: `**` closes bold, a star that is not the
  * first of a pair closes italic (`(?!\*)`), and neither may contain a star. Text with an unmatched
  * delimiter stays plain, which is what it is.
+ *
+ * Emphasis and links nest: a common assistant shape is a bold list item whose link target sits
+ * inside the bold run — `- **`r1102`（[body.md](file:///…））**：…`. Emphasis content is parsed
+ * again so the link and inline code inside it keep their own spans instead of being rendered as
+ * literal Markdown.
  */
-const pattern = /(\$\$([^$]+)\$\$)|(\$([^$\s]?[^$]*?[^$\s]?)\$)|(\*\*((?:[^*]|\*(?!\*))+?)\*\*)|(\*(?!\*)((?:\*\*|[^*])+?)\*(?!\*))|(\[([^\]]+)\](?:\(([^)]+)\))?)|(`(.*?)(?:`|$))/g;
+const patternSource = /(\$\$([^$]+)\$\$)|(\$([^$\s]?[^$]*?[^$\s]?)\$)|(\*\*((?:[^*]|\*(?!\*))+?)\*\*)|(\*(?!\*)((?:\*\*|[^*])+?)\*(?!\*))|(\[([^\]]+)\](?:\(([^)]+)\))?)|(`(.*?)(?:`|$))/g;
 
-export function parseMarkdownSpans(markdown: string, header: boolean) {
+type SpanStyle = MarkdownSpan['styles'][number];
+
+function parseSegment(markdown: string, header: boolean, inherited: SpanStyle[]): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
+    const pattern = new RegExp(patternSource.source, 'g');
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 
     while ((match = pattern.exec(markdown)) !== null) {
-        // Capture the text between the end of the last match and the start of this match as plain text
         const plainText = markdown.slice(lastIndex, match.index);
         if (plainText) {
-            spans.push({ styles: [], text: plainText, url: null });
+            spans.push({ styles: [...inherited], text: plainText, url: null });
         }
 
         if (match[1]) {
-            // Display math: $$...$$
-            spans.push({ styles: ['math'], text: match[2], url: null });
+            spans.push({ styles: [...inherited, 'math'], text: match[2], url: null });
         } else if (match[3]) {
-            // Inline math: $...$
-            spans.push({ styles: ['math'], text: match[4], url: null });
+            spans.push({ styles: [...inherited, 'math'], text: match[4], url: null });
         } else if (match[5]) {
-            // Bold
-            if (header) {
-                spans.push({ styles: [], text: match[6], url: null });
-            } else {
-                spans.push({ styles: ['bold'], text: match[6], url: null });
-            }
+            const style: SpanStyle[] = header ? [...inherited] : [...inherited, 'bold'];
+            spans.push(...parseSegment(match[6], header, style));
         } else if (match[7]) {
-            // Italic
-            if (header) {
-                spans.push({ styles: [], text: match[8], url: null });
-            } else {
-                spans.push({ styles: ['italic'], text: match[8], url: null });
-            }
+            const style: SpanStyle[] = header ? [...inherited] : [...inherited, 'italic'];
+            spans.push(...parseSegment(match[8], header, style));
         } else if (match[9]) {
-            // Link - handle incomplete links (no URL part)
             if (match[11]) {
-                spans.push({ styles: [], text: match[10], url: match[11] });
+                const text = match[10];
+                const inner = parseSegment(text, header, inherited);
+                for (const span of inner) {
+                    spans.push({ ...span, url: match[11] });
+                }
             } else {
                 // If no URL part, treat as plain text with brackets
-                spans.push({ styles: [], text: `[${match[10]}]`, url: null });
+                spans.push({ styles: [...inherited], text: `[${match[10]}]`, url: null });
             }
         } else if (match[12]) {
-            // Inline code
-            spans.push({ styles: ['code'], text: match[13], url: null });
+            spans.push({ styles: [...inherited, 'code'], text: match[13], url: null });
         }
 
         lastIndex = pattern.lastIndex;
     }
 
-    // If there's any text remaining after the last match, treat it as plain
     if (lastIndex < markdown.length) {
-        spans.push({ styles: [], text: markdown.slice(lastIndex), url: null });
+        spans.push({ styles: [...inherited], text: markdown.slice(lastIndex), url: null });
     }
-
     return spans;
+}
+
+export function parseMarkdownSpans(markdown: string, header: boolean): MarkdownSpan[] {
+    return parseSegment(markdown, header, []);
 }
