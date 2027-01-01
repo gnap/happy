@@ -2761,7 +2761,7 @@ describe('runHappyAgent integration', () => {
         }));
         const mode = {
             providerId: 'happy-smart:claude',
-            modelId: 'default',
+            modelId: 'opus',
             effort: 'medium',
             serviceTier: null,
             permissionMode: 'auto',
@@ -2778,13 +2778,24 @@ describe('runHappyAgent integration', () => {
         expect(vi.mocked(selectDaemonSmartProfileDetailed)).toHaveBeenCalledWith(expect.objectContaining({
             groupId: 'happy-smart:claude',
             harness: 'claude',
+            tier: 'opus',
             mode: 'human',
         }));
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
         expect(session.metadata).toMatchObject({
             currentModelProviderId: 'happy-smart:claude',
+            currentModelCode: 'opus',
             currentSmartProfileId: 'happy-smart:claude',
             profileId: 'claude-b',
+        });
+        expect(await agentApi({ op: 'getMode' })).toMatchObject({
+            ok: true,
+            result: {
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                },
+            },
         });
 
         await agentApi({
@@ -2795,6 +2806,7 @@ describe('runHappyAgent integration', () => {
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
         expect(session.metadata).toMatchObject({
             currentModelProviderId: 'happy-smart:claude',
+            currentModelCode: 'opus',
             currentSmartProfileId: 'happy-smart:claude',
             profileId: 'claude-a',
         });

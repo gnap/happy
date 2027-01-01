@@ -26,6 +26,7 @@ import {
 
 export type { HappyHarnessCatalogRuntime } from './harnessEnv';
 import { resolveHappyHarnessModel } from './modelTiers';
+import { supportsLegacySmartProfileTier } from '@/smartProfile/tiers';
 
 export const HAPPY_PROFILE_PROVIDER_PREFIX = 'happy-profile:';
 export const HAPPY_SMART_PROVIDER_PREFIX = 'happy-smart:';
@@ -391,12 +392,29 @@ export function buildSmartProfileProviderCatalogEntry(input: {
     };
 }
 
+/** Stable user-facing model tiers a Smart Profile group exposes for one native family. */
+const SMART_PROFILE_TIERS: Record<'claude' | 'codex', readonly { readonly id: string; readonly label: string }[]> = {
+    claude: [
+        { id: 'default', label: 'Default' },
+        { id: 'sonnet', label: 'Sonnet' },
+        { id: 'opus', label: 'Opus' },
+        { id: 'fable', label: 'Fable' },
+    ],
+    codex: [
+        { id: 'sol', label: 'Sol' },
+        { id: 'astra', label: 'Astra' },
+        { id: 'terra', label: 'Terra' },
+        { id: 'luna', label: 'Luna' },
+    ],
+};
+
 /**
  * Project built-in Smart Profile virtual providers from the concrete profile catalog.
  *
  * A harness gets a virtual provider when at least two profiles of that family are present in the
- * vault. Selection strategy still lives in the daemon (smart-select); this only advertises the
- * stable provider entry and the union of models members can serve.
+ * vault. Its model list is the family's stable tier catalog (not a union of concrete member model
+ * IDs): the daemon selects a member that genuinely supports the requested tier on every turn and
+ * the member resolves the concrete model. Selection strategy still lives in daemon smart-select.
  */
 export function buildSmartProfileCatalogInputs(
     profiles: readonly HappyHarnessProfileCatalogInput[],
@@ -407,18 +425,23 @@ export function buildSmartProfileCatalogInputs(
         const members = profiles.filter((profile) => (profile.runtime?.kind ?? profile.providerKind) === harness);
         if (members.length < 2) continue;
         const available = members.filter((profile) => profile.runtime !== undefined);
-        const models = new Map<string, HappyHarnessProviderModel>();
-        for (const member of available) {
-            for (const model of providerModelsForRuntime(member.runtime!)) {
-                if (!models.has(model.id)) models.set(model.id, model);
-            }
-        }
+        const defaultEffort = String(available[0]?.runtime?.defaultEffort ?? 'medium');
+        const supportedEfforts = HAPPY_AGENT_EFFORT_LEVELS.map(String);
+        const models: HappyHarnessProviderModel[] = SMART_PROFILE_TIERS[harness]
+            .filter((tier) => available.some((member) =>
+                supportsLegacySmartProfileTier(harness, member.runtime?.env ?? {}, tier.id)))
+            .map((tier) => ({
+                id: tier.id,
+                label: tier.label,
+                defaultEffort,
+                supportedEfforts,
+            }));
         inputs.push({
             harness,
             name: harness === 'claude' ? 'Smart Claude' : 'Smart Codex',
             memberProfileIds: members.map((member) => member.id),
             compatibility: harness,
-            models: [...models.values()],
+            models,
             available: available.length > 0,
             ...(available.length === 0 ? { unavailableReason: 'No available profile in this Smart Profile.' } : {}),
         });

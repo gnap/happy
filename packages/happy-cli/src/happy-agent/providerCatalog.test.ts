@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     areHappyHarnessRoutesCompatible,
     buildHappyHarnessProviderCatalog,
+    buildSmartProfileCatalogInputs,
     classifyHappyHarnessProviderId,
     happyCredentialRevision,
     happyProfileProviderId,
@@ -124,6 +125,39 @@ describe('provider catalog', () => {
             strategy: 'priority',
             availability: { available: true },
         });
+    });
+
+    it('publishes stable Smart Profile tiers filtered by member support', () => {
+        const customEnv = (token: string, primary: string, sonnet: string) => ({
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_MODEL: primary,
+            ANTHROPIC_DEFAULT_SONNET_MODEL: sonnet,
+        });
+        const smart = buildSmartProfileCatalogInputs([
+            { id: 'a', name: 'A', runtime: claudeRuntime(customEnv('secret-a', 'model-a', 'sonnet-a')) },
+            { id: 'b', name: 'B', runtime: claudeRuntime(customEnv('secret-b', 'model-b', 'sonnet-b')) },
+        ]);
+        expect(smart).toHaveLength(1);
+        expect(smart[0]).toMatchObject({
+            harness: 'claude',
+            memberProfileIds: ['a', 'b'],
+            compatibility: 'claude',
+            available: true,
+        });
+        expect(smart[0]!.models.map((model) => [model.id, model.label])).toEqual([
+            ['default', 'Default'],
+            ['sonnet', 'Sonnet'],
+        ]);
+        const native = buildSmartProfileCatalogInputs([
+            { id: 'native-a', name: 'Native A', runtime: claudeRuntime({ ANTHROPIC_AUTH_TOKEN: 'secret-a' }) },
+            { id: 'native-b', name: 'Native B', runtime: claudeRuntime({ ANTHROPIC_AUTH_TOKEN: 'secret-b' }) },
+        ]);
+        expect(native[0]!.models.map((model) => model.id)).toEqual(['default', 'sonnet', 'opus', 'fable']);
+        const codex = buildSmartProfileCatalogInputs([
+            { id: 'cx-a', name: 'CX A', runtime: codexRuntime({ OPENAI_API_KEY: 'secret-c' }) },
+            { id: 'cx-b', name: 'CX B', runtime: codexRuntime({ OPENAI_API_KEY: 'secret-d' }) },
+        ]);
+        expect(codex[0]!.models.map((model) => model.id)).toEqual(['sol', 'astra', 'terra', 'luna']);
     });
 
     it('parses provider ids without guessing unknown ids', () => {

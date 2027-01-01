@@ -2637,12 +2637,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         const previousAgentProviderId = currentAgentProviderId;
         const previousModel = currentModel;
         const previousModelCode = currentModelCode;
+        const previousSmartProfileId = currentSmartProfileId;
         const previousEffort = currentEffort;
         const previousPermission = currentPermissionMode;
         const previousServiceTier = currentServiceTier;
         const previousMode: AgentWireMode = {
             providerId: previousProviderId,
-            modelId: previousModel,
+            modelId: previousSmartProfileId ? previousModelCode : previousModel,
             effort: previousEffort,
             serviceTier: previousServiceTier,
             permissionMode: previousPermission ?? 'auto',
@@ -2759,7 +2760,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             : null;
         const nextMode: AgentWireMode = {
             providerId: currentProviderId,
-            modelId: currentModel,
+            modelId: currentSmartProfileId ? currentModelCode : currentModel,
             effort: currentEffort,
             serviceTier: currentServiceTier,
             permissionMode: currentPermissionMode ?? 'auto',
@@ -3376,7 +3377,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     session.onUserMessage(userMessageHandler);
     const mainAgentMode = (): AgentWireMode => ({
         providerId: currentProviderId,
-        modelId: currentModel,
+        // A Smart Profile's public mode stays on the virtual group + stable tier; the selected
+        // member and its concrete model are resolved internally for inference and context.
+        modelId: currentSmartProfileId ? currentModelCode : currentModel,
         effort: currentEffort,
         serviceTier: currentServiceTier,
         permissionMode: currentPermissionMode ?? 'auto',
