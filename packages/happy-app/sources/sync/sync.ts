@@ -437,6 +437,14 @@ class Sync {
     private sessionMessageLocks = new Map<string, AsyncLock>();
     /** Sessions whose persisted window has been consulted (and applied) in this process. */
     private hydratedSessions = new Set<string>();
+    /**
+     * Sessions whose in-memory window was built from cache or a channel page in this process.
+     *
+     * Unlike `hydratedSessions`, a held newer live slice that refused the cache is not confirmed:
+     * the cache save guard must not write that one-message slice over the durable window even if a
+     * later failed read marks the empty shell loaded.
+     */
+    private confirmedWindowSessions = new Set<string>();
     /** In-flight hydrations, so two opens of one session read the cache once. */
     private hydratingSessions = new Map<string, Promise<void>>();
     /**
@@ -1891,6 +1899,9 @@ class Sync {
         // reopened from cache came back as a single message. Only a window that was actually
         // loaded (hydrated, replaced, or paged) describes what the cache should keep.
         if (!sessionMsgs.isLoaded) return;
+        // A loaded flag set by a failed/empty read after a background live push is not a window:
+        // without a cache hydration or a channel page this store still holds only that live slice.
+        if (!this.confirmedWindowSessions.has(sessionId) && sessionMsgs.messages.length > 0) return;
         const lastSeq = watermark?.lastSeq ?? this.sessionLastSeq.get(sessionId) ?? 0;
         const oldestSeq = watermark?.oldestSeq ?? sessionMsgs.oldestSeq;
         const hasOlderMessages = watermark?.hasOlderMessages ?? sessionMsgs.hasOlderMessages ?? false;
@@ -1940,6 +1951,7 @@ class Sync {
         // The hydration markers belong to the window that was just dropped.
         this.hydratedSessions.delete(sessionId);
         this.hydratingSessions.delete(sessionId);
+        this.confirmedWindowSessions.delete(sessionId);
 
         // Trigger a fresh full fetch
         this.onSessionVisible(sessionId);
@@ -4909,6 +4921,7 @@ class Sync {
                 hasOlderMessages,
                 lastSeq,
             );
+            this.confirmedWindowSessions.add(sessionId);
             // The cached transcript carries the same durable boundaries. Apply its newest one so
             // a reload does not wait for a server presence frame to learn that the open turn is
             // still running (or that the cached one already ended).
@@ -5348,6 +5361,9 @@ class Sync {
                 }
                 // A fresh session has no hydrated cache; this page is its first loaded window.
                 // Mark it loaded before the save below, which the guard would otherwise skip.
+                if (normalizedMessages.length > 0) {
+                    this.confirmedWindowSessions.add(sessionId);
+                }
                 storage.getState().applyMessagesLoaded(sessionId);
 
                 // The server answered, so this session is back on the primary channel — stop the
@@ -5542,6 +5558,7 @@ class Sync {
                 const hasOlder = cached.hasMore || stateNow.hasOlderMessages;
                 const beforeVisible = stateNow.messages.length;
                 storage.getState().applyCachedOlderMessages(sessionId, cached.messages, newOldestSeq, hasOlder);
+                this.confirmedWindowSessions.add(sessionId);
                 const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
                 storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
                 void this.saveSessionCache(sessionId, {
@@ -5682,6 +5699,9 @@ class Sync {
                 const beforeVisible = currentState.messages.length;
                 const applyStartedAt = performance.now();
                 storage.getState().applyOlderMessages(sessionId, normalizedMessages, newOldestSeq, newHasOlderMessages);
+                if (normalizedMessages.length > 0) {
+                    this.confirmedWindowSessions.add(sessionId);
+                }
                 const applyMs = Math.round(performance.now() - applyStartedAt);
                 if (__DEV__ && applyMs >= 16) {
                     log.log(`💬 fetchOlderMessages: applied ${normalizedMessages.length} older messages in ${applyMs}ms for ${sessionId}`);
@@ -5840,6 +5860,7 @@ class Sync {
         const pageMinSeq = minSeqOf(normalized);
         const pageMaxSeq = maxSeqOf(normalized);
         storage.getState().applyWindow(sessionId, normalized, pageMinSeq, pageMaxSeq, pageMinSeq > 1);
+        this.confirmedWindowSessions.add(sessionId);
         this.serverNewestSeq.set(sessionId, Math.max(this.serverNewestSeq.get(sessionId) ?? 0, pageMaxSeq));
         this.serverSessionSeq.set(sessionId, Math.max(this.serverSessionSeq.get(sessionId) ?? 0, pageMaxSeq));
         const merged = getSessionMessages(sessionId);
@@ -5959,6 +5980,9 @@ class Sync {
                     storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, hasOlder);
                 } else {
                     storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, hasOlder);
+                }
+                if (read.messages.length > 0) {
+                    this.confirmedWindowSessions.add(sessionId);
                 }
                 const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
                 storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
@@ -6350,6 +6374,7 @@ class Sync {
             this.sessionMessageLocks.delete(sessionId);
             this.hydratedSessions.delete(sessionId);
             this.hydratingSessions.delete(sessionId);
+            this.confirmedWindowSessions.delete(sessionId);
             this.sessionMessageQueue.delete(sessionId);
             this.sessionQueueProcessing.delete(sessionId);
 
@@ -7610,6 +7635,9 @@ class Sync {
             if (current && current.hasOlderMessages !== hasOlderMessages) {
                 storage.getState().applyOlderMessages(sessionId, [], current.oldestSeq, hasOlderMessages);
             }
+        }
+        if (((replace && !keepWindow) || !replace) && read.messages.length > 0) {
+            this.confirmedWindowSessions.add(sessionId);
         }
         // No "still behind" retry here, and none is needed: a page that came back cut short was
         // answered above by reading the newest one, and that page is the end of the log by
