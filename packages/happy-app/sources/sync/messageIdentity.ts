@@ -22,6 +22,7 @@ type Identified = {
     id: string;
     localId?: string | null;
     createdAt?: number;
+    seq?: number;
 };
 
 /**
@@ -110,9 +111,43 @@ export type HydratedWindowRelation = 'overlap' | 'cached-newer' | 'held-newer';
  * just delivered, and a stale live slice must not replace a newer cache. `overlap` means the
  * caller may merge by identity; the other two mean it must not.
  */
-export function hydrateWindowRelation<T extends Identified>(held: T[], cached: T[]): HydratedWindowRelation {
+function seqBounds(messages: Identified[]): { min: number; max: number } | null {
+    let min = Infinity;
+    let max = 0;
+    for (const message of messages) {
+        if (typeof message.seq !== 'number' || message.seq <= 0) continue;
+        if (message.seq < min) min = message.seq;
+        if (message.seq > max) max = message.seq;
+    }
+    return max > 0 ? { min, max } : null;
+}
+
+export function hydrateWindowRelation<T extends Identified>(
+    held: T[],
+    cached: T[],
+    options: { cachedLastSeq?: number } = {},
+): HydratedWindowRelation {
     const heldKeys = new Set(held.map(messageIdentityKey));
     if (cached.some((message) => heldKeys.has(messageIdentityKey(message)))) {
+        return 'overlap';
+    }
+    // Disjoint by identity is not necessarily disjoint in the log: a live push that arrived
+    // just after the cached window is adjacent at the server sequence seam and can be rejoined
+    // without hiding a range. A real gap keeps the windows apart.
+    const heldBounds = seqBounds(held);
+    const cachedBounds = seqBounds(cached);
+    const cachedMaxSeq = Math.max(
+        cachedBounds?.max ?? 0,
+        typeof options.cachedLastSeq === 'number' && options.cachedLastSeq > 0 ? options.cachedLastSeq : 0,
+    );
+    if (heldBounds && cachedMaxSeq > 0
+        && heldBounds.min > cachedMaxSeq
+        && heldBounds.min <= cachedMaxSeq + 1) {
+        return 'overlap';
+    }
+    if (heldBounds && cachedBounds
+        && cachedBounds.min > heldBounds.max
+        && cachedBounds.min <= heldBounds.max + 1) {
         return 'overlap';
     }
     const newestHeld = held.reduce((max, message) => Math.max(max, message.createdAt ?? 0), 0);

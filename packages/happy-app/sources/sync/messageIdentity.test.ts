@@ -58,6 +58,33 @@ describe('hydrateWindowRelation', () => {
         const cached = [{ id: 'newer', localId: 'newer', createdAt: 20_000 }];
         expect(hydrateWindowRelation(held, cached)).toBe('cached-newer');
     });
+
+    it('joins a live slice that starts immediately after the cached sequence range', () => {
+        // The live push arrived after the cache was written; its server seq is the next slot,
+        // not a gap, so the cached history can be kept behind it.
+        const cached = [
+            { id: 'c-59', localId: 'l-59', createdAt: 1_000, seq: 59 },
+            { id: 'c-60', localId: 'l-60', createdAt: 1_050, seq: 60 },
+        ];
+        const held = [{ id: 'h-61', localId: 'l-61', createdAt: 20_000, seq: 61 }];
+        expect(hydrateWindowRelation(held, cached, { cachedLastSeq: 60 })).toBe('overlap');
+        // The raw page may end with a non-displayed record, so the saved lastSeq can be one ahead
+        // of the newest visible cached message.
+        const sparseCached = [{ id: 'c-59', localId: 'l-59', createdAt: 1_000, seq: 59 }];
+        expect(hydrateWindowRelation(held, sparseCached, { cachedLastSeq: 60 })).toBe('overlap');
+    });
+
+    it('keeps windows with a real sequence gap apart', () => {
+        const cached = [{ id: 'c-10', localId: 'l-10', createdAt: 1_000, seq: 10 }];
+        const held = [{ id: 'h-20', localId: 'l-20', createdAt: 20_000, seq: 20 }];
+        expect(hydrateWindowRelation(held, cached, { cachedLastSeq: 10 })).toBe('held-newer');
+    });
+
+    it('joins adjacent reverse-order windows too', () => {
+        const held = [{ id: 'h-10', localId: 'l-10', createdAt: 1_000, seq: 10 }];
+        const cached = [{ id: 'c-11', localId: 'l-11', createdAt: 20_000, seq: 11 }];
+        expect(hydrateWindowRelation(held, cached)).toBe('overlap');
+    });
 });
 
 describe('mergePageIntoWindow', () => {

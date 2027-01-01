@@ -4851,9 +4851,12 @@ class Sync {
             const heldWindow = getSessionMessages(sessionId);
             const held = heldWindow?.messages ?? [];
             // A cached window is only joined when it shares a message with what the channel just
-            // delivered. Two disjoint windows stay apart: their union would draw a continuous
-            // conversation across a range neither of them holds.
-            const relation = held.length > 0 ? hydrateWindowRelation(held, cached.messages) : 'cached-newer';
+            // delivered, or when the server sequences prove the windows are adjacent. Two
+            // disjoint windows stay apart: their union would draw a continuous conversation
+            // across a range neither of them holds.
+            const relation = held.length > 0
+                ? hydrateWindowRelation(held, cached.messages, { cachedLastSeq: cached.lastSeq })
+                : 'cached-newer';
             if (relation === 'held-newer') {
                 this.hydratedSessions.add(sessionId);
                 log.log(`💬 hydrate: ${sessionId} holds a newer window than the cache; keeping it`);
@@ -4867,11 +4870,13 @@ class Sync {
             }
             const useCacheWindow = relation === 'cached-newer';
             const messages = merged ? merged.messages : (held.length > 0 && !useCacheWindow ? held : cached.messages);
+            const heldNewestSeq = held.reduce((max, message) =>
+                typeof message.seq === 'number' && message.seq > max ? message.seq : max, 0);
             // The edges of the union, so a merged window never claims to be smaller — or newer —
             // than what it already held. A cache-only replacement takes the cache's own edges:
             // the discarded live slice may have carried a newer seq without the history behind it.
             const lastSeq = held.length > 0 && !useCacheWindow
-                ? Math.max(cached.lastSeq, heldWindow?.newestSeq ?? 0)
+                ? Math.max(cached.lastSeq, heldWindow?.newestSeq ?? 0, heldNewestSeq)
                 : cached.lastSeq;
             const oldestSeq = held.length > 0 && !useCacheWindow
                 ? (cached.oldestSeq > 0 && (heldWindow?.oldestSeq ?? 0) > 0
@@ -6086,6 +6091,11 @@ class Sync {
                             if (claimedLocalId) {
                                 lastMessage = { ...lastMessage, localId: claimedLocalId };
                             }
+                        }
+                        // Carry the server coordinate onto the live message too, so it can be
+                        // ordered/paged and joined to the cached window at its sequence seam.
+                        if (lastMessage && typeof updateData.body.message.seq === 'number') {
+                            lastMessage = { ...lastMessage, seq: updateData.body.message.seq };
                         }
                     }
 
