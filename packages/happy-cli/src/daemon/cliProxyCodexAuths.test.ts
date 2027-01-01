@@ -12,7 +12,8 @@ import {
     resolveProfileProxy,
     type CliProxyProfile,
 } from './cliProxyCodexAuths';
-import { CliProxyService } from './cliProxyService';
+import { CliProxyService } from '@/services/cliProxyService';
+import { CliProxyProfileProjector, type CliProxyProfileCodexOptions } from './cliProxyProjection';
 import { codexAuthFilePath, type CodexAuthDotJson } from '@/codex/codexAuthStore';
 
 function jwt(claims: Record<string, unknown>): string {
@@ -214,17 +215,24 @@ describe('profile Codex account mapping', () => {
     });
 });
 
-describe('CliProxyService profile Codex projection', () => {
+describe('CLI proxy profile Codex projection', () => {
     function setup(now: number) {
         const root = mkdtempSync(join(tmpdir(), 'happy-cliproxy-codex-'));
         const home = mkdtempSync(join(tmpdir(), 'happy-cliproxy-home-'));
         const service = new CliProxyService({ rootDir: root, clock: () => now, binaryPath: join(root, 'missing') });
-        return { root, home, service };
+        const projector = new CliProxyProfileProjector({ clock: () => now });
+        const configure = (options: CliProxyProfileCodexOptions) => {
+            projector.configureProfileCodexAuths({
+                ...options,
+                applyProjection: (request) => service.applyProjectedCodexAuths(request),
+            });
+        };
+        return { root, home, service, projector, configure };
     }
 
     it('projects access-only auth files, rewrites priority on profile reorder, and removes stale managed files', async () => {
         const now = Date.UTC(2027, 0, 1);
-        const { root, home, service } = setup(now);
+        const { root, home, projector, configure } = setup(now);
         writeCanonicalAuth(home, 'acct-a', codexAuth({ accountId: 'acct-a', accessExp: now / 1000 + 86_400 * 5, email: 'a@example.com' }));
         writeCanonicalAuth(home, 'acct-b', codexAuth({ accountId: 'acct-b', accessExp: now / 1000 + 86_400 * 5, email: 'b@example.com' }));
         let profiles: CliProxyProfile[] = [
@@ -232,7 +240,7 @@ describe('CliProxyService profile Codex projection', () => {
             { id: 'b', name: 'B', environmentVariables: { CODEX_AUTH_ACCOUNT_ID: 'acct-b' } },
         ];
         const ensure = vi.fn(async () => ({ ok: true as const, accountId: 'unused', authPath: '', refreshed: false, relayDegraded: false }));
-        service.configureProfileCodexAuths({
+        configure({
             getProfileVault: () => ({ profiles }),
             getCodexAuthContext: () => ({
                 happyHomeDir: home,
@@ -243,7 +251,7 @@ describe('CliProxyService profile Codex projection', () => {
             ensureFreshCodexAuth: ensure,
         });
 
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         expect(ensure).not.toHaveBeenCalled();
         const authDir = join(root, 'auths');
         const manual = join(authDir, 'manual-user-file.json');
@@ -259,13 +267,13 @@ describe('CliProxyService profile Codex projection', () => {
 
         // Reorder profiles: the projected priority follows profile order.
         profiles = [profiles[1]!, profiles[0]!];
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         expect(JSON.parse(readFileSync(aFile, 'utf8'))).toMatchObject({ label: 'A', priority: 1 });
         expect(JSON.parse(readFileSync(bFile, 'utf8'))).toMatchObject({ label: 'B', priority: 2 });
 
         // Removing a profile removes only its manifest-managed file.
         profiles = [profiles[0]!];
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         expect(existsSync(aFile)).toBe(false);
         expect(existsSync(bFile)).toBe(true);
         expect(existsSync(manual)).toBe(true);
@@ -276,7 +284,7 @@ describe('CliProxyService profile Codex projection', () => {
 
     it('projected auth follows the profile route and fails closed when a named route is unavailable', async () => {
         const now = Date.UTC(2027, 0, 1);
-        const { root, home, service } = setup(now);
+        const { root, home, projector, configure } = setup(now);
         const exp = now / 1000 + 86_400 * 5;
         writeCanonicalAuth(home, 'acct-a', codexAuth({ accountId: 'acct-a', accessExp: exp }));
         writeCanonicalAuth(home, 'acct-b', codexAuth({ accountId: 'acct-b', accessExp: exp }));
@@ -302,7 +310,7 @@ describe('CliProxyService profile Codex projection', () => {
                 environmentVariables: { CODEX_AUTH_ACCOUNT_ID: 'acct-c' },
             },
         ];
-        service.configureProfileCodexAuths({
+        configure({
             getProfileVault: () => ({ profiles }),
             getCodexAuthContext: () => ({
                 happyHomeDir: home,
@@ -311,7 +319,7 @@ describe('CliProxyService profile Codex projection', () => {
                 accountSigningPublicKey: new Uint8Array(32),
             }),
         });
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         const authDir = join(root, 'auths');
         const aFile = join(authDir, projectedCodexAuthFileName('acct-a'));
         const bFile = join(authDir, projectedCodexAuthFileName('acct-b'));
@@ -322,18 +330,18 @@ describe('CliProxyService profile Codex projection', () => {
 
         // A previously projected account whose route disappears fails closed instead of leaving directly.
         profiles = [{ ...profiles[0]!, proxyRoute: 'Missing route' }];
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         expect(existsSync(aFile)).toBe(false);
     });
 
     it('keeps the last projection while the vault has not loaded', async () => {
         const now = Date.UTC(2027, 0, 1);
-        const { root, home, service } = setup(now);
+        const { root, home, projector, configure } = setup(now);
         writeCanonicalAuth(home, 'acct-a', codexAuth({ accountId: 'acct-a', accessExp: now / 1000 + 86_400 * 5 }));
         let snapshot: { profiles: CliProxyProfile[] } | null = {
             profiles: [{ id: 'a', name: 'A', environmentVariables: { CODEX_AUTH_ACCOUNT_ID: 'acct-a' } }],
         };
-        service.configureProfileCodexAuths({
+        configure({
             getProfileVault: () => snapshot,
             getCodexAuthContext: () => ({
                 happyHomeDir: home,
@@ -342,18 +350,18 @@ describe('CliProxyService profile Codex projection', () => {
                 accountSigningPublicKey: new Uint8Array(32),
             }),
         });
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         const aFile = join(root, 'auths', projectedCodexAuthFileName('acct-a'));
         expect(existsSync(aFile)).toBe(true);
 
         snapshot = null;
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         expect(existsSync(aFile)).toBe(true);
     });
 
     it('refreshes through the shared Codex auth store before projecting an expiring token', async () => {
         const now = Date.UTC(2027, 0, 1);
-        const { root, home, service } = setup(now);
+        const { root, home, projector, configure } = setup(now);
         const oldAccess = jwt({
             exp: now / 1000 + 3600, // inside the 24h refresh window
             'https://api.openai.com/auth': { chatgpt_account_id: 'acct-a' },
@@ -376,7 +384,7 @@ describe('CliProxyService profile Codex projection', () => {
             }));
             return { ok: true as const, accountId: options.accountId, authPath: '', refreshed: true, relayDegraded: false };
         });
-        service.configureProfileCodexAuths({
+        configure({
             getProfileVault: () => ({
                 profiles: [{
                     id: 'a',
@@ -394,7 +402,7 @@ describe('CliProxyService profile Codex projection', () => {
             ensureFreshCodexAuth: ensure,
         });
 
-        await service.syncProfileCodexAuths();
+        await projector.syncProfileCodexAuths();
         expect(ensure).toHaveBeenCalledTimes(1);
         expect(ensure.mock.calls[0]![0]).toMatchObject({
             accountId: 'acct-a',

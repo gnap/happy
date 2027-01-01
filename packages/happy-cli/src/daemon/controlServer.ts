@@ -16,6 +16,7 @@ import { sendA2aMessage } from './sendA2aMessage';
 import { legacyLifecycleEnabled } from './legacySurface';
 import type { MemoryScopeInput } from '@/memory/scope';
 import type { MemorySource } from '@/memory/model';
+import type { CliProxyControlSurface } from '@/services/cliProxyService';
 import {
   MEMORY_V0_UNAVAILABLE as memoryUnavailable,
   handleMemoryV0Assertion,
@@ -41,6 +42,7 @@ export function startDaemonControlServer({
   onSessionEnding,
   onProxyConfig,
   memory,
+  cliProxy,
 }: {
   getChildren: () => TrackedSession[];
   getRecentlyExited: () => TrackedSession[];
@@ -92,6 +94,8 @@ export function startDaemonControlServer({
       source?: MemorySource;
     }) => Promise<Record<string, unknown>>;
   };
+  /** CLI proxy machine-service operations; absent on daemons built without the service. */
+  cliProxy?: Pick<CliProxyControlSurface, 'status' | 'start' | 'stop' | 'restart' | 'createKey' | 'revokeKey'>;
 }): Promise<{ port: number; stop: () => Promise<void> }> {
   return new Promise((resolve) => {
     const app = fastify({
@@ -317,6 +321,78 @@ export function startDaemonControlServer({
       } catch (error) {
         reply.code(500);
         return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    // Local CLIProxyAPI machine-service control. The LAN and server RPC surfaces expose the same
+    // service to the App/remote clients; these loopback routes are for the `happy cli-proxy` CLI.
+    app.get('/cli-proxy/status', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send({ service: await cliProxy.status() });
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/start', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send(await cliProxy.start());
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/stop', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send(await cliProxy.stop());
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/restart', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send(await cliProxy.restart());
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.get('/cli-proxy/keys', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        const snapshot = await cliProxy.status();
+        return reply.send({
+          keys: snapshot.apiKeys.map(({ id, label, createdAt }) => ({ id, label, createdAt })),
+        });
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/keys', async (request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        const body = request.body as { label?: unknown } | null | undefined;
+        const label = typeof body?.label === 'string' ? body.label : undefined;
+        return reply.send(await cliProxy.createKey(label));
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/keys/:keyId/revoke', async (request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        const { keyId } = request.params as { keyId: string };
+        return reply.send(await cliProxy.revokeKey(keyId));
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
       }
     });
 

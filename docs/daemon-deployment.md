@@ -7,6 +7,12 @@ The optional CLI proxy machine service is a separate deployment and is not requi
 Its operator runbook is [`cli-proxy-deployment.md`](cli-proxy-deployment.md), with the design record
 in [`plans/cli-proxy-deployment.md`](plans/cli-proxy-deployment.md).
 
+Local bridge, memory, route/session proxy, SSH agent, and CLI proxy run in the **independent local
+services process** (`happy services serve`), installed as `com.happy-cli.services` (macOS
+LaunchDaemon/Agent) or `happy-services.service` (Linux user systemd). Manage that unit with
+`happy services install/status/start/stop/restart`; daemon restarts and deployments do not stop or
+replace it.
+
 The daemon is the part of the CLI that stays running when no terminal is open. The App talks to a
 machine through it: it spawns sessions on request, serves the LAN/relay control surface, and keeps
 the machine's record on the server up to date. Sessions are child processes of the daemon, but they

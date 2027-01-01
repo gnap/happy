@@ -1,5 +1,5 @@
 /**
- * Profile-managed Codex OAuth projection for the daemon-managed CLI proxy.
+ * Profile-managed Codex OAuth projection for the local services CLI proxy.
  *
  * The profile vault is the only source of which Codex accounts the proxy should expose. The
  * projection writes access-token-only CLIProxyAPI auth files: Happy's account store remains the

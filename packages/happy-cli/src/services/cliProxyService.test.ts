@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -25,7 +25,7 @@ function healthyFetch(): typeof fetch {
 }
 
 describe('CliProxyService', () => {
-    it('reports not-installed without exposing secrets and advertises an unavailable service', async () => {
+    it('reports not-installed without exposing secrets', async () => {
         const root = tempRoot();
         const service = new CliProxyService({ rootDir: root, binaryPath: join(root, 'missing') });
         const status = await service.status();
@@ -42,17 +42,6 @@ describe('CliProxyService', () => {
                 { id: 'gemini', baseUrl: `http://127.0.0.1:${CLI_PROXY_DEFAULT_PORT}` },
             ],
             apiKeys: [],
-        });
-        expect(service.providerRegistration()).toMatchObject({
-            providerId: 'service:cli-proxy',
-            providerKind: 'managed-service',
-            capabilities: [{
-                id: 'cli-proxy',
-                version: 1,
-                kind: 'machine-service',
-                state: 'unavailable',
-                reason: { code: 'not-installed' },
-            }],
         });
         const start = await service.start();
         expect(start.success).toBe(false);
@@ -88,6 +77,45 @@ describe('CliProxyService', () => {
         expect(readFileSync(yamlPath, 'utf8')).not.toContain(created.secret!);
     });
 
+    it('applies projected auth files safely and preserves explicit transient failures', () => {
+        const root = tempRoot();
+        const service = new CliProxyService({ rootDir: root, binaryPath: join(root, 'missing') });
+        const authDir = join(root, 'auths');
+        mkdirSync(authDir, { recursive: true });
+        writeFileSync(join(authDir, 'manual-user-file.json'), '{"keep":true}');
+        const fileName = `happy-codex-${'b'.repeat(24)}.json`;
+        const content = JSON.stringify({
+            type: 'codex',
+            label: 'B',
+            priority: 1,
+            access_token: 'token-b',
+            account_id: 'acct-b',
+        }) + '\n';
+
+        expect(service.applyProjectedCodexAuths({
+            files: [{ fileName, content }],
+        })).toEqual({ written: 1, removed: 0, keptStale: 0, managedCount: 1 });
+        expect(readFileSync(join(authDir, fileName), 'utf8')).toBe(content);
+
+        const preserved = service.applyProjectedCodexAuths({
+            files: [],
+            preserveFileNames: [fileName],
+        });
+        expect(preserved).toEqual({ written: 0, removed: 0, keptStale: 1, managedCount: 1 });
+        expect(existsSync(join(authDir, fileName))).toBe(true);
+
+        const rejected = service.applyProjectedCodexAuths({
+            files: [{
+                fileName,
+                content: JSON.stringify({ type: 'codex', refresh_token: 'must-not-write' }),
+            }],
+        });
+        // The disallowed write is ignored, and the previously managed file is cleaned up.
+        expect(rejected).toEqual({ written: 0, removed: 1, keptStale: 0, managedCount: 0 });
+        expect(existsSync(join(authDir, fileName))).toBe(false);
+        expect(existsSync(join(authDir, 'manual-user-file.json'))).toBe(true);
+    });
+
     it('starts a detached process, becomes ready when healthy, and stops it', async () => {
         const root = tempRoot();
         const binaryPath = installFakeBinary(root);
@@ -111,16 +139,32 @@ describe('CliProxyService', () => {
         expect(spawned).toHaveLength(1);
         expect(spawned[0][0]).toBe(binaryPath);
         expect(spawned[0]).toContain('--config');
-        expect(service.providerRegistration().capabilities[0]).toMatchObject({
-            id: 'cli-proxy',
-            kind: 'machine-service',
-            state: 'available',
-        });
 
         const stopped = await service.stop();
         expect(stopped.success).toBe(true);
         expect(stopped.service).toMatchObject({ state: 'stopped', enabled: false });
-        expect(service.providerRegistration().capabilities[0]).toMatchObject({ state: 'unavailable' });
+    });
+
+    it('shutdown stops the proxy process without disabling the persisted service', async () => {
+        const root = tempRoot();
+        const binaryPath = installFakeBinary(root);
+        let alive = false;
+        const service = new CliProxyService({
+            rootDir: root,
+            binaryPath,
+            fetchImpl: healthyFetch(),
+            isPidAlive: () => alive,
+            killProcess: () => { alive = false; },
+            spawnProcess: () => {
+                alive = true;
+                return { pid: 4243, unref: () => {} };
+            },
+            watchdogIntervalMs: 0,
+        });
+        expect((await service.start()).success).toBe(true);
+        await service.shutdown();
+        expect(alive).toBe(false);
+        expect(JSON.parse(readFileSync(join(root, 'config.json'), 'utf8')).enabled).toBe(true);
     });
 
     it('restarts with a new loopback port after a config change and rejects unsafe configs', async () => {

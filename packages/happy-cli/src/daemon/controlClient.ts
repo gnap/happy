@@ -59,6 +59,42 @@ async function daemonPost(path: string, body?: any): Promise<{ error?: string } 
   }
 }
 
+async function daemonGet(path: string): Promise<{ error?: string } | any> {
+  const state = await readDaemonState();
+  if (!state?.httpPort) {
+    return { error: 'No daemon running, no state file found' };
+  }
+  try {
+    process.kill(state.pid!, 0);
+  } catch {
+    return { error: 'Daemon is not running, file is stale' };
+  }
+  try {
+    const timeout = process.env.HAPPY_DAEMON_HTTP_TIMEOUT ? parseInt(process.env.HAPPY_DAEMON_HTTP_TIMEOUT) : 30_000;
+    const response = await fetch(`http://127.0.0.1:${state.httpPort!}${path}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (!response.ok) {
+      return { error: `Request failed: ${path}, HTTP ${response.status}` };
+    }
+    return await response.json();
+  } catch (error) {
+    return { error: `Request failed: ${path}, ${error instanceof Error ? error.message : 'Unknown error'}` };
+  }
+}
+
+/** Local loopback control request used by operator CLI commands. */
+export async function daemonControlGet(path: string): Promise<{ error?: string } | any> {
+  return await daemonGet(path);
+}
+
+/** Local loopback control request used by operator CLI commands. */
+export async function daemonControlPost(path: string, body?: any): Promise<{ error?: string } | any> {
+  return await daemonPost(path, body);
+}
+
 export async function notifyDaemonSessionStarted(
   sessionId: string,
   metadata: Metadata,

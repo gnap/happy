@@ -1,22 +1,26 @@
 # Deploying the CLI proxy service (macOS and Linux)
 
-Status: **target runbook for the accepted deployment design; the `happy cli-proxy` commands are
-not implemented yet.** The design record is
-[`plans/cli-proxy-deployment.md`](plans/cli-proxy-deployment.md). Until the commands land, the
-service can be run by the daemon from a manually installed binary at
-`$HAPPY_HOME_DIR/cli-proxy/bin/cli-proxy-api`; this runbook becomes the operator procedure once the
-installation commands are implemented.
+Status: **implemented for macOS and Linux** (real macOS arm64 install verified in an isolated
+`HAPPY_HOME_DIR`; Linux paths are covered by unit tests and still need a Linux host/CI pass). The
+design record is [`plans/cli-proxy-deployment.md`](plans/cli-proxy-deployment.md).
 
-The CLI proxy is an optional machine service. It is deployed only on selected machines, is owned
-and supervised by the Happy daemon, and is not installed or managed by the App. The App only reads
-the machine service status and displays protocol base URLs and client API keys.
+The CLI proxy is an optional module of the independent local services process (`happy services`).
+Like the message bridge, memory service, route/session proxy, and SSH agent, it runs under the
+`com.happy-cli.services` LaunchDaemon/Agent (macOS) or `happy-services.service` (Linux) and is not
+owned by the daemon. The daemon only owns profile-vault/Codex-auth refresh and pushes projected
+auth records to local services over `services.sock`; it also exposes read/control status to the
+App. The App remains read-only for installation and displays protocol base URLs and client API
+keys.
 
 ## 1. What a machine needs
 
 - A supported platform and architecture:
   - macOS `arm64` or `x86_64`;
   - Linux `arm64` or `x86_64`.
-- A working Happy daemon installed and running (`docs/daemon-deployment.md`).
+- Happy local services installed and running (`happy services install`, `happy services status`;
+  see `docs/daemon-deployment.md` for the daemon and local services OS units).
+- A working Happy daemon for profile-managed Codex OAuth projection (the proxy process itself and
+  `happy cli-proxy` commands work without the daemon running).
 - For profile-managed Codex OAuth accounts:
   - a loaded profile vault snapshot (relay configured);
   - profiles that reference Codex OAuth accounts with `CODEX_AUTH_ACCOUNT_ID` (or the legacy
@@ -43,7 +47,7 @@ The service owns `$HAPPY_HOME_DIR/cli-proxy/`:
   bin/cli-proxy-api                0700   installed CLIProxyAPI binary
   install.json                     0600   pinned version, target, sha256, source, installedAt
   config.json                      0600   service config: enabled, port, management key, client keys
-  config.yaml                      0600   daemon-generated CLIProxyAPI config
+  config.yaml                      0600   generated CLIProxyAPI config
   state.json                       0600   proxy PID and start time
   auths/                           0700   projected access-token-only Codex auth files + kv state
   projected-codex-auths.json       0600   projection manifest
@@ -51,20 +55,28 @@ The service owns `$HAPPY_HOME_DIR/cli-proxy/`:
 ```
 
 `install`/`update` only manage the binary and `install.json`; they preserve existing
-`config.json`, `auths/`, and projection files. The daemon owns the runtime files.
+`config.json`, `auths/`, and projection files. The **local services process** owns the runtime
+files and proxy lifecycle. The daemon owns only the profile vault/Codex auth store, computes the
+projected records, and sends them over `$HAPPY_HOME_DIR/services/services.sock`.
 
 ## 3. Install and enable
 
 ### macOS
 
-Install the daemon first and confirm the OS service is running:
+Install/confirm the independent local services and daemon OS jobs first (see
+`docs/daemon-deployment.md`):
 
 ```bash
+launchctl print system/com.happy-cli.services | grep -E "state = |pid ="
 launchctl print system/com.happy-cli.daemon | grep -E "state = |pid ="
+happy services status
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:55673/lan/ping   # 200
 ```
 
-Install the pinned CLIProxyAPI binary, enable the daemon service, and start it:
+If local services is not installed, install it per `docs/daemon-deployment.md` (on this Mac it is
+`com.happy-cli.services`; the installer chooses a system LaunchDaemon when run as root or a user
+LaunchAgent otherwise). Then install the pinned CLIProxyAPI binary, enable the local service
+module, and start it:
 
 ```bash
 happy cli-proxy install --enable
@@ -82,6 +94,7 @@ Check the install and service:
 ```bash
 happy cli-proxy status
 happy cli-proxy status --json
+happy services status
 ```
 
 The binary is placed in `~/.happy/cli-proxy/bin/cli-proxy-api` and recorded in
@@ -90,26 +103,31 @@ binary replaces the manual one atomically while preserving service config and ke
 
 ### Linux
 
-Install and start the daemon service first (see `docs/daemon-deployment.md`):
+Install and start the local services and daemon units first (see `docs/daemon-deployment.md`):
 
 ```bash
-systemctl --user is-active happy-daemon
+systemctl --user is-active happy-services.service
+systemctl --user is-active happy-daemon.service
 ```
 
-Then install the pinned binary and enable the service:
+Then install the pinned binary and enable the local service module:
 
 ```bash
 happy cli-proxy install --enable
 happy cli-proxy status
+happy services status
 ```
 
-The daemon's systemd unit remains `happy-daemon.service`; do not create a separate systemd unit
-for CLIProxyAPI. Its daemon unit uses `KillMode=process`, so a daemon restart leaves the detached
-proxy running to be adopted by the new daemon.
+The systemd units remain `happy-services.service` (bridge, memory, proxy, ssh-agent, CLI proxy)
+and `happy-daemon.service`; do not create a separate systemd unit for CLIProxyAPI. The services
+unit is independent of the daemon, so daemon restart/deploy does not restart the proxy. On an
+orderly services restart the CLI proxy is stopped and started with the services unit; if the
+services process crashes, the next services start adopts a healthy detached proxy from
+`state.json`.
 
-If the daemon is not running, `install` still places the verified binary and manifest, but
-`--enable` cannot start the service; the command reports that the daemon must be started. Run
-`happy cli-proxy start` after the daemon is up.
+If local services are not running, `install` still places the verified binary and manifest, but
+`--enable` cannot start the service; the command reports that local services must be started.
+Run `happy services start` (or restart the OS unit) and then `happy cli-proxy start`.
 
 ### Offline or mirror install
 
@@ -138,8 +156,9 @@ happy cli-proxy keys create "Codex CLI"
 happy cli-proxy keys list
 ```
 
-The create command prints the key once for immediate configuration. The daemon stores it in
-`config.json` and the App's proof-protected machine view can show/copy it later.
+The create command prints the key once for immediate configuration. Local services store it in
+`config.json` and the daemon relays the App's proof-protected machine view so it can show/copy it
+later.
 
 Revoke keys that are no longer used:
 
@@ -177,8 +196,9 @@ concrete slugs (`sol`, `astra`, `terra`, `luna`); the default `astra` mapping cu
 
 ## 6. Profile accounts, priority, and routes
 
-The daemon projects Codex OAuth accounts from the profile vault; it does not require a separate
-OAuth login in CLIProxyAPI.
+The daemon computes the Codex OAuth projection from the profile vault and pushes the resulting
+access-only auth records to local services over `services.sock`; CLIProxyAPI itself does not need a
+separate OAuth login.
 
 - Profiles are eligible when they reference a Codex OAuth account and are not explicitly
   incompatible with Codex. API-key/base-URL-only profiles are excluded.
@@ -186,7 +206,8 @@ OAuth login in CLIProxyAPI.
   (higher value for earlier profiles); a later profile sharing an account does not move it.
 - Projected auth files are access-token-only: no `refresh_token` is written to
   `~/.happy/cli-proxy/auths/`. The daemon refreshes through Happy's shared Codex auth store
-  (relay document, refresh lease, CAS) before rewriting the projection.
+  (relay document, refresh lease, CAS) before sending updated projection records; local services
+  rejects any record carrying `refresh_token`.
 - A profile's named route (`proxyRoute` / `HAPPY_PROXY_ROUTE`) becomes the projected auth's
   `proxy_url` pointing at the local named-route listener (`127.0.0.1:<port>` from
   `proxy-routes.json`). `direct` becomes `proxy_url: "direct"`.
@@ -195,6 +216,8 @@ OAuth login in CLIProxyAPI.
   missing.
 - Projected files are managed through `projected-codex-auths.json`; do not edit them by hand.
   Removing a profile or changing its route triggers reconciliation on the daemon's vault refresh.
+  Projection survives a daemon outage/restart; when the daemon returns it re-sends the current
+  projection to local services.
 
 ## 7. Verify
 
@@ -220,8 +243,10 @@ Expected health and artifacts:
 Logs:
 
 - `~/.happy/cli-proxy/cli-proxy.log` — CLIProxyAPI output;
-- the daemon log (`~/.happy/daemon.log`, or the systemd journal) — `[CLI-PROXY]` and profile
-  projection messages.
+- local services logs (`~/.happy/services.log` / `services.err` on macOS, or `journalctl --user -u
+  happy-services` on Linux) — `[services][cli-proxy]` module and watchdog messages;
+- the daemon log (`~/.happy/daemon.log`, or the systemd journal) — `[CLI-PROXY]` projection
+  messages.
 
 ## 8. Upgrade and rollback
 
@@ -236,42 +261,48 @@ happy cli-proxy update --archive /path/to/CLIProxyAPI_8.2.0_darwin_aarch64.tar.g
 - If the installed version already matches and `--force` is not set, the command reports it is up
   to date.
 - The new binary is verified and swapped atomically; the previous binary is retained during the
-  restart and used for automatic rollback if the restarted service fails its health check.
-- If the daemon or service is stopped, only the binary/manifest are updated; the next daemon start
-  uses the new version.
-- To roll back manually, stop the service, replace `bin/cli-proxy-api` with
-  `bin/cli-proxy-api.prev`, restore the previous `install.json`, and start the service. If no
-  `.prev` remains, run `happy cli-proxy update --force` with the previous known archive or reinstall
-  the matching CLI release.
+  restart of the local services `cliProxy` module and used for automatic rollback if the restarted
+  service fails its health check.
+- If local services or the proxy module is stopped/unavailable, only the binary/manifest are
+  updated; the next local services start (or `happy cli-proxy start`) uses the new version.
+- To roll back manually, stop the proxy module with `happy cli-proxy stop`, replace
+  `bin/cli-proxy-api` with `bin/cli-proxy-api.prev`, restore the previous `install.json`, and
+  start the module. If no `.prev` remains, run `happy cli-proxy update --force` with the previous
+  known archive or reinstall the matching CLI release.
 
 Do not overwrite the binary while the proxy is running without going through the installer or a
-restart procedure; the daemon must be allowed to restart and health-check the new process.
+restart procedure; local services must be allowed to restart and health-check the new process.
 
 ## 9. Process supervision and logs
 
-The daemon supervises the service; the OS service manager supervises the daemon:
+The OS service manager supervises the independent local services process; the local services
+process supervises its CLI proxy module:
 
-- If CLIProxyAPI exits while the daemon is alive, the daemon watchdog restarts it with bounded
-  backoff and updates its capability state.
-- On daemon restart, a healthy proxy already running is adopted from `state.json`; a stopped or
-  dead proxy is restarted if the service is enabled.
-- On machine reboot, launchd/systemd starts the daemon, which starts the enabled proxy.
+- If CLIProxyAPI exits while local services is alive, the services-side watchdog restarts it with
+  bounded backoff and updates the `services/state.json` cliProxy module state.
+- Daemon restarts/deploys never stop or replace local services or the CLI proxy process.
+- On an orderly local services restart/stop, the CLI proxy process is stopped with the module and
+  started again on the next services start when enabled. If the services process crashes
+  unexpectedly, the next services start adopts a healthy detached proxy from `state.json` or
+  restarts it if enabled.
+- On machine reboot, launchd/systemd starts local services, which starts the enabled CLI proxy.
 - `cli-proxy.log` is rotated at process start when it exceeds 10 MiB (`cli-proxy.log.1` keeps the
   previous file).
-- A user-requested `stop` disables the service and prevents watchdog restarts until started again.
+- A user-requested `happy cli-proxy stop` disables the module and prevents watchdog restarts until
+  started again.
 
 ## 10. Uninstall
 
-Stop the service before removing the daemon. To remove the CLI proxy installation while preserving
-`config.json` (including client API keys) for a later reinstall:
+To remove the CLI proxy installation while preserving `config.json` (including client API keys)
+for a later reinstall:
 
 ```bash
 happy cli-proxy uninstall
 ```
 
-This stops/disables the service and removes the binary, `install.json`, generated `config.yaml`,
-`state.json`, projected auths/manifest, and logs. `config.json` remains under
-`~/.happy/cli-proxy/`.
+This stops/disables the local services CLI proxy module and removes the binary, `install.json`,
+generated `config.yaml`, `state.json`, projected auths/manifest, and logs. `config.json` remains
+under `~/.happy/cli-proxy/`. The Happy daemon and local services OS unit can remain installed.
 
 To remove every remaining file, including API keys, management key, and logs:
 
@@ -279,24 +310,24 @@ To remove every remaining file, including API keys, management key, and logs:
 happy cli-proxy uninstall --purge
 ```
 
-If you remove the Happy daemon afterward, ensure the CLI proxy service is stopped first; a detached
-proxy can otherwise outlive the daemon.
+If you remove local services, ensure the CLI proxy module is stopped first; otherwise a detached
+proxy can outlive the services process.
 
 ## 11. Troubleshooting
 
 | Symptom | Check / action |
 | --- | --- |
 | `state: not-installed` | `happy cli-proxy install`; confirm `install.json` and `bin/cli-proxy-api` exist. |
-| `daemon not running` / `--enable` did not start | Start/install the daemon (`happy daemon status`, `happy daemon install`), then `happy cli-proxy start`. |
+| `local services unavailable` / `--enable` did not start | Start/install local services (`happy services status`, `happy services start`, or `happy services install` with the required privileges), then `happy cli-proxy start`. |
 | Download or checksum failure | Check network/proxy or use `--archive`; verify the archive SHA-256 matches the pinned release table. |
 | `proxy_url` missing or account not projected | Check profile `CODEX_AUTH_ACCOUNT_ID`, profile compatibility, and `proxy-routes.json`; a named route must be served by local services, otherwise projection fails closed. |
-| Profile route changed but proxy still uses old route | Wait for the daemon vault refresh/projection cycle (~30 s), or inspect `[CLI-PROXY] profile codex projection` in the daemon log; restart the service if needed. |
+| Profile route changed but proxy still uses old route | Wait for the daemon vault refresh/projection cycle (~30 s), or inspect `[CLI-PROXY] profile codex projection` in the daemon log and `happy services status`; restart the module if needed. |
 | `401`/`403` from `/v1/models` | Use the client key from `happy cli-proxy status`; check the key was not revoked. |
 | Codex refresh failure | Check relay connectivity and profile login; refresh tokens are owned by Happy and never by CLIProxyAPI. |
-| Proxy process died | Watchdog should restart it; inspect `cli-proxy.log` and daemon log. If the watchdog is intentionally disabled or the binary is missing, fix the binary/permissions and run `happy cli-proxy restart`. |
-| Port already in use | Change the service port through the daemon config API, restart the service, and update client base URLs. |
-| Linux permission or service issue | Check `systemctl --user status happy-daemon`, daemon env file (`~/.config/happy/daemon.env`), and file modes under `~/.happy/cli-proxy` (root `0700`, binary `0700`, config/auth `0600`). |
-| macOS LaunchAgent/LaunchDaemon conflict | Ensure only one daemon OS service with the daemon label is loaded; check the system LaunchDaemon first. |
+| Proxy process died | Watchdog in local services should restart it; inspect `cli-proxy.log`, services logs, and `happy services status`. If the binary is missing, fix it and run `happy cli-proxy restart`. |
+| Port already in use | Change the service port through the App/LAN config API, restart the service, and update client base URLs. |
+| Linux permission or service issue | Check `systemctl --user status happy-services.service` and `happy-daemon.service`, the env files under `~/.config/happy/`, and file modes under `~/.happy/cli-proxy` (root `0700`, binary `0700`, config/auth `0600`). |
+| macOS LaunchAgent/LaunchDaemon conflict | Check `com.happy-cli.services` and `com.happy-cli.daemon`; ensure only one job per label is loaded (system LaunchDaemon first). |
 
 ## 12. Security and operational rules
 
@@ -304,7 +335,8 @@ proxy can otherwise outlive the daemon.
 - Treat `config.json` (management key and client keys), `install.json`, and `auths/` as private
   machine state; never print or copy them into chat/logs.
 - Never copy `~/.happy/access.key` between machines; each machine authenticates to Happy itself.
-- Do not add a second CLIProxyAPI process or a separate OS service beside the daemon-managed one.
+- Do not add a second CLIProxyAPI process or a separate OS service unit beside the local services
+  module.
 - Only install on machines that are deliberately expected to host the service; this is not a
   default dependency for every demo host.
 - Keep the CLI release's pinned CLIProxyAPI version and SHA-256 table under review; update the pin

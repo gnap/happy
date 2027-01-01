@@ -48,7 +48,8 @@ import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSes
 import { createFederationService, type FederationService } from '@/federation/service';
 import { deriveFederationIdentity } from '@/federation/identity';
 import { SidecarHub } from './sidecarHub';
-import { CliProxyService, type CliProxyCodexAuthContext } from './cliProxyService';
+import { CliProxyClient } from './cliProxyClient';
+import { CliProxyProfileProjector, type CliProxyCodexAuthContext } from './cliProxyProjection';
 import {
   CapabilityRegistry,
   DAEMON_PROVIDER_ID,
@@ -546,14 +547,23 @@ export async function startDaemon(): Promise<void> {
     // The machine's live capability registry. Provider presence is wired in below (the GUI
     // sidecar registers when it connects); requirements/activations are recorded per session.
     const capabilityRegistry = new CapabilityRegistry();
-    const cliProxyService = new CliProxyService({
+    const cliProxyService = new CliProxyClient({
       onProviderChange: (provider) => capabilityRegistry.setProvider(provider),
       log: (message) => logger.debug(`[CLI-PROXY] ${message}`),
     });
-    capabilityRegistry.setProvider(cliProxyService.providerRegistration());
-    void cliProxyService.initialize().catch((error) => {
-      logger.debug('[CLI-PROXY] initialize failed:', error instanceof Error ? error.message : String(error));
+    const cliProxyProjection = new CliProxyProfileProjector({
+      log: (message) => logger.debug(`[CLI-PROXY] ${message}`),
     });
+    capabilityRegistry.setProvider(cliProxyService.providerRegistration());
+    void cliProxyService.refreshProvider().catch((error) => {
+      logger.debug('[CLI-PROXY] provider refresh failed:', error instanceof Error ? error.message : String(error));
+    });
+    const cliProxyProviderTimer = setInterval(() => {
+      void cliProxyService.refreshProvider().catch((error) => {
+        logger.debug('[CLI-PROXY] provider refresh failed:', error instanceof Error ? error.message : String(error));
+      });
+    }, 15_000);
+    (cliProxyProviderTimer as unknown as { unref?: () => void }).unref?.();
     const localUid = typeof process.getuid === 'function' ? process.getuid() : -1;
     /**
      * The latest `update-session` state each session has mirrored to us, so a LAN reader that
@@ -4694,6 +4704,7 @@ export async function startDaemon(): Promise<void> {
         },
         ...memoryRequestHandlers,
       },
+      cliProxy: cliProxyService,
       onProxyConfig: (token, config) => {
         if (!config) {
           proxyRoutes.delete(token);
@@ -6252,11 +6263,11 @@ export async function startDaemon(): Promise<void> {
                 });
                 const syncProfileCodexProjection = () => {
                   if (!profileVaultClient) return;
-                  void cliProxyService.syncProfileCodexAuths().catch((error) => {
+                  void cliProxyProjection.syncProfileCodexAuths().catch((error) => {
                     logger.debug('[CLI-PROXY] profile codex projection failed:', error);
                   });
                 };
-                cliProxyService.configureProfileCodexAuths({
+                cliProxyProjection.configureProfileCodexAuths({
                   getProfileVault: () => {
                     const vault = profileVaultClient?.snapshot();
                     return vault ? { profiles: vault.profiles } : null;
@@ -7068,6 +7079,7 @@ export async function startDaemon(): Promise<void> {
       proxyRouteSyncTimer = null;
       if (relayRoutesTimer) clearInterval(relayRoutesTimer);
       relayRoutesTimer = null;
+      clearInterval(cliProxyProviderTimer);
       relayClient?.stop();
       await federationService?.stop().catch(() => undefined);
       federationService = null;

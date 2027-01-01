@@ -3,7 +3,8 @@
  * - macOS: LaunchDaemon when run as root (or user LaunchAgent otherwise)
  * - Linux: systemd user service `happy-services.service`
  *
- * The unit is independent of the daemon; daemon restarts never stop or replace it.
+ * The unit is independent of the daemon; daemon restarts never stop or replace it. It hosts the
+ * bridge, memory, route/session proxy, SSH agent, and CLI proxy modules.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -234,7 +235,7 @@ function installLinuxServices(): void {
         .join(' ');
     const unit = [
         '[Unit]',
-        'Description=Happy Local Services (bridge + memory)',
+        'Description=Happy Local Services (bridge, memory, proxy, ssh-agent, CLI proxy)',
         'After=network-online.target',
         '',
         '[Service]',

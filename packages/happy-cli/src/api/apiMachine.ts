@@ -18,7 +18,7 @@ import { localRouteNames } from '@/daemon/proxy/routes';
 import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk, UpdateSessionRequirementsResult } from '../daemon/types';
-import type { CliProxyActionResult, CliProxyService } from '../daemon/cliProxyService';
+import type { CliProxyActionResult, CliProxyControlSurface } from '../services/cliProxyService';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
 import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
 import type { HarnessSupportRequest, HarnessSupportResponse } from '@/harnessSupport';
@@ -191,15 +191,7 @@ type MachineRpcHandlers = {
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
     updateSessionRequirements?: (sessionId: string, requirements: import('@/daemon/machineCapabilities').SessionRequirement[]) => UpdateSessionRequirementsResult | Promise<UpdateSessionRequirementsResult>;
-    cliProxyService?: Pick<CliProxyService,
-        | 'status'
-        | 'start'
-        | 'stop'
-        | 'restart'
-        | 'updateConfig'
-        | 'createKey'
-        | 'revokeKey'
-    >;
+    cliProxyService?: CliProxyControlSurface;
     getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
     getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
     getHarnessSupport: (request: HarnessSupportRequest) => Promise<HarnessSupportResponse>;

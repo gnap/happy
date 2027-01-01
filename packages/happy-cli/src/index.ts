@@ -31,6 +31,7 @@ import { handleAuthCommand } from './commands/auth'
 import { handleConnectCommand } from './commands/connect'
 import { handleSandboxCommand } from './commands/sandbox'
 import { handleMemoryCommand } from './commands/memory'
+import { handleCliProxyCommand } from './commands/cliProxy'
 import { handleServicesCommand } from './services/cli'
 import { parseResumeAfterSeqValue } from '@/utils/resumeAfterSeq'
 import { spawnHappyCLI } from './utils/spawnHappyCLI'
@@ -929,6 +930,9 @@ ${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('happy doctor c
       process.exit(1);
     }
     return;
+  } else if (subcommand === 'cli-proxy') {
+    await handleCliProxyCommand(args.slice(1));
+    return;
   } else if (subcommand === 'bridge') {
     const bridgeSubcommand = args[1];
     const { readBridgeState, waitForBridgeState, stopBridge, bridgeStatus, bridgePeers, bridgeMessages } = await import('./bridge/control');
@@ -1179,6 +1183,7 @@ ${chalk.bold('Usage:')}
   happy sandbox           Configure and manage OS-level sandboxing
   happy memory            Inspect and debug local project memory
   happy services          Manage local bridge + memory + proxy + SSH agent services
+  happy cli-proxy         Deploy and manage the optional CLIProxyAPI machine service
   happy notify            Send push notification
   happy daemon            Manage background service that allows
                             to spawn new sessions away from your computer

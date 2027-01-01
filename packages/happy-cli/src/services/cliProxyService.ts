@@ -1,15 +1,15 @@
 /**
- * The daemon-managed CLIProxyAPI machine service.
+ * The independent local-services CLIProxyAPI module.
  *
  * This module owns the local control plane for an external CLI proxy: it writes the proxy
- * configuration from daemon-owned state, keeps client API keys (returning a secret once and
- * never exposing it again), generates the loopback listener address, and supervises the Go
- * binary's process. It is deliberately a *machine service*, not a session capability: enabling
- * or disabling it never changes a session's requirements or restarts any session.
+ * configuration, keeps client API keys (returning a secret once and never exposing it again),
+ * generates the loopback listener address, and supervises the Go binary inside the
+ * `happy services` process. The daemon is not its lifecycle owner; profile vault refresh and
+ * projected Codex auth computation stay in the daemon and arrive here over the services control
+ * socket.
  *
- * The Go proxy remains the protocol/execution layer. Smart Profile policy is owned by the daemon
- * and is layered onto it separately; this service is the lifecycle/config surface the App talks
- * to through the daemon.
+ * The Go proxy remains the protocol/execution layer. Enabling or disabling it never changes a
+ * session's requirements or restarts any session.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -21,32 +21,16 @@ import {
     openSync,
     readFileSync,
     renameSync,
+    statSync,
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { configuration } from '@/configuration';
-import {
-    CODEX_AUTH_REFRESH_BEFORE_MS,
-    codexAccessTokenExpiresAt,
-    codexAccountIdOfAuth,
-    codexAuthFilePath,
-    ensureFreshCodexAuth,
-    parseCodexAuthJson,
-    type CodexAuthDotJson,
-} from '@/codex/codexAuthStore';
-import {
-    buildProjectedCodexAuth,
-    isProjectedCodexAuthFileName,
-    projectedCodexAuthFileName,
-    resolveProfileCodexAccounts,
-    resolveProfileProxy,
-    type CliProxyProfileVaultSnapshot,
-} from './cliProxyCodexAuths';
-import {
-    type CapabilityProviderRegistration,
-} from './machineCapabilities';
+import { isProjectedCodexAuthFileName } from '@/daemon/cliProxyCodexAuths';
+import { CLI_PROXY_RELEASE_VERSION } from '@/daemon/cliProxyRelease';
+import { CLI_PROXY_LOG_MAX_BYTES, readCliProxyInstallManifest } from '@/daemon/cliProxyInstall';
 
 export const CLI_PROXY_CAPABILITY_ID = 'cli-proxy';
 export const CLI_PROXY_CAPABILITY_VERSION = 1;
@@ -54,7 +38,9 @@ export const CLI_PROXY_PROVIDER_ID = 'service:cli-proxy';
 export const CLI_PROXY_DEFAULT_PORT = 8317;
 export const CLI_PROXY_DEFAULT_HOST = '127.0.0.1';
 /** The upstream release this integration is written against. */
-export const CLI_PROXY_UPSTREAM_VERSION = '8.2.0';
+export const CLI_PROXY_UPSTREAM_VERSION = CLI_PROXY_RELEASE_VERSION;
+export const CLI_PROXY_WATCHDOG_INTERVAL_MS = 15_000;
+const CLI_PROXY_WATCHDOG_BACKOFF_MS = [0, 5_000, 15_000, 60_000] as const;
 
 export type CliProxyServiceState = 'not-installed' | 'stopped' | 'starting' | 'ready' | 'error';
 
@@ -134,23 +120,36 @@ export type CliProxyServiceOptions = {
     ) => Pick<ChildProcess, 'pid' | 'unref'>;
     clock?: () => number;
     log?: (message: string) => void;
-    onProviderChange?: (provider: CapabilityProviderRegistration) => void;
+    /** Published snapshot changes (state transitions, config/key changes, watchdog results). */
+    onStateChange?: (snapshot: CliProxyServiceSnapshot) => void;
+    /** Watchdog interval in milliseconds; 0 disables it (tests use manual ticks). */
+    watchdogIntervalMs?: number;
 };
 
-export type CliProxyCodexAuthContext = {
-    happyHomeDir: string;
-    relayUrl: string | null;
-    machineKey: Uint8Array;
-    accountSigningPublicKey: Uint8Array;
+/** The daemon computes projected Codex auth files and sends them over the local services socket. */
+export type CliProxyProjectedAuthFile = {
+    fileName: string;
+    content: string;
 };
 
-export type CliProxyProfileCodexOptions = {
-    /** Null while the profile vault has not loaded; existing projections are kept in that case. */
-    getProfileVault: () => CliProxyProfileVaultSnapshot | null;
-    getCodexAuthContext: () => CliProxyCodexAuthContext | null;
-    /** Test seam; production uses Happy's leased/CAS Codex auth refresh. */
-    ensureFreshCodexAuth?: typeof ensureFreshCodexAuth;
+export type CliProxyProjectionRequest = {
+    files: CliProxyProjectedAuthFile[];
+    /** Existing managed files to keep on transient refresh failure (if they already exist). */
+    preserveFileNames?: string[];
 };
+
+export type CliProxyProjectionResult = {
+    written: number;
+    removed: number;
+    keptStale: number;
+    managedCount: number;
+};
+
+/** Control surface exposed by the runtime and mirrored by the daemon's client facade. */
+export type CliProxyControlSurface = Pick<
+    CliProxyService,
+    'status' | 'start' | 'stop' | 'restart' | 'updateConfig' | 'createKey' | 'revokeKey'
+>;
 
 function writeFileAtomic(path: string, content: string, mode: number): void {
     const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
@@ -214,6 +213,7 @@ function validPort(value: unknown): value is number {
 export class CliProxyService {
     private readonly rootDir: string;
     private readonly binaryPath: string;
+    private readonly usesBinaryOverride: boolean;
     private readonly configPath: string;
     private readonly generatedConfigPath: string;
     private readonly runtimePath: string;
@@ -226,17 +226,20 @@ export class CliProxyService {
     private readonly spawnProcess: NonNullable<CliProxyServiceOptions['spawnProcess']>;
     private readonly clock: () => number;
     private readonly log: (message: string) => void;
-    private readonly onProviderChange?: (provider: CapabilityProviderRegistration) => void;
+    private readonly onStateChange?: (snapshot: CliProxyServiceSnapshot) => void;
+    private readonly watchdogIntervalMs: number;
     private config: StoredCliProxyConfig;
     private runtime: StoredCliProxyRuntime = {};
     private cachedSnapshot: CliProxyServiceSnapshot;
-    private profileCodexOptions: CliProxyProfileCodexOptions | null = null;
-    private ensureCodexAuth: typeof ensureFreshCodexAuth = ensureFreshCodexAuth;
-    private profileCodexSyncInFlight: Promise<void> | null = null;
-    private profileCodexSyncQueued = false;
+    private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+    private watchdogBusy = false;
+    private watchdogFailures = 0;
+    private watchdogNextAttemptAt = 0;
+    private lifecycleDepth = 0;
 
     constructor(options: CliProxyServiceOptions = {}) {
         this.rootDir = options.rootDir ?? join(configuration.happyHomeDir, 'cli-proxy');
+        this.usesBinaryOverride = !options.binaryPath && Boolean(process.env.HAPPY_CLIPROXY_BIN);
         this.binaryPath = options.binaryPath
             ?? process.env.HAPPY_CLIPROXY_BIN
             ?? join(this.rootDir, 'bin', process.platform === 'win32' ? 'cli-proxy-api.exe' : 'cli-proxy-api');
@@ -268,7 +271,8 @@ export class CliProxyService {
         }));
         this.clock = options.clock ?? (() => Date.now());
         this.log = options.log ?? (() => {});
-        this.onProviderChange = options.onProviderChange;
+        this.onStateChange = options.onStateChange;
+        this.watchdogIntervalMs = options.watchdogIntervalMs ?? CLI_PROXY_WATCHDOG_INTERVAL_MS;
         this.config = this.loadConfig();
         this.runtime = this.loadRuntime();
         this.cachedSnapshot = this.buildSnapshotSync();
@@ -276,6 +280,8 @@ export class CliProxyService {
 
     /** Read config/runtime and adopt or start the desired service state. */
     async initialize(): Promise<void> {
+        this.ensureRootPermissions();
+        this.startWatchdog();
         if (!this.binaryAvailable()) {
             this.runtime = { ...this.runtime, lastError: undefined };
             this.publish();
@@ -298,81 +304,104 @@ export class CliProxyService {
         return await this.refreshStatus();
     }
 
-    /** Sync view used to register the capability provider while status is loading. */
-    providerRegistration(): CapabilityProviderRegistration {
-        const snapshot = this.cachedSnapshot;
-        const available = snapshot.state === 'ready';
-        const reason = available
-            ? undefined
-            : {
-                code: snapshot.state === 'not-installed' ? 'not-installed'
-                    : snapshot.state === 'error' ? 'error'
-                        : snapshot.enabled ? 'starting' : 'stopped',
-                message: snapshot.lastError
-                    ?? (snapshot.state === 'not-installed'
-                        ? 'CLIProxyAPI is not installed on this machine.'
-                        : snapshot.enabled
-                            ? 'CLIProxyAPI is starting.'
-                            : 'CLIProxyAPI is stopped.'),
-                retryable: snapshot.state === 'starting',
-            };
-        return {
-            providerId: CLI_PROXY_PROVIDER_ID,
-            providerKind: 'managed-service',
-            capabilities: [{
-                id: CLI_PROXY_CAPABILITY_ID,
-                version: CLI_PROXY_CAPABILITY_VERSION,
-                kind: 'machine-service',
-                state: available ? 'available' : 'unavailable',
-                attributes: {
-                    enabled: snapshot.enabled,
-                    listen: snapshot.listen,
-                    baseUrl: snapshot.baseUrl,
-                },
-                ...(reason ? { reason } : {}),
-            }],
-        };
+    /**
+     * Stop the runtime process and watchdog without changing the persisted enabled flag.
+     *
+     * Used by the local services process during an orderly OS-unit shutdown/restart; the next
+     * services start auto-starts the proxy again when it is enabled.
+     */
+    async shutdown(): Promise<void> {
+        this.lifecycleDepth += 1;
+        try {
+            this.stopWatchdog();
+            this.stopRuntimeTimer();
+            await this.stopProcess();
+        } finally {
+            this.lifecycleDepth -= 1;
+        }
     }
 
-    /** Attach the profile vault / Codex auth sources used to project profile-managed accounts. */
-    configureProfileCodexAuths(options: CliProxyProfileCodexOptions): void {
-        this.profileCodexOptions = options;
-        if (options.ensureFreshCodexAuth) {
-            this.ensureCodexAuth = options.ensureFreshCodexAuth;
-        }
+    private stopRuntimeTimer(): void {
+        this.watchdogFailures = 0;
+        this.watchdogNextAttemptAt = 0;
     }
 
     /**
-     * Reconcile CLIProxyAPI's Codex auth files with the profiles that reference OAuth accounts.
+     * Replace the daemon-projected Codex auth files in the auth directory.
      *
-     * Access tokens are projected without refresh tokens; the account store remains the sole
-     * refresh owner. A vault that has not loaded yet keeps the existing projection instead of
-     * clearing it, and concurrent calls coalesce into one follow-up pass.
+     * The daemon computes access-token-only records from the profile vault and sends the complete
+     * desired set over the local services socket. This module only writes/cleans the files and
+     * updates its projection manifest; removed profiles disappear, transient refresh failures can
+     * preserve an existing file, and manual non-managed files are never touched.
      */
-    async syncProfileCodexAuths(): Promise<void> {
-        const options = this.profileCodexOptions;
-        if (!options) return;
-        if (this.profileCodexSyncInFlight) {
-            this.profileCodexSyncQueued = true;
-            return await this.profileCodexSyncInFlight;
+    applyProjectedCodexAuths(request: CliProxyProjectionRequest): CliProxyProjectionResult {
+        this.ensureRootPermissions();
+        mkdirSync(this.authDir, { recursive: true, mode: 0o700 });
+        try { chmodSync(this.authDir, 0o700); } catch { /* best effort */ }
+        const previousFiles = new Set(this.loadProjectedCodexManifest());
+        const nextFiles = new Set<string>();
+        const writtenFiles = new Set<string>();
+        let written = 0;
+        for (const file of request.files) {
+            if (!isProjectedCodexAuthFileName(file.fileName)) continue;
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(file.content);
+            } catch {
+                this.log(`ignoring malformed projected auth file ${file.fileName}`);
+                continue;
+            }
+            if (!isRecord(parsed) || parsed.refresh_token !== undefined) {
+                this.log(`ignoring projected auth file ${file.fileName} with disallowed content`);
+                continue;
+            }
+            const target = join(this.authDir, file.fileName);
+            if (this.writeFileIfChanged(target, file.content.endsWith('\n') ? file.content : `${file.content}\n`, 0o600)) {
+                written += 1;
+            }
+            nextFiles.add(file.fileName);
+            writtenFiles.add(file.fileName);
         }
-        const run = (async () => {
-            do {
-                this.profileCodexSyncQueued = false;
-                await this.reconcileProfileCodexAuths(options);
-            } while (this.profileCodexSyncQueued);
-        })();
-        this.profileCodexSyncInFlight = run;
-        try {
-            await run;
-        } finally {
-            if (this.profileCodexSyncInFlight === run) {
-                this.profileCodexSyncInFlight = null;
+        let keptStale = 0;
+        for (const preserveName of request.preserveFileNames ?? []) {
+            if (!isProjectedCodexAuthFileName(preserveName) || writtenFiles.has(preserveName)) continue;
+            if (!existsSync(join(this.authDir, preserveName))) continue;
+            nextFiles.add(preserveName);
+            keptStale += 1;
+        }
+        let removed = 0;
+        for (const fileName of previousFiles) {
+            if (nextFiles.has(fileName)) continue;
+            if (!isProjectedCodexAuthFileName(fileName)) continue;
+            try {
+                unlinkSync(join(this.authDir, fileName));
+                removed += 1;
+            } catch {
+                // Already gone or managed by something else; the manifest forgets it below.
             }
         }
+        this.saveProjectedCodexManifest(Array.from(nextFiles).sort());
+        if (written > 0 || removed > 0 || keptStale > 0) {
+            this.log(
+                `profile codex projection synced: ${nextFiles.size} account(s), `
+                + `${written} written, ${removed} removed, ${keptStale} kept on refresh failure`,
+            );
+        }
+        return { written, removed, keptStale, managedCount: nextFiles.size };
     }
 
     async start(): Promise<CliProxyActionResult> {
+        this.lifecycleDepth += 1;
+        try {
+            const result = await this.startInternal();
+            if (this.config.enabled) this.startWatchdog();
+            return result;
+        } finally {
+            this.lifecycleDepth -= 1;
+        }
+    }
+
+    private async startInternal(): Promise<CliProxyActionResult> {
         if (!this.binaryAvailable()) {
             const snapshot = await this.refreshStatus();
             return { success: false, service: snapshot, error: 'CLIProxyAPI is not installed on this machine.' };
@@ -387,8 +416,10 @@ export class CliProxyService {
         this.saveConfig();
         this.writeGeneratedConfig();
         try {
-            mkdirSync(this.rootDir, { recursive: true });
+            this.ensureRootPermissions();
+            this.rotateLogIfNeeded();
             const logFd = openSync(this.logPath, 'a', 0o600);
+            try { chmodSync(this.logPath, 0o600); } catch { /* best effort */ }
             let child: Pick<ChildProcess, 'pid' | 'unref'>;
             try {
                 child = this.spawnProcess(this.binaryPath, ['--config', this.generatedConfigPath], {
@@ -434,14 +465,35 @@ export class CliProxyService {
     }
 
     async stop(): Promise<CliProxyActionResult> {
+        this.lifecycleDepth += 1;
+        try {
+            return await this.stopInternal();
+        } finally {
+            this.lifecycleDepth -= 1;
+        }
+    }
+
+    private async stopInternal(): Promise<CliProxyActionResult> {
         this.config = { ...this.config, enabled: false };
         this.saveConfig();
         await this.stopProcess();
+        this.stopWatchdog();
+        this.watchdogFailures = 0;
+        this.watchdogNextAttemptAt = 0;
         const snapshot = await this.refreshStatus();
         return { success: true, service: snapshot };
     }
 
     async restart(): Promise<CliProxyActionResult> {
+        this.lifecycleDepth += 1;
+        try {
+            return await this.restartInternal();
+        } finally {
+            this.lifecycleDepth -= 1;
+        }
+    }
+
+    private async restartInternal(): Promise<CliProxyActionResult> {
         this.config = { ...this.config, enabled: true };
         this.saveConfig();
         await this.stopProcess();
@@ -558,12 +610,13 @@ export class CliProxyService {
         }
         const baseUrl = `http://${this.config.host}:${this.config.port}`;
         const endpoints = this.endpointsFor(baseUrl);
+        const version = binary ? this.installedVersion() : undefined;
         this.cachedSnapshot = {
             id: CLI_PROXY_CAPABILITY_ID,
             kind: 'machine-service',
             state,
             enabled: this.config.enabled,
-            ...(binary ? { version: CLI_PROXY_UPSTREAM_VERSION } : {}),
+            ...(version ? { version } : {}),
             baseUrl,
             listen: { host: this.config.host, port: this.config.port },
             endpoints,
@@ -585,12 +638,13 @@ export class CliProxyService {
                 ? 'starting'
                 : this.config.enabled ? 'error' : 'stopped';
         const baseUrl = `http://${this.config.host}:${this.config.port}`;
+        const version = binary ? this.installedVersion() : undefined;
         return {
             id: CLI_PROXY_CAPABILITY_ID,
             kind: 'machine-service',
             state,
             enabled: this.config.enabled,
-            ...(binary ? { version: CLI_PROXY_UPSTREAM_VERSION } : {}),
+            ...(version ? { version } : {}),
             baseUrl,
             listen: { host: this.config.host, port: this.config.port },
             endpoints: this.endpointsFor(baseUrl),
@@ -601,8 +655,80 @@ export class CliProxyService {
         };
     }
 
+    private installedVersion(): string | undefined {
+        if (this.usesBinaryOverride) return undefined;
+        return readCliProxyInstallManifest(this.rootDir)?.version ?? CLI_PROXY_UPSTREAM_VERSION;
+    }
+
+    private ensureRootPermissions(): void {
+        try {
+            mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
+            chmodSync(this.rootDir, 0o700);
+        } catch {
+            // Permission normalization is best effort on filesystems that cannot chmod.
+        }
+    }
+
+    private rotateLogIfNeeded(): void {
+        try {
+            if (!existsSync(this.logPath) || statSync(this.logPath).size < CLI_PROXY_LOG_MAX_BYTES) return;
+            const previous = `${this.logPath}.1`;
+            try { unlinkSync(previous); } catch { /* no previous log */ }
+            renameSync(this.logPath, previous);
+        } catch {
+            // Log rotation must never prevent the service from starting.
+        }
+    }
+
+    private startWatchdog(): void {
+        if (this.watchdogIntervalMs <= 0 || this.watchdogTimer) return;
+        if (!this.config.enabled || !this.binaryAvailable()) return;
+        this.watchdogTimer = setInterval(() => {
+            void this.watchdogTick();
+        }, this.watchdogIntervalMs);
+        (this.watchdogTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    private stopWatchdog(): void {
+        if (!this.watchdogTimer) return;
+        clearInterval(this.watchdogTimer);
+        this.watchdogTimer = null;
+    }
+
+    /** Visible for tests and deterministic supervision checks. */
+    async watchdogTick(): Promise<void> {
+        if (!this.config.enabled || !this.binaryAvailable() || this.lifecycleDepth > 0 || this.watchdogBusy) {
+            return;
+        }
+        this.watchdogBusy = true;
+        try {
+            const now = this.clock();
+            if (now < this.watchdogNextAttemptAt) return;
+            const snapshot = await this.refreshStatus();
+            if (snapshot.state === 'ready') {
+                this.watchdogFailures = 0;
+                this.watchdogNextAttemptAt = 0;
+                return;
+            }
+            if (snapshot.state === 'starting') return;
+            this.watchdogFailures += 1;
+            const backoffIndex = Math.min(this.watchdogFailures, CLI_PROXY_WATCHDOG_BACKOFF_MS.length - 1);
+            this.watchdogNextAttemptAt = now + CLI_PROXY_WATCHDOG_BACKOFF_MS[backoffIndex]!;
+            this.log(`watchdog restarting CLIProxyAPI (${snapshot.state}, attempt ${this.watchdogFailures})`);
+            const result = await this.restart();
+            if (result.success) {
+                this.watchdogFailures = 0;
+                this.watchdogNextAttemptAt = 0;
+            }
+        } catch (error) {
+            this.log(`watchdog failed: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            this.watchdogBusy = false;
+        }
+    }
+
     private publish(): void {
-        this.onProviderChange?.(this.providerRegistration());
+        this.onStateChange?.(this.cachedSnapshot);
     }
 
     private endpointsFor(baseUrl: string): CliProxyEndpoint[] {
@@ -671,125 +797,6 @@ export class CliProxyService {
         this.log(`stopped pid ${pid}`);
     }
 
-    private async reconcileProfileCodexAuths(options: CliProxyProfileCodexOptions): Promise<void> {
-        const snapshot = options.getProfileVault();
-        if (!snapshot) return; // Vault has not loaded; leave the last projection in place.
-        const context = options.getCodexAuthContext();
-        if (!context) {
-            this.log('profile codex projection skipped: Codex auth context is unavailable');
-            return;
-        }
-        const accounts = resolveProfileCodexAccounts(snapshot.profiles);
-        mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
-        mkdirSync(this.authDir, { recursive: true, mode: 0o700 });
-        const previousFiles = new Set(this.loadProjectedCodexManifest());
-        const nextFiles = new Set<string>();
-        const now = this.clock();
-        let written = 0;
-        let keptStale = 0;
-        for (const account of accounts) {
-            const fileName = projectedCodexAuthFileName(account.accountId);
-            const managedPath = join(this.authDir, fileName);
-            const proxy = resolveProfileProxy(account.proxyRoute, context.happyHomeDir);
-            if (proxy.kind === 'unavailable') {
-                // Fail closed: never publish an account whose profile asked for a route this
-                // machine does not serve, or the request would leave by another path.
-                this.log(
-                    `profile codex route "${proxy.routeName}" is not served for `
-                    + `${account.accountId.slice(0, 8)}; skipping projection`,
-                );
-                continue;
-            }
-            const proxyUrl = proxy.kind === 'direct'
-                ? 'direct'
-                : proxy.kind === 'proxy' ? proxy.proxyUrl : undefined;
-            const refreshProxyUrl = proxy.kind === 'direct'
-                ? null
-                : proxy.kind === 'proxy' ? proxy.proxyUrl : undefined;
-            let auth = this.readCanonicalCodexAuth(context.happyHomeDir, account.accountId);
-            if (this.shouldEnsureProfileCodexAuth(auth, now)) {
-                try {
-                    await this.ensureCodexAuth({
-                        accountId: account.accountId,
-                        happyHomeDir: context.happyHomeDir,
-                        relayUrl: context.relayUrl,
-                        machineKey: context.machineKey,
-                        accountSigningPublicKey: context.accountSigningPublicKey,
-                        now: () => this.clock(),
-                        refreshBeforeMs: CODEX_AUTH_REFRESH_BEFORE_MS,
-                        ...(refreshProxyUrl !== undefined ? { proxyUrl: refreshProxyUrl } : {}),
-                    });
-                } catch (error) {
-                    this.log(
-                        `profile codex auth refresh failed for ${account.accountId.slice(0, 8)}: `
-                        + (error instanceof Error ? error.message : String(error)),
-                    );
-                }
-                auth = this.readCanonicalCodexAuth(context.happyHomeDir, account.accountId);
-            }
-            const actualAccountId = auth ? codexAccountIdOfAuth(auth) : undefined;
-            const usable = auth !== null
-                && (actualAccountId === undefined || actualAccountId === account.accountId);
-            const expiresAt = usable && auth ? codexAccessTokenExpiresAt(auth) : null;
-            const expired = expiresAt !== null && expiresAt <= now;
-            const record = usable && auth && !expired
-                ? buildProjectedCodexAuth(auth, account, { proxyUrl })
-                : null;
-            if (!record) {
-                if (existsSync(managedPath)) {
-                    // Keep the previous projection on a transient refresh failure; the next pass
-                    // retries and a removed profile still cleans it up below.
-                    nextFiles.add(fileName);
-                    keptStale += 1;
-                } else {
-                    this.log(`profile codex auth unavailable for ${account.accountId.slice(0, 8)}; skipping projection`);
-                }
-                continue;
-            }
-            const content = JSON.stringify(record, null, 2) + '\n';
-            if (this.writeFileIfChanged(managedPath, content, 0o600)) {
-                written += 1;
-            }
-            nextFiles.add(fileName);
-        }
-        let removed = 0;
-        for (const fileName of previousFiles) {
-            if (nextFiles.has(fileName)) continue;
-            if (!isProjectedCodexAuthFileName(fileName)) continue;
-            try {
-                unlinkSync(join(this.authDir, fileName));
-                removed += 1;
-            } catch {
-                // Already gone or managed by something else; the manifest forgets it below.
-            }
-        }
-        this.saveProjectedCodexManifest(Array.from(nextFiles).sort());
-        if (written > 0 || removed > 0 || keptStale > 0) {
-            this.log(
-                `profile codex projection synced: ${nextFiles.size} account(s), `
-                + `${written} written, ${removed} removed, ${keptStale} kept on refresh failure`,
-            );
-        }
-    }
-
-    private readCanonicalCodexAuth(happyHomeDir: string, accountId: string): CodexAuthDotJson | null {
-        try {
-            const path = codexAuthFilePath(happyHomeDir, accountId);
-            if (!existsSync(path)) return null;
-            return parseCodexAuthJson(readFileSync(path, 'utf8'));
-        } catch {
-            return null;
-        }
-    }
-
-    private shouldEnsureProfileCodexAuth(auth: CodexAuthDotJson | null, now: number): boolean {
-        if (!auth) return true;
-        const accessToken = auth.tokens?.access_token;
-        if (typeof accessToken !== 'string' || accessToken.trim().length === 0) return true;
-        const expiresAt = codexAccessTokenExpiresAt(auth);
-        return expiresAt !== null && expiresAt - now <= CODEX_AUTH_REFRESH_BEFORE_MS;
-    }
-
     private loadProjectedCodexManifest(): string[] {
         try {
             if (!existsSync(this.projectedCodexManifestPath)) return [];
@@ -839,7 +846,7 @@ export class CliProxyService {
     }
 
     private saveConfig(): void {
-        mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
+        this.ensureRootPermissions();
         writeFileAtomic(this.configPath, JSON.stringify(this.config, null, 2) + '\n', 0o600);
     }
 
@@ -863,8 +870,9 @@ export class CliProxyService {
     }
 
     private writeGeneratedConfig(): void {
-        mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
+        this.ensureRootPermissions();
         mkdirSync(this.authDir, { recursive: true, mode: 0o700 });
+        try { chmodSync(this.authDir, 0o700); } catch { /* best effort */ }
         const keys = this.config.apiKeys.map((key) => key.secret);
         const lines = [
             'config-version: 8',

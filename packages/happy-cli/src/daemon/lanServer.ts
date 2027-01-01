@@ -31,7 +31,7 @@ import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import type { MachineCapabilitySnapshot, SessionCapabilityView, SessionRequirement } from './machineCapabilities';
-import type { CliProxyService } from './cliProxyService';
+import type { CliProxyControlSurface } from '@/services/cliProxyService';
 import { legacyLifecycleEnabled } from './legacySurface';
 import { filterLanSessionSummaries, parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
@@ -352,15 +352,7 @@ export type LanServerOptions = {
    * The daemon-managed CLIProxyAPI machine service (a `machine-service` capability, managed
    * directly by the App, never a session requirement).
    */
-  cliProxyService?: Pick<CliProxyService,
-    | 'status'
-    | 'start'
-    | 'stop'
-    | 'restart'
-    | 'updateConfig'
-    | 'createKey'
-    | 'revokeKey'
-  >;
+  cliProxyService?: CliProxyControlSurface;
   /** Sessions this machine has archived, so a reader can apply deletions from the same state. */
   getTombstones?: () => Array<{ sessionId: string; tag?: string; at: number }>;
   /**

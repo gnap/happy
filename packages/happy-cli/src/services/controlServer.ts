@@ -5,11 +5,46 @@ import { logger } from '@/ui/logger';
 import type { ServicesControlResponse } from './controlProtocol';
 import type { ProxyRoute } from '@/daemon/proxy/transport';
 import type { LocalRoute } from '@/daemon/proxy/routes';
+import type {
+    CliProxyControlSurface,
+    CliProxyProjectionRequest,
+    CliProxyProjectionResult,
+} from './cliProxyService';
 
 export type ServicesControlServerHandle = {
     readonly socketPath: string;
     close: () => Promise<void>;
 };
+
+export type ServicesCliProxyControl = CliProxyControlSurface & {
+    applyProjectedCodexAuths: (request: CliProxyProjectionRequest) => CliProxyProjectionResult;
+};
+
+function parseProjectionRequest(value: unknown): CliProxyProjectionRequest {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('projection request must be an object');
+    }
+    const raw = value as Record<string, unknown>;
+    if (!Array.isArray(raw.files)) throw new Error('projection files must be a list');
+    const files = raw.files.map((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new Error('projection file must be an object');
+        }
+        const file = entry as Record<string, unknown>;
+        if (typeof file.fileName !== 'string' || typeof file.content !== 'string') {
+            throw new Error('projection file must have string fileName and content');
+        }
+        return { fileName: file.fileName, content: file.content };
+    });
+    let preserveFileNames: string[] | undefined;
+    if (raw.preserveFileNames !== undefined) {
+        if (!Array.isArray(raw.preserveFileNames) || raw.preserveFileNames.some((name) => typeof name !== 'string')) {
+            throw new Error('preserveFileNames must be a list of strings');
+        }
+        preserveFileNames = raw.preserveFileNames as string[];
+    }
+    return { files, ...(preserveFileNames ? { preserveFileNames } : {}) };
+}
 
 export async function startServicesControlServer(options: {
     socketPath: string;
@@ -17,6 +52,7 @@ export async function startServicesControlServer(options: {
     replaceProxyRoutes: (routes: Record<string, ProxyRoute>) => void;
     replaceNamedRoutes: (routes: LocalRoute[]) => Promise<string[]> | string[];
     getProxyRoutes: () => Record<string, ProxyRoute>;
+    cliProxy?: ServicesCliProxyControl;
 }): Promise<ServicesControlServerHandle> {
     mkdirSync(dirname(options.socketPath), { recursive: true, mode: 0o700 });
     try {
@@ -91,6 +127,55 @@ export async function startServicesControlServer(options: {
                         response = { ok: true, namedRoutes };
                     } else if (parsed.type === 'getProxyRoutes') {
                         response = { ok: true, routes: options.getProxyRoutes() };
+                    } else if (parsed.type === 'cliProxyStatus') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        response = { ok: true, service: await options.cliProxy.status() };
+                    } else if (parsed.type === 'cliProxyStart') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        response = { ok: true, action: await options.cliProxy.start() };
+                    } else if (parsed.type === 'cliProxyStop') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        response = { ok: true, action: await options.cliProxy.stop() };
+                    } else if (parsed.type === 'cliProxyRestart') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        response = { ok: true, action: await options.cliProxy.restart() };
+                    } else if (parsed.type === 'cliProxyUpdateConfig') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        if (!parsed.patch || typeof parsed.patch !== 'object' || Array.isArray(parsed.patch)) {
+                            throw new Error('patch must be an object');
+                        }
+                        const patch = parsed.patch as Record<string, unknown>;
+                        response = {
+                            ok: true,
+                            action: await options.cliProxy.updateConfig({
+                                ...(patch.port !== undefined ? { port: patch.port } : {}),
+                                ...(patch.host !== undefined ? { host: patch.host } : {}),
+                            }),
+                        };
+                    } else if (parsed.type === 'cliProxyCreateKey') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        if (parsed.label !== undefined && typeof parsed.label !== 'string') {
+                            throw new Error('label must be a string');
+                        }
+                        response = {
+                            ok: true,
+                            keyResult: await options.cliProxy.createKey(parsed.label as string | undefined),
+                        };
+                    } else if (parsed.type === 'cliProxyRevokeKey') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        if (typeof parsed.keyId !== 'string' || !parsed.keyId.trim()) {
+                            throw new Error('keyId is required');
+                        }
+                        response = {
+                            ok: true,
+                            action: await options.cliProxy.revokeKey(parsed.keyId),
+                        };
+                    } else if (parsed.type === 'replaceCliProxyCodexAuths') {
+                        if (!options.cliProxy) throw new Error('CLI proxy module is unavailable');
+                        response = {
+                            ok: true,
+                            projection: options.cliProxy.applyProjectedCodexAuths(parseProjectionRequest(parsed.request)),
+                        };
                     } else {
                         throw new Error(`unknown services control message: ${String(parsed.type)}`);
                     }
