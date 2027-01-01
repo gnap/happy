@@ -1,8 +1,8 @@
 import React from 'react';
-import { View, Text, Platform, Pressable, useWindowDimensions, ScrollView, TextInput } from 'react-native';
+import { View, Text, Platform, Pressable, useWindowDimensions, ScrollView, TextInput, Switch } from 'react-native';
 import Constants from 'expo-constants';
 import { Typography } from '@/constants/Typography';
-import { useAllMachines, useMachinesMap, storage, getSessions, useMachinePresenceMap, useSetting, useSettingMutable, useSessions, useLocalSetting } from '@/sync/storage';
+import { useAllMachines, useMachinesMap, storage, getSessions, useMachineCapabilitySnapshot, useMachinePresenceMap, useSetting, useSettingMutable, useSessions, useLocalSetting } from '@/sync/storage';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { ItemGroup } from '@/components/ItemGroup';
 import { Item } from '@/components/Item';
@@ -636,8 +636,23 @@ function NewSessionWizard() {
         const wanted = tempSessionData?.sandboxIsolation;
         return wanted === 'strict' || wanted === 'workspace' || wanted === 'custom' ? wanted : 'off';
     });
-    /** Start this session through Happy Sidecar, inside the user's desktop session. */
+    /**
+     * Whether this session declares the GUI capability requirement. The choice is a requirement,
+     * not a provider choice: the daemon picks the holder (currently the GUI sidecar) when it
+     * starts or restarts the session, and refuses with a capability error when none is available.
+     */
     const [requiresDesktop, setRequiresDesktop] = React.useState(false);
+    const selectedMachineCapabilities = useMachineCapabilitySnapshot(selectedMachineId ?? undefined);
+    const guiCapability = selectedMachineCapabilities?.capabilities.find((capability) => capability.id === 'gui');
+    const desktopRequirementUnavailable = guiCapability?.state === 'unavailable' || guiCapability?.state === 'unsupported';
+    const desktopRequirementUnavailableReason = desktopRequirementUnavailable
+        ? t('sessionInfo.needsDesktop')
+        : undefined;
+    React.useEffect(() => {
+        if (desktopRequirementUnavailable && requiresDesktop) {
+            setRequiresDesktop(false);
+        }
+    }, [desktopRequirementUnavailable, requiresDesktop]);
 
     // Session details state
 
@@ -674,7 +689,7 @@ function NewSessionWizard() {
         );
     });
     /** The machine/folder/sandbox row whose in-place target menu is open. */
-    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path' | 'sandbox' | 'agent' | 'worktree'; anchor: TargetMenuAnchor } | null>(null);
+    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path' | 'sandbox' | 'agent' | 'worktree' | 'desktop'; anchor: TargetMenuAnchor } | null>(null);
     const [sessionPrompt, setSessionPrompt] = React.useState(() => {
         return tempSessionData?.prompt || prompt || persistedDraft?.input || '';
     });
@@ -1283,16 +1298,27 @@ function NewSessionWizard() {
         if (!anchor) return;
         setTargetMenu({ kind: 'worktree', anchor });
     }, []);
+
+    const handleDesktopSessionRowPress = React.useCallback((anchor: TargetMenuAnchor) => {
+        setTargetMenu({ kind: 'desktop', anchor });
+    }, []);
     const CUSTOM_PATH_KEY = '__custom_path__';
     const handleTargetMenuSelect = React.useCallback((key: string) => {
         if (!targetMenu) return;
         if (targetMenu.kind === 'machine') {
             setSelectedMachineId(key);
+            // The GUI requirement belongs to the selected machine; a different machine starts
+            // from no requirement so an unavailable capability is never carried across silently.
+            setRequiresDesktop(false);
             setSelectedPath(getRecentPathForMachine(
                 key,
                 recentMachinePaths,
                 machineChoiceFor(key, machineChoices)?.machineIds,
             ));
+            return;
+        }
+        if (targetMenu.kind === 'desktop') {
+            setRequiresDesktop(key === 'yes' && !desktopRequirementUnavailable);
             return;
         }
         if (targetMenu.kind === 'sandbox') {
@@ -1321,7 +1347,7 @@ function NewSessionWizard() {
             return;
         }
         setSelectedPath(key);
-    }, [targetMenu, recentMachinePaths, machineChoices, selectedMachine?.metadata?.homeDir]);
+    }, [targetMenu, recentMachinePaths, machineChoices, selectedMachine?.metadata?.homeDir, desktopRequirementUnavailable]);
 
     // Session creation
     const handleCreateSession = React.useCallback(async () => {
@@ -1455,6 +1481,16 @@ function NewSessionWizard() {
                     // through the roster; the retry above already used the same request id.
                     if (result.type === 'pending') {
                         Modal.alert(t('common.success'), t('newSession.sessionCreatedPending'));
+                        return;
+                    }
+                    if (result.type === 'error') {
+                        const capabilityError = result.capabilityError;
+                        const message = capabilityError
+                            ? (capabilityError.capability === 'gui' && capabilityError.action === 'login'
+                                ? t('sessionInfo.needsDesktop')
+                                : capabilityError.message)
+                            : result.errorMessage;
+                        Modal.alert(t('common.error'), message);
                         return;
                     }
                     // An `accepted` answer is the machine saying it has a process before the
@@ -1637,6 +1673,8 @@ function NewSessionWizard() {
             onWorktreePress={handleWorktreeClick}
             sandboxLabel={sandboxOptions.find((option) => option.key === sandboxIsolation)?.label}
             onSandboxPress={handleSandboxRowPress}
+            desktopSessionLabel={requiresDesktop ? t('common.yes') : t('common.no')}
+            onDesktopSessionPress={handleDesktopSessionRowPress}
             {...(!machineOnline ? { offlineBody: t('newSession.failedToStart') } : {})}
         />
     );
@@ -1706,7 +1744,20 @@ function NewSessionWizard() {
                     title: option.label,
                     checked: option.key === sandboxIsolation,
                 }))
-                : targetMenu?.kind === 'agent'
+                : targetMenu?.kind === 'desktop'
+                    ? [
+                        { key: 'no', title: t('common.no'), checked: !requiresDesktop },
+                        {
+                            key: 'yes',
+                            title: t('common.yes'),
+                            checked: requiresDesktop,
+                            disabled: desktopRequirementUnavailable,
+                            ...(desktopRequirementUnavailable
+                                ? { subtitle: desktopRequirementUnavailableReason ?? t('sessionInfo.needsDesktop') }
+                                : {}),
+                        },
+                    ]
+                    : targetMenu?.kind === 'agent'
                     ? (() => {
                         // Offer what this machine can run, then keep the unavailable harnesses
                         // visible in their own group with the concrete reason they cannot start.
@@ -1829,7 +1880,9 @@ function NewSessionWizard() {
                         ? t('newSession.selectMachine')
                         : targetMenu?.kind === 'sandbox'
                             ? t('sandbox.isolationTitle')
-                            : targetMenu?.kind === 'agent'
+                            : targetMenu?.kind === 'desktop'
+                                ? t('newSession.desktopSession')
+                                : targetMenu?.kind === 'agent'
                                 ? t('profiles.profileAgent')
                                 : targetMenu?.kind === 'worktree'
                                     ? t('newSession.sessionType.title')
@@ -2655,6 +2708,24 @@ function NewSessionWizard() {
                 {/* Section 5: AgentInput - Sticky at bottom */}
                 <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, paddingBottom: Math.max(16, safeArea.bottom) }}>
                     <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 6 }}>
+                            <View style={{ flex: 1, marginRight: 8 }}>
+                                <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
+                                    {t('newSession.desktopSession')}
+                                </Text>
+                                {desktopRequirementUnavailableReason ? (
+                                    <Text style={{ color: theme.colors.textSecondary, fontSize: 11, marginTop: 2 }} numberOfLines={2}>
+                                        {desktopRequirementUnavailableReason}
+                                    </Text>
+                                ) : null}
+                            </View>
+                            <Switch
+                                testID="new-session-desktop-requirement"
+                                value={requiresDesktop}
+                                disabled={desktopRequirementUnavailable}
+                                onValueChange={(value) => setRequiresDesktop(value && !desktopRequirementUnavailable)}
+                            />
+                        </View>
                         <AgentInput
                             value={sessionPrompt}
                             onChangeText={setSessionPrompt}

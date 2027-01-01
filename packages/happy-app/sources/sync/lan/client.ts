@@ -19,7 +19,7 @@ import { hmac_sha256 } from '@/encryption/hmac_sha256';
 import { encodeUTF8 } from '@/encryption/text';
 import { encodeBase64 } from '@/encryption/base64';
 import { createTransportFetch } from '@/sync/transport/daemonTransport';
-import type { LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions } from './types';
+import type { LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, MachineCapabilitySnapshot } from './types';
 
 /** A challenge is worthless once the daemon's nonce expires; don't hang on a wedged host. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -432,6 +432,8 @@ export function previewUrlFor(baseUrl: string, token: string, path: string): str
 
 export type LanSessionList = {
     sessions: LanSessionSummary[];
+    /** The machine's capability snapshot when the daemon publishes one. */
+    capabilities?: MachineCapabilitySnapshot;
     /**
      * The daemon's state revision, when it publishes one. Absent on an older daemon, which is what
      * lets a reader tell "no revision in this protocol" from "revision zero".
@@ -554,11 +556,19 @@ async function parseSessionListResponse(response: Response): Promise<{ list: Lan
         revision?: unknown;
         tombstones?: unknown;
         knownVersions?: unknown;
+        capabilities?: unknown;
     };
+    const capabilities = body.capabilities
+        && typeof body.capabilities === 'object'
+        && typeof (body.capabilities as { revision?: unknown }).revision === 'number'
+        && Array.isArray((body.capabilities as { capabilities?: unknown }).capabilities)
+        ? body.capabilities as MachineCapabilitySnapshot
+        : undefined;
     return {
         knownVersions: body.knownVersions === true,
         list: {
             sessions: Array.isArray(body.sessions) ? body.sessions : [],
+            ...(capabilities ? { capabilities } : {}),
             ...(typeof body.revision === 'number' ? { revision: body.revision } : {}),
             ...(Array.isArray(body.tombstones)
                 ? {
@@ -747,11 +757,22 @@ export async function fetchSessionSubagents(
  * caller that does not read them loses nothing; a caller that does can tell "the machine took it"
  * from "the machine did it", and a repeat from a new restart.
  */
+export type LanCapabilityError = {
+    code: 'capability_unavailable' | 'capability_unsupported' | string;
+    capability: string;
+    reason: string;
+    message: string;
+    retryable: boolean;
+    action?: 'login' | 'install' | 'retry';
+};
+
 export type LanRestartVerdict = {
     success: boolean;
     newSessionId?: string;
     error?: string;
     message?: string;
+    /** Why the machine could not satisfy the session's declared requirements, when that is why. */
+    capabilityError?: LanCapabilityError;
     /** Whether the machine has taken responsibility for the restart. It need not be finished. */
     accepted?: boolean;
     /** `scheduled` while accepted, then `running` / `failed` / `refused` once resolved. */
@@ -766,6 +787,51 @@ export type LanRestartVerdict = {
     reason?: string;
 };
 
+export type LanSessionRequirement = {
+    capability: string;
+    version?: number;
+    options?: Record<string, unknown>;
+};
+
+export type LanRequirementsVerdict = {
+    success: boolean;
+    sessionId?: string;
+    requirements?: LanSessionRequirement[];
+    capability?: import('./types').SessionCapabilityView;
+    error?: string;
+    reason?: string;
+    capabilityError?: LanCapabilityError;
+};
+
+/**
+ * Changes a session's declared capability requirements without restarting it. The daemon answers
+ * with the updated requirements and, when it published it, the capability comparison for the
+ * current process (a newly required capability that this process does not activate reads as
+ * `needs_restart`).
+ */
+export async function updateSessionRequirementsAt(
+    baseUrl: string,
+    token: string,
+    sessionId: string,
+    requirements: LanSessionRequirement[],
+    proof?: Record<string, string>,
+): Promise<LanRequirementsVerdict | null> {
+    const response = await request(`${baseUrl}/lan/sessions/${encodeURIComponent(sessionId)}/requirements`, {
+        method: 'POST',
+        token,
+        headers: { ...(proof ?? {}), 'content-type': 'application/json' },
+        body: JSON.stringify({ requirements }),
+        timeoutMs: historyTimeoutFor(baseUrl),
+    });
+    if (response.status === 404) {
+        return null;
+    }
+    if (!response.ok) {
+        return throwAnswer(response, 'requirements request failed');
+    }
+    return (await response.json()) as LanRequirementsVerdict;
+}
+
 /**
  * What a caller is asking a restart to do beyond restarting.
  *
@@ -774,13 +840,6 @@ export type LanRestartVerdict = {
  * lost on one of them.
  */
 export type RestartAsk = {
-    /**
-     * Move the session between the daemon's domain and the user's desktop session.
-     *
-     * Sent in the body rather than the headers because it changes what the machine should do,
-     * not who is asking. Omitted when unchanged: a restart with no mode keeps the session's own.
-     */
-    requiresDesktop?: boolean;
     /**
      * The generation this device observed when it decided to ask.
      *
@@ -828,7 +887,6 @@ export type RestartAsk = {
 export function restartAskBody(
     ask: RestartAsk | undefined
 ): {
-    requiresDesktop?: boolean;
     generation?: number;
     expect?: 'accepted';
     profileId?: string | null;
@@ -842,7 +900,6 @@ export function restartAskBody(
         return null;
     }
     const body: {
-        requiresDesktop?: boolean;
         generation?: number;
         expect?: 'accepted';
         profileId?: string | null;
@@ -852,7 +909,6 @@ export function restartAskBody(
         profileEnvFallback?: boolean;
         proxyViaRelay?: boolean;
     } = {
-        ...(ask.requiresDesktop !== undefined ? { requiresDesktop: ask.requiresDesktop } : {}),
         ...(ask.generation !== undefined ? { generation: ask.generation } : {}),
         ...(ask.expectAccepted ? { expect: 'accepted' as const } : {}),
         ...(ask.profileId !== undefined ? { profileId: ask.profileId } : {}),
@@ -933,7 +989,7 @@ export type LanSpawnVerdict =
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'pending'; clientRequestId: string; retryAfterMs: number }
-    | { type: 'error'; errorMessage: string };
+    | { type: 'error'; errorMessage: string; capabilityError?: LanCapabilityError };
 
 export type LanSpawnRequest = {
     directory: string;

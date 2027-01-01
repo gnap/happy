@@ -1,4 +1,4 @@
-import type { DaemonRoute, SessionDivergence } from './lan/types';
+import type { DaemonRoute, SessionCapabilityView, SessionDivergence } from './lan/types';
 
 /**
  * One row as a machine's daemon answered it, keyed by server id or — before the server has named
@@ -33,6 +33,8 @@ export type DaemonSessionEntry = {
     origin?: 'daemon' | 'server';
     restartingSince?: number;
     desktop?: { required: boolean; available: boolean };
+    /** The daemon's unified capability view for this session, when it declares requirements. */
+    capabilities?: SessionCapabilityView;
     phase?: string;
     generation?: number;
     observedGeneration?: number;
@@ -56,7 +58,16 @@ export type DaemonSessionReport = Omit<DaemonSessionEntry, 'at'> & { happySessio
  * `availableKnown` distinguishes a live machine answer from metadata's requirement alone: the
  * latter knows the session needs a desktop but cannot say whether one exists on the machine.
  */
-export type SessionDesktopState = { required: boolean; available: boolean; availableKnown: boolean };
+export type SessionDesktopState = {
+    required: boolean;
+    available: boolean;
+    availableKnown: boolean;
+    /**
+     * Unified capability status when the machine published it (`satisfied` / `needs_restart` /
+     * `unsatisfied` / `unsupported` / `unknown`). Older machines have only the desktop fields.
+     */
+    status?: string;
+};
 
 /** The session fields needed to find its machine row across every alias the App holds. */
 export type SessionDesktopSubject = {
@@ -108,7 +119,45 @@ export function resolveSessionDesktopState(
             }
         }
     }
+    let capabilities: SessionCapabilityView | undefined;
+    for (const name of names) {
+        const candidate = roster[name]?.capabilities;
+        if (candidate) {
+            capabilities = candidate;
+            break;
+        }
+    }
+    if (!capabilities) {
+        for (const entry of Object.values(roster)) {
+            if (!entry.capabilities) continue;
+            if ((entry.happySessionId !== undefined && names.has(entry.happySessionId))
+                || (entry.sessionUid !== undefined && names.has(entry.sessionUid))
+                || (entry.tag !== undefined && names.has(entry.tag))) {
+                capabilities = entry.capabilities;
+                break;
+            }
+        }
+    }
+    const capabilitiesRequireGui = capabilities?.requirements.some((requirement) => requirement.capability === 'gui') === true;
     const metadataRequired = session?.metadata?.requiresDesktop === true;
+    if (capabilities) {
+        // A daemon that publishes a capability view is authoritative about the declared
+        // requirements. Session metadata can lag behind a requirement removed after creation;
+        // it must not keep drawing a requirement the machine has already withdrawn.
+        if (!capabilitiesRequireGui) {
+            return null;
+        }
+        const status = capabilities.status;
+        return {
+            required: true,
+            // `needs_restart` and `unknown` still mean the machine has (or may have) a provider;
+            // only an unavailable/unsupported state is drawn as a machine-level failure here. The
+            // unified status itself is carried so the UI can distinguish them.
+            available: status !== 'unsatisfied' && status !== 'unsupported',
+            availableKnown: true,
+            status,
+        };
+    }
     if (desktop) {
         return { required: desktop.required || metadataRequired, available: desktop.available, availableKnown: true };
     }
@@ -140,6 +189,7 @@ export function daemonSessionRows(
         if (key === undefined) continue;
         rows[key] = {
             ...(session.desktop ? { desktop: session.desktop } : {}),
+            ...(session.capabilities ? { capabilities: session.capabilities } : {}),
             isAlive: session.isAlive,
             directory: session.directory,
             agent: session.agent,
@@ -427,6 +477,8 @@ export function daemonSessionListSignature(list: Record<string, DaemonSessionEnt
         return [id, s.isAlive ? 1 : 0, s.directory, s.agent, s.via, s.machineId, s.origin ?? '', s.tag ?? '',
             s.sessionUid ?? '', s.restartingSince ?? '', s.phase ?? '', s.generation ?? '', s.observedGeneration ?? '',
             s.observedAt ?? '', s.reason ?? '', s.desiredLifecycle ?? '', divergence,
-            s.desktop?.required ? 1 : 0, s.desktop?.available ? 1 : 0].join('\u0000');
+            s.desktop?.required ? 1 : 0, s.desktop?.available ? 1 : 0,
+            s.capabilities?.status ?? '',
+            (s.capabilities?.requirements ?? []).map((requirement) => requirement.capability).join(',')].join('\u0000');
     }).join('\u0001');
 }

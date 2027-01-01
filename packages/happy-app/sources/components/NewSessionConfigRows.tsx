@@ -104,6 +104,8 @@ export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(pro
     onAgentPress?: (anchor: ConfigRowAnchor) => void;
     sandboxLabel?: string;
     onSandboxPress?: (anchor: ConfigRowAnchor) => void;
+    desktopSessionLabel?: string;
+    onDesktopSessionPress?: (anchor: ConfigRowAnchor) => void;
 }) {
     return (
         <View testID="new-session-config" style={stylesheet.container}>
@@ -150,6 +152,15 @@ export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(pro
                     label={t('sandbox.label')}
                     value={props.sandboxLabel}
                     onPress={props.onSandboxPress}
+                />
+            ) : null}
+            {props.desktopSessionLabel !== undefined && props.onDesktopSessionPress ? (
+                <Row
+                    testID="new-session-row-desktop"
+                    icon="desktop-outline"
+                    label={t('newSession.desktopSession')}
+                    value={props.desktopSessionLabel}
+                    onPress={props.onDesktopSessionPress}
                 />
             ) : null}
         </View>

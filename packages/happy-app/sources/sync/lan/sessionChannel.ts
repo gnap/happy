@@ -8,7 +8,7 @@ import { getLanCredential, invalidateLanCredential } from './credentials';
 import { log } from '@/log';
 import { decryptLanEntries, decryptLanHistory, type DecryptedLanEntry } from './history';
 
-import type { DaemonRoute, LanSessionSummary, LanSnapshotKnownVersions } from './types';
+import type { DaemonRoute, LanSessionSummary, LanSnapshotKnownVersions, MachineCapabilitySnapshot } from './types';
 import type { HealthRecorder } from '../channels/execute';
 
 /**
@@ -233,6 +233,7 @@ export async function listSessionsOverLan(options: {
     sessions: LanSessionSummary[];
     revision?: number;
     tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
+    capabilities?: MachineCapabilitySnapshot;
 }[]> {
     type RosterAnswer = {
         machineId: string;
@@ -241,6 +242,7 @@ export async function listSessionsOverLan(options: {
         sessions: LanSessionSummary[];
         revision?: number;
         tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
+        capabilities?: MachineCapabilitySnapshot;
     };
 
     // LAN discovery and relay queries are independent sources for the same machine list. The

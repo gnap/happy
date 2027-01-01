@@ -552,4 +552,58 @@ describe('resolveSessionDesktopState', () => {
             {},
         )).toBeNull();
     });
+
+    it('uses the unified capability status when the machine publishes it', () => {
+        const view = (status: string) => ({
+            requirements: [{ capability: 'gui', version: 1 }],
+            activations: [{
+                capability: 'gui',
+                providerId: 'daemon',
+                state: status === 'needs_restart' ? 'missing' as const : 'active' as const,
+                evidence: 'spawn' as const,
+            }],
+            status,
+            missing: [],
+        });
+        const needsRestart = daemonSessionRows([report({
+            happySessionId: 'server-1',
+            capabilities: view('needs_restart'),
+        })], 10);
+        expect(resolveSessionDesktopState('server-1', { id: 'server-1' }, needsRestart)).toEqual({
+            required: true,
+            available: true,
+            availableKnown: true,
+            status: 'needs_restart',
+        });
+
+        const unavailable = daemonSessionRows([report({
+            happySessionId: 'server-1',
+            capabilities: view('unsatisfied'),
+        })], 10);
+        expect(resolveSessionDesktopState('server-1', { id: 'server-1' }, unavailable)).toMatchObject({
+            required: true,
+            available: false,
+            availableKnown: true,
+            status: 'unsatisfied',
+        });
+    });
+
+    it('treats a capability view without a gui requirement as no desktop requirement', () => {
+        const roster = daemonSessionRows([report({
+            happySessionId: 'server-1',
+            capabilities: {
+                requirements: [],
+                activations: [],
+                status: 'satisfied',
+                missing: [],
+            },
+        })], 10);
+        expect(resolveSessionDesktopState('server-1', { id: 'server-1' }, roster)).toBeNull();
+        // Stale metadata from before the requirement was withdrawn must not resurrect it.
+        expect(resolveSessionDesktopState(
+            'server-1',
+            { id: 'server-1', metadata: { requiresDesktop: true } },
+            roster,
+        )).toBeNull();
+    });
 });

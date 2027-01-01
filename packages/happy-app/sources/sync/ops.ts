@@ -34,7 +34,7 @@ import { getSession, getSessions, storage } from './storage';
 function serverSessionIdFor(sessionId: string): string {
     return getSession(sessionId)?.serverSessionId ?? sessionId;
 }
-import type { LanRestartVerdict } from './lan/client';
+import type { LanCapabilityError, LanRequirementsVerdict, LanRestartVerdict, LanSessionRequirement } from './lan/client';
 import type { MachineMetadata, Metadata } from './storageTypes';
 import { channelDrivers } from './channels/measure';
 import { operationSupported } from './channels/resolve';
@@ -189,7 +189,7 @@ export type SpawnSessionResult =
      * `clientRequestId`; the daemon answers the duplicate with the result it already has.
      */
     | { type: 'pending'; clientRequestId: string; retryAfterMs: number }
-    | { type: 'error'; errorMessage: string };
+    | { type: 'error'; errorMessage: string; capabilityError?: LanCapabilityError };
 
 // Options for spawning a session
 export interface SpawnSessionOptions {
@@ -681,7 +681,7 @@ type SessionRestartResponse = LanRestartVerdict;
 export async function sessionRestart(
     sessionId: string,
     machineId: string,
-    options?: { requiresDesktop?: boolean; generation?: number }
+    options?: { generation?: number }
 ): Promise<SessionRestartResponse> {
     try {
         const response = await sync.restartSession(sessionId, machineId, {
@@ -706,6 +706,26 @@ export async function sessionRestart(
         return {
             success: false,
             error: error instanceof Error ? error.message : 'Unknown error'
+        };
+    }
+}
+
+/**
+ * Declare or withdraw a session's capability requirements. This does not restart the session:
+ * a newly required capability it does not activate is reported as `needs_restart`, and the
+ * existing Restart action is what asks the daemon to satisfy it.
+ */
+export async function sessionUpdateRequirements(
+    sessionId: string,
+    machineId: string,
+    requirements: LanSessionRequirement[],
+): Promise<LanRequirementsVerdict> {
+    try {
+        return await sync.updateSessionRequirements(sessionId, machineId, requirements);
+    } catch (error) {
+        return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Unknown error',
         };
     }
 }

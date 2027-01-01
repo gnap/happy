@@ -52,7 +52,7 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, clientVersion as lanClientVersion, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
+import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, updateSessionRequirementsAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, clientVersion as lanClientVersion, type LanFederationStatus, type LanFederationLinkBody, type LanRequirementsVerdict, type LanRestartVerdict, type LanSessionRequirement, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
 import { getLanCredential, invalidateLanCredential, withLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
@@ -8642,7 +8642,11 @@ class Sync {
                     return this.wakeSpawnedSessionSources(accepted, options.machineId);
                 }
                 case 'error':
-                    return { type: 'error', errorMessage: verdict.errorMessage };
+                    return {
+                        type: 'error',
+                        errorMessage: verdict.errorMessage,
+                        ...(verdict.capabilityError !== undefined ? { capabilityError: verdict.capabilityError } : {}),
+                    };
             }
         }
         if (outcome.kind === 'bad-request') {
@@ -8886,7 +8890,6 @@ class Sync {
                 LanRestartVerdict,
                 {
                     sessionId: string;
-                    requiresDesktop?: boolean;
                     generation?: number;
                     expect?: 'accepted';
                     profileId?: string | null;
@@ -9517,6 +9520,11 @@ class Sync {
                 }));
             }
         }
+        for (const answer of fresh) {
+            if (answer.capabilities) {
+                storage.getState().applyMachineCapabilities(answer.machineId, answer.capabilities);
+            }
+        }
         const sessions = [...byKey.values()].map(({ summary, machineId, via }) => ({ ...summary, via, machineId }));
         // Daemon-numbered from here until a server answer replaces it: a session's `seq` in this
         // list is the daemon's own counter, and comparisons against the server's axis must not
@@ -10006,6 +10014,57 @@ class Sync {
             return 0;
         }
         return this.applyDaemonRosterAnswers(answers);
+    }
+
+    /**
+     * Declares or withdraws a session's capability requirements without restarting it.
+     *
+     * The machine owns the requirement; the App carries the update over the same channel that
+     * serves the session. The server path asks the daemon through its machine RPC, so this works
+     * even when the LAN/relay channel is not the one carrying the conversation.
+     */
+    async updateSessionRequirements(
+        sessionId: string,
+        machineId: string,
+        requirements: LanSessionRequirement[],
+    ): Promise<LanRequirementsVerdict> {
+        const daemonSessionId = this.daemonSessionIdForRow(sessionId);
+        const serverSessionId = this.serverIdForRow(sessionId);
+        const outcome = await this.carryChannelAction<LanRequirementsVerdict>(sessionId, {
+            operation: 'requirements',
+            machineId,
+            path: `/lan/sessions/${encodeURIComponent(daemonSessionId)}/requirements`,
+            proof: { operation: 'requirements', target: daemonSessionId },
+            run: (baseUrl, token, proof) => updateSessionRequirementsAt(
+                baseUrl,
+                token,
+                daemonSessionId,
+                requirements,
+                proof ?? undefined,
+            ),
+            onServer: () => apiSocket.machineRPC<
+                LanRequirementsVerdict,
+                { sessionId: string; requirements: LanSessionRequirement[] }
+            >(machineId, 'updateSessionRequirements', { sessionId: serverSessionId, requirements }),
+        });
+        let verdict: LanRequirementsVerdict;
+        if (outcome.kind === 'done') {
+            verdict = outcome.value;
+        } else if (outcome.kind === 'bad-request') {
+            verdict = { success: false, error: `the machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}`, reason: 'rejected' };
+        } else if (outcome.kind === 'refused' && outcome.reason === 'no-endpoint') {
+            verdict = { success: false, error: `the machine refused this action (${outcome.status ?? 'refused'}): ${outcome.body ?? 'it needs the account to authorise it'}`, reason: 'refused' };
+        } else {
+            verdict = { success: false, error: 'No channel could update this session\'s requirements', reason: 'unavailable' };
+        }
+        log.log(
+            `🧭 requirements ${sessionId}: ${verdict.success ? 'updated' : verdict.error ?? 'refused'}`
+            + `${verdict.reason ? ` reason=${verdict.reason}` : ''}`,
+        );
+        if (verdict.success) {
+            await this.refreshMachineSessionList(machineId).catch(() => { /* the next roster read will catch up */ });
+        }
+        return verdict;
     }
 
     /**

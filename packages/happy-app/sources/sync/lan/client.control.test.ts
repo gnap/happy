@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // other LAN tests use.
 vi.mock('@/encryption/hmac_sha256', () => ({ hmac_sha256: vi.fn(async () => new Uint8Array(32)) }));
 
-const { archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt } = await import('./client');
+const { archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, updateSessionRequirementsAt } = await import('./client');
 
 const base = 'http://10.0.0.2:55673';
 
@@ -149,15 +149,9 @@ describe('restartAskBody', () => {
         expect(restartAskBody({ generation: 7 })).toEqual({ generation: 7 });
     });
 
-    it('keeps the desktop mode when it is false', () => {
-        // `false` is a move *out* of the desktop session, not "unset"; dropping it would leave the
-        // session where the caller asked to take it from.
-        expect(restartAskBody({ requiresDesktop: false })).toEqual({ requiresDesktop: false });
-    });
-
-    it('carries all three when the caller asks for all of them', () => {
-        expect(restartAskBody({ requiresDesktop: true, generation: 4, expectAccepted: true }))
-            .toEqual({ requiresDesktop: true, generation: 4, expect: 'accepted' });
+    it('never sends a provider choice; the machine places the session by its requirements', () => {
+        expect(restartAskBody({ generation: 4, expectAccepted: true }))
+            .toEqual({ generation: 4, expect: 'accepted' });
     });
 
     it('carries a Smart Profile group and tier alongside the concrete profile projection', () => {
@@ -184,6 +178,36 @@ describe('restartAskBody', () => {
             profileEnvFallback: true,
             environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'fallback' },
         });
+    });
+});
+
+describe('updateSessionRequirementsAt', () => {
+    it('posts the requirement list with the proof and returns the updated view', async () => {
+        const calls = stub({
+            status: 200,
+            body: {
+                success: true,
+                requirements: [{ capability: 'gui', version: 1 }],
+                capability: { requirements: [{ capability: 'gui', version: 1 }], activations: [], status: 'needs_restart', missing: [] },
+            },
+        });
+        const result = await updateSessionRequirementsAt(
+            base,
+            't1',
+            'sess-1',
+            [{ capability: 'gui', version: 1 }],
+            { 'x-happy-proof-signature': 'sig' },
+        );
+        expect(calls[0].url).toBe(`${base}/lan/sessions/sess-1/requirements`);
+        expect(calls[0].init.method).toBe('POST');
+        expect(calls[0].init.headers['x-happy-proof-signature']).toBe('sig');
+        expect(JSON.parse(calls[0].init.body)).toEqual({ requirements: [{ capability: 'gui', version: 1 }] });
+        expect(result?.capability?.status).toBe('needs_restart');
+    });
+
+    it('returns null for a daemon without the requirements route', async () => {
+        stub({ status: 404 });
+        expect(await updateSessionRequirementsAt(base, 't1', 'sess-1', [])).toBeNull();
     });
 });
 
