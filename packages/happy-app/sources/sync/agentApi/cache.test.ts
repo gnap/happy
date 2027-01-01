@@ -48,12 +48,17 @@ describe('Agent API snapshot cache', () => {
         const store = memoryStore();
         overrideHotWindowStore(store);
         overrideAgentApiCacheLimitsForTests(null);
-        const cached = saveAgentApiCachedState('s1', state('s1', ['r1', 'r2']));
+        const withConfig = {
+            ...state('s1', ['r1', 'r2']),
+            config: { capabilities: ['route-switch'], providers: {} },
+        };
+        const cached = saveAgentApiCachedState('s1', withConfig);
         expect(cached).toBeUndefined();
         const restored = loadAgentApiCachedState('s1');
         expect(restored).toMatchObject({
             sessionId: 's1',
             availability: 'available',
+            config: { capabilities: ['route-switch'], providers: {} },
             runs: [{ id: 'r1' }, { id: 'r2' }],
             loading: false,
             loadingOlder: false,

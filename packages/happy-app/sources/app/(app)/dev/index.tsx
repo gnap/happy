@@ -466,6 +466,13 @@ export default function DevScreen() {
                     testID="dev-composer-stop"
                 />
                 <Item
+                    title="Provider Selector Fixture"
+                    subtitle="Happy Harness provider profiles and Smart Profile choices"
+                    icon={<Ionicons name="git-branch-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-provider' as any)}
+                    testID="dev-happy-provider-fixture"
+                />
+                <Item
                     title="Slash Command Fixture"
                     subtitle="Skill palette, insertion and immediate commands"
                     icon={<Ionicons name="code-slash-outline" size={28} color="#5856D6" />}

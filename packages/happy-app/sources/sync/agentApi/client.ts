@@ -18,6 +18,10 @@ import {
 } from '@slopus/happy-wire';
 import { z } from 'zod';
 import { isAgentWireUnsupportedStatus } from '../lan/agentwire';
+import {
+    agentHarnessConfigResponseSchema,
+    type AgentHarnessConfigResponse,
+} from './config';
 
 /**
  * App client for the Happy Harness-only Agent API (`/v0`).
@@ -374,6 +378,16 @@ export class HappyAgentApiClient {
         );
     }
 
+    /** Provider directory/config for this session's Happy Harness runtime. */
+    async config(agentId: string): Promise<AgentHarnessConfigResponse> {
+        return await requestJson(
+            this.options,
+            `/v0/config?agentId=${encodeURIComponent(agentId)}`,
+            { method: 'GET' },
+            agentHarnessConfigResponseSchema as unknown as z.ZodType<AgentHarnessConfigResponse>,
+        );
+    }
+
     async retryFailedTurn(agentId: string, messageId: string): Promise<Record<string, unknown>> {
         return await requestJson(
             this.options,
@@ -386,7 +400,7 @@ export class HappyAgentApiClient {
     async switchAndContinue(
         agentId: string,
         messageId: string,
-        switchTo: { providerId: string; modelId: string; model?: string },
+        switchTo: { providerId: string; modelId: string; model?: string; mutationId?: string },
     ): Promise<Record<string, unknown>> {
         return await requestJson(
             this.options,

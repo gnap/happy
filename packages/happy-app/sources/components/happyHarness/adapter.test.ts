@@ -694,6 +694,50 @@ describe('Happy Harness transcript adapter', () => {
         }
     });
 
+    it('records provider and model changes separately in configuration rows', () => {
+        const run: AgentWireRun = {
+            id: 'turn:switch',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [message({
+                id: 'cfg-provider',
+                role: 'agent',
+                createdAt: 100,
+                runId: 'turn:switch',
+                content: [{
+                    type: 'configuration',
+                    before: {
+                        providerId: 'happy-profile:p1',
+                        modelId: 'claude-sonnet-5',
+                        effort: 'medium',
+                        serviceTier: null,
+                        permissionMode: 'auto',
+                    },
+                    after: {
+                        providerId: 'happy-profile:p2',
+                        modelId: 'claude-sonnet-5',
+                        effort: 'medium',
+                        serviceTier: null,
+                        permissionMode: 'auto',
+                    },
+                    beforeMessageId: null,
+                }],
+            })],
+        };
+        const rows = buildHappyHarnessRows(state([run]));
+        const config = rows.find((row) =>
+            row.kind === 'message'
+            && row.message.kind === 'agent-event'
+            && row.message.event.type === 'configuration');
+        expect(config).toBeDefined();
+        if (config && config.kind === 'message' && config.message.kind === 'agent-event' && config.message.event.type === 'configuration') {
+            expect(config.message.event.changes).toEqual([
+                { field: 'provider', before: 'happy-profile:p1', after: 'happy-profile:p2' },
+            ]);
+        }
+    });
+
     it('keeps retired ui, action and quick_replies blocks as opaque history rows', () => {
         const run: AgentWireRun = {
             id: 'turn:legacy',

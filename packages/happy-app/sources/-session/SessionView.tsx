@@ -40,6 +40,12 @@ import { getProfileEnvironmentVariables } from '@/sync/settings';
 import { permissionModeToAgentWire } from '@/sync/messageMeta';
 import { agentApiReportedModel } from '@/sync/agentApi/usage';
 import {
+    agentHarnessConfigSupportsProviderSwitching,
+    agentProviderActiveProfileName,
+    listAgentProviderChoices,
+    resolveAgentProviderChoice,
+} from '@/sync/agentApi/config';
+import {
     happyHarnessSlashText,
     happyHarnessSlashToolRequest,
     parseHappyHarnessSlashInvocation,
@@ -779,14 +785,57 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             ?? getBuiltInProfile(session.profileId);
         return profile ? getProfileEnvironmentVariables(profile) : undefined;
     }, [flavor, session.profileId, profiles]);
+    const happyHarnessConfig = happyHarnessAgentApi?.config ?? null;
+    const providerSwitchingSupported = useHappyHarnessTranscript
+        && agentHarnessConfigSupportsProviderSwitching(happyHarnessConfig);
+    const happyHarnessConfiguredProviderId = happyHarnessAgentApi?.bootstrap?.draft?.value?.providerId
+        ?? happyHarnessAgentApi?.bootstrap?.mode?.providerId
+        ?? session.metadata?.currentModelProviderId
+        ?? 'happy';
+    const happyHarnessActiveProfileId = session.metadata?.profileId ?? session.profileId ?? null;
+    const happyHarnessProviderChoices = React.useMemo(
+        () => providerSwitchingSupported ? listAgentProviderChoices(happyHarnessConfig) : [],
+        [providerSwitchingSupported, happyHarnessConfig],
+    );
+    const selectedHappyHarnessProvider = React.useMemo(
+        () => providerSwitchingSupported
+            ? resolveAgentProviderChoice(
+                happyHarnessConfig,
+                happyHarnessConfiguredProviderId,
+                happyHarnessActiveProfileId,
+            )
+            : null,
+        [
+            providerSwitchingSupported,
+            happyHarnessConfig,
+            happyHarnessConfiguredProviderId,
+            happyHarnessActiveProfileId,
+        ],
+    );
+    const happyHarnessProviderModels = selectedHappyHarnessProvider?.models ?? [];
+    const happyHarnessProviderName = selectedHappyHarnessProvider?.name ?? null;
+    const happyHarnessActiveMemberName = providerSwitchingSupported
+        ? agentProviderActiveProfileName(happyHarnessConfig, profiles, happyHarnessActiveProfileId)
+        : null;
     const availableModels = React.useMemo(() => {
+        // With a provider directory the model list comes from the selected provider entry so
+        // switching accounts/families never offers a model the target cannot serve.
+        if (flavor === 'happy-agent' && providerSwitchingSupported && happyHarnessProviderModels.length > 0) {
+            return happyHarnessProviderModels;
+        }
         // Happy Agent offers the same stable tier keys as the other harnesses, derived from the
         // selected profile family rather than from whatever concrete model it last resolved to.
         if (flavor === 'happy-agent' && happyAgentProfileEnv) {
             return getAvailableModels(flavor, session.metadata, t, happyAgentProfileEnv);
         }
         return getAvailableModels(flavor, session.metadata, t);
-    }, [flavor, session.metadata, happyAgentProfileEnv]);
+    }, [
+        flavor,
+        session.metadata,
+        happyAgentProfileEnv,
+        providerSwitchingSupported,
+        happyHarnessProviderModels,
+    ]);
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(flavor, session.metadata, t)
     ), [flavor, session.metadata]);
@@ -892,11 +941,37 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const happyHarnessAgentApiController = useHappyHarnessTranscript
         ? sync.getAgentApiSession(sessionId) ?? null
         : null;
+    const rememberHappyHarnessProviderLocally = React.useCallback((providerId: string) => {
+        if (!providerSwitchingSupported || !providerId || providerId === 'happy') return;
+        const choice = resolveAgentProviderChoice(
+            happyHarnessConfig,
+            providerId,
+            happyHarnessActiveProfileId,
+        );
+        if (!choice) return;
+        if (choice.kind === 'smart_profile') {
+            // Smart Profile selects the concrete account per turn; keep the local restart seeds
+            // aligned without pinning a stale member profile.
+            storage.getState().clearSessionProfileId(sessionId);
+            storage.getState().updateSessionSmartProfileId(sessionId, choice.id);
+        } else if (choice.kind === 'profile' && choice.profileId) {
+            storage.getState().updateSessionProfileId(sessionId, choice.profileId);
+            storage.getState().updateSessionSmartProfileId(sessionId, null);
+        }
+    }, [
+        providerSwitchingSupported,
+        happyHarnessConfig,
+        happyHarnessActiveProfileId,
+        sessionId,
+    ]);
     const happyHarnessDraftMode = React.useMemo(() => {
         const draft = happyHarnessAgentApi?.bootstrap?.draft?.value ?? null;
         const applied = happyHarnessAgentApi?.bootstrap?.mode ?? null;
         return {
-            providerId: draft?.providerId ?? applied?.providerId ?? 'happy',
+            providerId: draft?.providerId
+                ?? applied?.providerId
+                ?? session.metadata?.currentModelProviderId
+                ?? 'happy',
             modelId: modelMode?.key ?? session.modelMode ?? draft?.modelId ?? applied?.modelId ?? '',
             effort: thinkingLevel ?? draft?.effort ?? applied?.effort ?? '',
             serviceTier: (session as { serviceTier?: string | null }).serviceTier
@@ -908,6 +983,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     }, [
         happyHarnessAgentApi?.bootstrap?.draft?.value,
         happyHarnessAgentApi?.bootstrap?.mode,
+        session.metadata?.currentModelProviderId,
         modelMode?.key,
         session.modelMode,
         session,
@@ -916,6 +992,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         session.permissionMode,
     ]);
     const applyRemoteHappyHarnessDraftMode = React.useCallback((remote: AgentWireDraftValue) => {
+        rememberHappyHarnessProviderLocally(remote.providerId);
         const remotePermission = remote.permissionMode === 'read_only'
             ? 'plan'
             : remote.permissionMode === 'workspace_write'
@@ -924,13 +1001,31 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                     ? 'bypassPermissions'
                     : 'default';
         storage.getState().updateSessionPermissionMode(sessionId, remotePermission);
-        if (remote.modelId && availableModels.some((candidate) => candidate.key === remote.modelId)) {
+        const remoteProvider = providerSwitchingSupported
+            ? resolveAgentProviderChoice(
+                happyHarnessConfig,
+                remote.providerId,
+                happyHarnessActiveProfileId,
+            )
+            : null;
+        const remoteModels = remoteProvider?.models && remoteProvider.models.length > 0
+            ? remoteProvider.models
+            : availableModels;
+        if (remote.modelId && remoteModels.some((candidate) => candidate.key === remote.modelId)) {
             storage.getState().updateSessionModelMode(sessionId, remote.modelId);
         }
         if (remote.effort && (!availableEffortLevels || availableEffortLevels.includes(remote.effort))) {
             storage.getState().updateSessionThinkingLevel(sessionId, remote.effort);
         }
-    }, [sessionId, availableModels, availableEffortLevels]);
+    }, [
+        sessionId,
+        availableModels,
+        availableEffortLevels,
+        rememberHappyHarnessProviderLocally,
+        providerSwitchingSupported,
+        happyHarnessConfig,
+        happyHarnessActiveProfileId,
+    ]);
     const draftSync = useHappyHarnessDraftSync({
         sessionId,
         enabled: useHappyHarnessTranscript,
@@ -1067,6 +1162,51 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
         storage.getState().updateSessionServiceTier(sessionId, tier);
     }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
+    const updateHappyHarnessProvider = React.useCallback((providerId: string) => {
+        if (!useHappyHarnessTranscript) return;
+        markHappyHarnessDraftEdit();
+        rememberHappyHarnessProviderLocally(providerId);
+        const choice = resolveAgentProviderChoice(
+            happyHarnessConfig,
+            providerId,
+            happyHarnessActiveProfileId,
+        );
+        const currentModelId = happyHarnessDraftMode.modelId;
+        const targetModelId = choice && choice.models.length > 0
+            ? choice.models.some((model) => model.key === currentModelId)
+                ? currentModelId
+                : choice.models[0]!.key
+            : currentModelId;
+        if (targetModelId && targetModelId !== currentModelId) {
+            storage.getState().updateSessionModelMode(sessionId, targetModelId);
+        }
+        const controller = happyHarnessAgentApiController;
+        if (!controller) return;
+        const currentDraft = controller.store.getState().bootstrap?.draft?.value ?? null;
+        const nextDraft: AgentWireDraftValue = {
+            text: currentDraft?.text ?? message,
+            providerId,
+            modelId: targetModelId,
+            effort: happyHarnessDraftMode.effort,
+            serviceTier: happyHarnessDraftMode.serviceTier,
+            permissionMode: happyHarnessDraftMode.permissionMode,
+        };
+        // Persist immediately: the debounced draft save would let an instant send carry the
+        // previous providerId.
+        void controller.saveDraft(nextDraft).catch((error) => {
+            log.log(`provider switch draft save failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+    }, [
+        useHappyHarnessTranscript,
+        markHappyHarnessDraftEdit,
+        rememberHappyHarnessProviderLocally,
+        happyHarnessConfig,
+        happyHarnessActiveProfileId,
+        happyHarnessDraftMode,
+        sessionId,
+        happyHarnessAgentApiController,
+        message,
+    ]);
 
     const sessionProfileId = session.profileId ?? null;
     const sessionSmartProfileId = session.smartProfileId !== undefined
@@ -1205,6 +1345,16 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             onSmartProfileChange={updateSmartProfileId}
             smartProfileActiveProfileId={session.metadata?.profileId ?? sessionProfileId}
             smartProfileSupported={smartProfilesSupported}
+            providerId={providerSwitchingSupported ? (selectedHappyHarnessProvider?.id ?? happyHarnessConfiguredProviderId) : undefined}
+            providerName={happyHarnessProviderName ?? undefined}
+            providerChoices={providerSwitchingSupported ? happyHarnessProviderChoices : undefined}
+            onProviderChange={
+                providerSwitchingSupported && happyHarnessAgentApi?.availability === 'available'
+                    ? updateHappyHarnessProvider
+                    : undefined
+            }
+            providerActiveMemberId={happyHarnessActiveProfileId}
+            providerActiveMemberName={happyHarnessActiveMemberName ?? undefined}
             metadata={session.metadata}
             isSendDisabled={!sync.encryption.getSessionEncryption(sessionId)}
             connectionStatus={(() => {

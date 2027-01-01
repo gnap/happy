@@ -31,6 +31,10 @@ import { Metadata } from '@/sync/storageTypes';
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
 import { findSmartProfileChoice, getSmartProfileChoices } from '@/sync/smartProfiles';
 import { SmartProfileOptionSubtitle } from '@/components/SmartProfileOptionSubtitle';
+import {
+    agentProviderSwitchWillResetContext,
+    type AgentProviderChoice,
+} from '@/sync/agentApi/config';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import type { ProfileHarnessSupport } from '@/sync/harnessSupport';
 import { useRouter } from 'expo-router';
@@ -163,6 +167,15 @@ interface AgentInputProps {
     smartProfileActiveProfileId?: string | null;
     /** Whether the selected machine's daemon understands Smart Profile fields. */
     smartProfileSupported?: boolean;
+    /** Happy Harness provider directory (profiles + virtual Smart Profile entries). */
+    providerChoices?: AgentProviderChoice[];
+    providerId?: string | null;
+    /** Display name resolved by the host while the directory is still loading. */
+    providerName?: string | null;
+    onProviderChange?: (providerId: string) => void;
+    /** The profile currently serving a Smart Profile selection. */
+    providerActiveMemberId?: string | null;
+    providerActiveMemberName?: string | null;
     /** Per-profile harness support from the daemon, for the current agent/harness. */
     profileSupport?: Record<string, ProfileHarnessSupport>;
     /** Keep incompatible profiles visible when support reasons explain why they are unavailable. */
@@ -617,6 +630,24 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ?? getBuiltInProfile(id)
             ?? null;
     }, [currentSmartProfile, customProfiles, props.profileId, props.smartProfileActiveProfileId]);
+    const providerChoices = React.useMemo(() => props.providerChoices ?? [], [props.providerChoices]);
+    const selectedProvider = React.useMemo(
+        () => providerChoices.find((choice) => choice.id === props.providerId) ?? null,
+        [providerChoices, props.providerId],
+    );
+    const providerSmartChoices = React.useMemo(
+        () => providerChoices.filter((choice) => choice.kind === 'smart_profile'),
+        [providerChoices],
+    );
+    const providerAvailableChoices = React.useMemo(
+        () => providerChoices.filter((choice) => choice.kind !== 'smart_profile' && choice.available),
+        [providerChoices],
+    );
+    const providerUnavailableChoices = React.useMemo(
+        () => providerChoices.filter((choice) => choice.kind !== 'smart_profile' && !choice.available),
+        [providerChoices],
+    );
+    const showProviderControls = providerChoices.length > 0 && props.onProviderChange !== undefined;
     const profileOptionSupport = React.useCallback((profile: AIBackendProfile) => {
         const support = props.profileSupport?.[profile.id];
         const locallyCompatible = !props.agentType || validateProfileForAgent(profile, props.agentType);
@@ -644,11 +675,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
         return profile;
     }, [customProfiles, props.profileId, props.agentType]);
-    // Available even with no profiles yet: "None" and "Manage profiles…" keep
-    // the env-profile menu reachable from the composer.
-    const showProfileControls = !!props.onProfileChange || !!props.onSmartProfileChange;
+    // When the daemon publishes a provider directory, the provider menu owns account selection
+    // (including virtual Smart Profiles); the legacy env-profile menu stays for other harnesses.
+    const showProfileControls = !showProviderControls
+        && (!!props.onProfileChange || !!props.onSmartProfileChange);
     const hasActiveSmartProfile = !!props.smartProfileId && !!currentSmartProfile;
     const hasActiveProfile = !!props.profileId && !!currentProfile;
+    const providerDisplayLabel = selectedProvider
+        ? (selectedProvider.kind === 'smart_profile' && props.providerActiveMemberName
+            ? `${selectedProvider.name} · ${props.providerActiveMemberName}`
+            : selectedProvider.name)
+        : (props.providerName ?? props.providerId ?? null);
 
     // Calculate context warning - use CLI /context pct when available
     const contextPct = props.usageData?.contextPct;
@@ -667,7 +704,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const showServiceTier = (props.availableServiceTiers?.length ?? 0) > 0
         && props.onServiceTierChange !== undefined
         && canChangeModel;
-    const hasModelMenu = showProfileControls || canChangeModel || modelSupportsEffort || showServiceTier || (isCursor && !!props.onMaxModeChange);
+    const hasModelMenu = showProviderControls || showProfileControls || canChangeModel || modelSupportsEffort || showServiceTier || (isCursor && !!props.onMaxModeChange);
     const serviceTierOptionLabel = React.useCallback((tier: string | null) => (
         tier === null
             ? t('agentInput.serviceTier.regular')
@@ -760,7 +797,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Settings modal state
     const [showSettings, setShowSettings] = React.useState(false);
     const [showModelMenu, setShowModelMenu] = React.useState(false);
-    const [modelPanel, setModelPanel] = React.useState<'main' | 'profile' | 'model' | 'effort' | 'serviceTier'>('main');
+    const [modelPanel, setModelPanel] = React.useState<'main' | 'provider' | 'profile' | 'model' | 'effort' | 'serviceTier'>('main');
     const [showAttachMenu, setShowAttachMenu] = React.useState(false);
 
     // Handle settings button press
@@ -944,7 +981,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const renderModelSelector = (onPress?: () => void) => {
         const smartProfileLabel = hasActiveSmartProfile ? t('agentInput.profile.smartProfile') : null;
         const label = [
-            hasActiveSmartProfile ? smartProfileLabel : hasActiveProfile ? currentProfile!.name : null,
+            showProviderControls
+                ? providerDisplayLabel
+                : hasActiveSmartProfile ? smartProfileLabel : hasActiveProfile ? currentProfile!.name : null,
             props.modelMode?.name,
             modelSupportsEffort && props.thinkingLevel != null && props.thinkingLevel !== 'auto'
                 ? currentEffortLabel
@@ -969,6 +1008,82 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             >
                 <Text style={styles.selectorText} numberOfLines={1}>{label}</Text>
                 <Ionicons name="chevron-down" size={10} color={theme.colors.textSecondary} />
+            </Pressable>
+        );
+    };
+
+    const providerTypeLabel = React.useCallback((choice: AgentProviderChoice): string => {
+        if (choice.kind === 'smart_profile') return t('agentInput.profile.smartProfile');
+        switch (choice.providerType) {
+            case 'claude':
+                return t('agentInput.agent.claude');
+            case 'codex':
+                return t('agentInput.agent.codex');
+            case 'grok':
+                return t('agentInput.provider.grok');
+            case 'openai_compatible':
+                return t('agentInput.provider.openaiCompatible');
+            default:
+                return choice.providerType;
+        }
+    }, []);
+    const renderProviderOption = (choice: AgentProviderChoice) => {
+        const unavailable = !choice.available;
+        const selected = props.providerId === choice.id;
+        const resetsContext = !unavailable
+            && selectedProvider !== null
+            && selectedProvider.id !== choice.id
+            && agentProviderSwitchWillResetContext(selectedProvider, choice);
+        const subtitleParts: string[] = [];
+        if (unavailable) {
+            subtitleParts.push(choice.unavailableReason ?? t('newSession.failedToStart'));
+        } else {
+            if (choice.kind === 'smart_profile') {
+                const memberIsActive = !props.providerActiveMemberId
+                    || choice.memberProfileIds.length === 0
+                    || choice.memberProfileIds.includes(props.providerActiveMemberId);
+                if (props.providerActiveMemberName && memberIsActive) {
+                    subtitleParts.push(t('agentInput.provider.smartActive', { name: props.providerActiveMemberName }));
+                }
+            } else {
+                subtitleParts.push(providerTypeLabel(choice));
+            }
+            if (resetsContext) {
+                subtitleParts.push(t('agentInput.provider.switchResetsContext'));
+            }
+        }
+        return (
+            <Pressable
+                key={choice.id}
+                testID={`provider-option-${choice.id}`}
+                disabled={unavailable}
+                onPress={() => {
+                    if (unavailable) return;
+                    hapticsLight();
+                    props.onProviderChange?.(choice.id);
+                    setShowModelMenu(false);
+                }}
+                style={({ pressed }) => [
+                    styles.modelMenuOption,
+                    unavailable && styles.modelMenuOptionUnavailable,
+                    pressed && !unavailable && { backgroundColor: theme.colors.surfacePressed },
+                ]}
+            >
+                <View style={styles.modelMenuCheck}>
+                    {selected && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                </View>
+                <View style={styles.modelMenuOptionLabels}>
+                    <Text style={styles.modelMenuOptionText} numberOfLines={1}>{choice.name}</Text>
+                    {subtitleParts.length > 0 ? (
+                        <Text
+                            testID={`provider-option-subtitle-${choice.id}`}
+                            style={styles.modelMenuOptionReason}
+                            numberOfLines={4}
+                        >
+                            {subtitleParts.join('\n')}
+                        </Text>
+                    ) : null}
+                </View>
             </Pressable>
         );
     };
@@ -1127,6 +1242,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             <FloatingOverlay variant="glass" maxHeight={420} keyboardShouldPersistTaps="always">
                                 {modelPanel === 'main' ? (
                                     <>
+                                        {showProviderControls && (
+                                            <Pressable
+                                                testID="model-menu-provider"
+                                                onPress={() => setModelPanel('provider')}
+                                                style={({ pressed }) => [styles.modelMenuRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                            >
+                                                <Text style={styles.modelMenuLabel}>{t('agentInput.providerLabel')}</Text>
+                                                <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
+                                            </Pressable>
+                                        )}
                                         {showProfileControls && (
                                             <>
                                                 <Pressable
@@ -1187,7 +1312,34 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     </>
                                 ) : (
                                     <>
-                                        {modelPanel === 'profile' ? (
+                                        {modelPanel === 'provider' ? (
+                                            <>
+                                                {providerSmartChoices.length > 0 ? (
+                                                    <>
+                                                        <Text testID="provider-section-smart" style={styles.modelMenuSection}>
+                                                            {t('agentInput.provider.smartProfiles')}
+                                                        </Text>
+                                                        {providerSmartChoices.map(renderProviderOption)}
+                                                    </>
+                                                ) : null}
+                                                {providerAvailableChoices.length > 0 ? (
+                                                    <>
+                                                        <Text testID="provider-section-available" style={styles.modelMenuSection}>
+                                                            {t('agentInput.provider.available')}
+                                                        </Text>
+                                                        {providerAvailableChoices.map(renderProviderOption)}
+                                                    </>
+                                                ) : null}
+                                                {providerUnavailableChoices.length > 0 ? (
+                                                    <>
+                                                        <Text testID="provider-section-unavailable" style={styles.modelMenuSection}>
+                                                            {t('agentInput.provider.unavailable')}
+                                                        </Text>
+                                                        {providerUnavailableChoices.map(renderProviderOption)}
+                                                    </>
+                                                ) : null}
+                                            </>
+                                        ) : modelPanel === 'profile' ? (
                                             <>
                                                 <Pressable
                                                     testID="profile-option-none"

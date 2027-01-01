@@ -13,6 +13,7 @@ import {
 } from '@slopus/happy-wire';
 import { dedupeAgentWireRuns } from './runDedupe';
 import { AgentApiError, HappyAgentApiClient, type AgentApiSendBody } from './client';
+import type { AgentHarnessConfig } from './config';
 
 /**
  * Availability of the Happy Harness Agent API for one session.
@@ -41,6 +42,8 @@ export type AgentApiSessionState = {
     sessionId: string;
     availability: AgentApiAvailability;
     bootstrap: AgentWireBootstrap | null;
+    /** Secret-free provider/account directory from GET /v0/config, when the daemon serves it. */
+    config?: AgentHarnessConfig | null;
     runs: AgentWireRun[];
     /** User messages accepted by `send` but not yet taken by a run (queued/steering). */
     pending: AgentWireMessage[];
@@ -64,6 +67,7 @@ export function createAgentApiInitialState(sessionId: string): AgentApiSessionSt
         sessionId,
         availability: 'unknown',
         bootstrap: null,
+        config: null,
         runs: [],
         pending: [],
         questions: {},
@@ -898,6 +902,12 @@ export class AgentApiSessionStore {
             const initialMessages = this.state.bootstrap === null
                 ? this.options.client.messages(this.agentId, { limit: AGENT_API_INITIAL_MESSAGES_LIMIT })
                 : null;
+            // Config is additive: an old daemon or a failed config read must never make the
+            // session look unavailable. It shares the request with bootstrap so the provider
+            // selector is populated by the time the transcript opens.
+            const configPromise = this.options.client.config(this.agentId)
+                .then((response) => response.config)
+                .catch(() => null);
             let bootstrap: AgentWireBootstrap;
             try {
                 bootstrap = await this.options.client.bootstrap(this.agentId);
@@ -951,10 +961,12 @@ export class AgentApiSessionStore {
             }
             runs = dedupeAgentWireRuns(runs);
             const snapshotPending = (bootstrap.pending ?? []).filter((message) => message.status === 'pending');
+            const config = (await configPromise) ?? this.state.config ?? null;
             this.setState({
                 ...this.state,
                 availability: 'available',
                 bootstrap,
+                config,
                 runs,
                 pending: reconcilePendingSnapshot(this.state.pending, snapshotPending, runs, this.now()),
                 questions,
@@ -970,6 +982,18 @@ export class AgentApiSessionStore {
         } catch (error) {
             this.markError(error);
             return this.state.availability;
+        }
+    }
+
+    /** Refetch the provider directory (config.updated, reconnect, or opening the selector). */
+    async refreshConfig(): Promise<void> {
+        if (this.state.availability !== 'available') return;
+        try {
+            const response = await this.options.client.config(this.agentId);
+            if (this.state.availability !== 'available') return;
+            this.setState({ ...this.state, config: response.config });
+        } catch {
+            // Additive metadata: keep the previous directory when a read fails.
         }
     }
 
@@ -1164,7 +1188,13 @@ export class AgentApiSessionStore {
         await this.options.client.retryFailedTurn(this.agentId, messageId);
     }
 
-    async switchAndContinue(messageId: string, providerId: string, modelId: string, modelLabel?: string): Promise<void> {
+    async switchAndContinue(
+        messageId: string,
+        providerId: string,
+        modelId: string,
+        modelLabel?: string,
+        mutationId?: string,
+    ): Promise<void> {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
@@ -1172,6 +1202,7 @@ export class AgentApiSessionStore {
             providerId,
             modelId,
             ...(modelLabel ? { model: modelLabel } : {}),
+            ...(mutationId ? { mutationId } : {}),
         });
     }
 
@@ -1192,6 +1223,9 @@ export class AgentApiSessionStore {
     applyEvent(envelope: AgentWireEventEnvelope): void {
         const next = reduceAgentApiEvent(this.state, envelope);
         if (next !== this.state) this.setState({ ...next, lastSyncedAt: this.now() });
+        if (envelope.type === 'config.updated') {
+            void this.refreshConfig();
+        }
     }
 
     reset(): void {

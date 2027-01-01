@@ -70,10 +70,27 @@ export const HappyHarnessChatList = React.memo((props: {
     const { theme } = useUnistyles();
     const router = useRouter();
     const composerInset = React.useContext(ComposerInsetContext);
-    const failureSwitchTarget = React.useMemo(
-        () => failureSwitchTargetForSession({ metadata: props.session.metadata }, props.modelMode),
-        [props.session.metadata, props.modelMode],
-    );
+    const failureSwitchTarget = React.useMemo(() => {
+        const selectedProviderId = props.state.bootstrap?.draft?.value?.providerId !== 'happy'
+            ? props.state.bootstrap?.draft?.value?.providerId
+            : props.state.bootstrap?.mode?.providerId !== 'happy'
+                ? props.state.bootstrap?.mode?.providerId
+                : undefined;
+        const metadata = props.session.metadata
+            ? {
+                ...props.session.metadata,
+                ...(selectedProviderId ? { currentModelProviderId: selectedProviderId } : {}),
+            }
+            : selectedProviderId
+                ? { currentModelProviderId: selectedProviderId } as NonNullable<typeof props.session.metadata>
+                : null;
+        return failureSwitchTargetForSession({ metadata }, props.modelMode);
+    }, [
+        props.session.metadata,
+        props.modelMode,
+        props.state.bootstrap?.draft?.value?.providerId,
+        props.state.bootstrap?.mode?.providerId,
+    ]);
     const [shownTurns, setShownTurns] = React.useState<Set<string>>(() => new Set());
     const toggleRunTraces = React.useCallback((runId: string) => {
         setShownTurns((previous) => {
@@ -249,15 +266,19 @@ export const HappyHarnessChatList = React.memo((props: {
         const target = failure.switchTarget;
         const controller = props.agentApiController ?? sync.getAgentApiSession(props.session.id);
         if (target && controller && controller.store.getState().availability === 'available') {
+            const state = controller.store.getState();
             const providerId = target.providerId
-                ?? controller.store.getState().bootstrap?.mode?.providerId
+                ?? state.bootstrap?.draft?.value?.providerId
+                ?? state.bootstrap?.mode?.providerId
                 ?? 'happy';
+            const mutationId = `switch:${messageId}:${providerId}:${target.code ?? target.modelId ?? target.label}`;
             try {
                 await controller.switchAndContinue(
                     messageId,
                     providerId,
                     target.code ?? target.modelId ?? target.label,
                     target.label,
+                    mutationId,
                 );
                 return;
             } catch {

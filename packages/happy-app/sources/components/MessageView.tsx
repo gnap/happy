@@ -690,6 +690,19 @@ function AgentEventBlock(props: {
       const profile = profiles.find((candidate) => candidate.id === value) ?? getBuiltInProfile(value);
       return profile?.name ?? value;
     };
+    const providerLabel = (value: string) => {
+      if (!value) return '';
+      if (value.startsWith('happy-profile:')) {
+        return profileLabel(value.slice('happy-profile:'.length));
+      }
+      if (value.startsWith('happy-smart:')) {
+        return t('agentInput.profile.smartProfile');
+      }
+      if (value === 'happy') {
+        return t('agentInput.agent.happyAgent');
+      }
+      return value;
+    };
     return (
       <View testID={`agent-configuration-${props.messageId}`} style={styles.agentEventContainer}>
         {props.event.changes.map((change, index) => {
@@ -709,7 +722,12 @@ function AgentEventBlock(props: {
                       before: profileLabel(before),
                       after: profileLabel(after),
                     })
-                  : `${before} → ${after}`;
+                  : change.field === 'provider'
+                    ? t('session.configuration.provider', {
+                        before: providerLabel(before),
+                        after: providerLabel(after),
+                      })
+                    : `${before} → ${after}`;
           return (
             <Text
               key={`${change.field}-${index}`}

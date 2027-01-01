@@ -70,6 +70,7 @@ describe('AgentApiSessionController', () => {
         const stream = streamResponse();
         const calls: Array<{ url: string; headers: Headers }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             calls.push({ url, headers: new Headers(init?.headers) });
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap), { status: 200 });
@@ -106,6 +107,7 @@ describe('AgentApiSessionController', () => {
         const stream = streamResponse();
         const calls: string[] = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             calls.push(url);
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
@@ -179,6 +181,7 @@ describe('AgentApiSessionController', () => {
         const stream = streamResponse();
         const calls: string[] = [];
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             calls.push(url);
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.includes('/bootstrap')) return new Response(JSON.stringify(bootstrap), { status: 200 });
@@ -206,6 +209,7 @@ describe('AgentApiSessionController', () => {
     it('does not open SSE when the daemon does not support the Agent API', async () => {
         const calls: string[] = [];
         const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             calls.push(url);
             return new Response(JSON.stringify({ error: 'no route' }), { status: 404 });
         }) as unknown as AgentApiFetch;
@@ -546,6 +550,7 @@ describe('AgentApiSessions', () => {
         saveAgentApiCachedState('agent-1', cached);
         const sends: Array<Record<string, unknown>> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
             if (url.endsWith('/send')) {
                 sends.push(body!);
