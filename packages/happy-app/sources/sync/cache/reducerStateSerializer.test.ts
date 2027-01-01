@@ -438,6 +438,51 @@ describe('trimReducerState', () => {
         expect(again.messages).toHaveLength(0);
     });
 
+    it('keeps sub-agent sidechain identities and maps attached to a kept message', () => {
+        const state = createReducer();
+        state.messages.set('root', message('root', 'wire-task'));
+        state.messageIds.set('wire-task', 'root');
+        state.tracerState.toolCallToMessageId.set('task-call', 'wire-task');
+        const child = {
+            ...message('child', 'wire-child', 'local-child'),
+            tool: {
+                name: 'Bash', callId: 'child-call', state: 'running' as const, input: {},
+                createdAt: 1, startedAt: 1, completedAt: null, description: null,
+            },
+        };
+        state.sidechains.set('wire-task', [child]);
+        state.messages.set('child', child);
+        state.messageIds.set('wire-child', 'child');
+        state.localIds.set('local-child', 'child');
+        state.sidechainToolIdToMessageId.set('child-call', 'child');
+        state.streamMessages.set('stream-child', 'child');
+        state.tracerState.processedIds.add('wire-child');
+
+        const trimmed = trimReducerState(state, new Set(['root']));
+
+        expect(trimmed.sidechains.get('wire-task')).toHaveLength(1);
+        expect(trimmed.messages.has('child')).toBe(true);
+        expect(trimmed.messageIds.get('wire-child')).toBe('child');
+        expect(trimmed.localIds.get('local-child')).toBe('child');
+        expect(trimmed.sidechainToolIdToMessageId.get('child-call')).toBe('child');
+        expect(trimmed.streamMessages.get('stream-child')).toBe('child');
+        expect(trimmed.tracerState.toolCallToMessageId.get('task-call')).toBe('wire-task');
+        expect(trimmed.tracerState.processedIds.has('wire-child')).toBe(true);
+    });
+
+    it('keeps tool maps when only identities are persisted', () => {
+        const state = createReducer();
+        state.toolIdToMessageId.set('call-1', 'display-1');
+        state.sidechainToolIdToMessageId.set('call-sc', 'child-1');
+        state.tracerState.toolCallToMessageId.set('task-call', 'wire-task');
+
+        const empty = identityOnlyReducerState(state);
+
+        expect(empty.toolIdToMessageId.get('call-1')).toBe('display-1');
+        expect(empty.sidechainToolIdToMessageId.get('call-sc')).toBe('child-1');
+        expect(empty.tracerState.toolCallToMessageId.get('task-call')).toBe('wire-task');
+    });
+
     it('keeps that identity when the full state is too large and only its identities are saved', () => {
         const wire: NormalizedMessage = {
             id: 'agent-wire-2',

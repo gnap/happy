@@ -323,6 +323,20 @@ describe('loadMessageCache', () => {
         expect(result?.lastSeq).toBe(102);
     });
 
+    it('keeps the raw tail position for hydration seam matching across a hidden slot', async () => {
+        const session = { ...makeSession('claude'), id: 'sess-raw-tail' };
+        const held: Message[] = [
+            { kind: 'user-text', id: 'm1', localId: null, createdAt: 101, seq: 1, text: 'a' },
+            { kind: 'user-text', id: 'm2', localId: null, createdAt: 102, seq: 2, text: 'b' },
+        ];
+        await saveMessageCache(session, held, createReducer(), 3, 1, false);
+
+        const result = await loadMessageCache(session);
+
+        expect(result?.lastSeq).toBe(2);
+        expect(result?.rawLastSeq).toBe(3);
+    });
+
     it('keeps the messages but restarts the reducer when schemaVersion is mismatched', async () => {
         const session = makeSession('cursor');
         // Manually plant a row written by an older serializer.

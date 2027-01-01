@@ -2205,6 +2205,9 @@ export function ensureReducerMessages(state: ReducerState, messages: readonly Me
                 if (!state.messages.has(child.id)) {
                     state.messages.set(child.id, child);
                 }
+                if (child.tool?.callId && !state.sidechainToolIdToMessageId.has(child.tool.callId)) {
+                    state.sidechainToolIdToMessageId.set(child.tool.callId, child.id);
+                }
             }
         }
     };

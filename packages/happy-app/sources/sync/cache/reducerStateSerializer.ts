@@ -179,28 +179,44 @@ export function serializeReducerState(state: ReducerState): PersistedReducerStat
  * keys mean something else (`permissions`, `sidechains`, `taskTools`) are small and are kept whole.
  */
 export function trimReducerState(state: ReducerState, keepIds: Set<string>): ReducerState {
-    const byValue = <K>(entries: Iterable<[K, string]>) => new Map([...entries].filter(([, messageId]) => keepIds.has(messageId)));
-    const byKey = <V>(entries: Iterable<[string, V]>) => new Map([...entries].filter(([id]) => keepIds.has(id)));
-    // The wire id of every display message this trim keeps. `messageIds` is keyed by the wire id
-    // and `localIds` by the local id — both *values* are the display id — so filtering those maps
-    // by key threw away exactly the entries that map a re-delivered wire message back to the
-    // bubble already on screen. A re-read then allocated a fresh random display id for the same
-    // message, which is the duplicate bubble seen after a cold load. Sidechains are kept whole, so
-    // their wire ids belong to this set too.
+    type StateMessage = ReducerState['messages'] extends Map<string, infer M> ? M : never;
+    const keep = new Set(keepIds);
     const keptRealIds = new Set<string>();
-    const noteRealId = (message: { id: string; realID: string | null }) => {
-        if (keepIds.has(message.id) && message.realID) {
-            keptRealIds.add(message.realID);
+    for (const message of state.messages.values()) {
+        if (keep.has(message.id) && message.realID) keptRealIds.add(message.realID);
+    }
+    // A kept tool message carries its sub-agent children inside `sidechains`, keyed by the parent
+    // wire id. Those children are display messages too: keep their ids and wire/local identities so
+    // a later streamed chunk, tool result or sidechain redelivery updates them instead of starting
+    // a second bubble or losing the mapping.
+    const sidechains = new Map<string, StateMessage[]>();
+    const keepChain = (key: string): void => {
+        if (sidechains.has(key)) return;
+        const chain = state.sidechains.get(key);
+        if (!chain) return;
+        sidechains.set(key, chain);
+        for (const message of chain) {
+            keep.add(message.id);
+            if (message.realID) {
+                keptRealIds.add(message.realID);
+                keepChain(message.realID);
+            }
         }
     };
-    for (const message of state.messages.values()) noteRealId(message);
-    for (const messages of state.sidechains.values()) for (const message of messages) noteRealId(message);
-    /** Identity maps name a wire/local id on one side and a display id on the other. */
+    for (const key of state.sidechains.keys()) {
+        if (keep.has(key) || keptRealIds.has(key)) keepChain(key);
+    }
+    for (const message of state.messages.values()) {
+        if (keep.has(message.id) && message.realID) keptRealIds.add(message.realID);
+    }
+    const isKeptId = (id: string): boolean => keep.has(id) || keptRealIds.has(id);
+    const byValue = <K>(entries: Iterable<[K, string]>) => new Map([...entries].filter(([, messageId]) => isKeptId(messageId)));
     const byIdentity = (entries: Iterable<[string, string]>) => new Map([...entries].filter(([key, messageId]) =>
-        keepIds.has(messageId) || keptRealIds.has(messageId) || keepIds.has(key) || keptRealIds.has(key)));
+        isKeptId(messageId) || isKeptId(key)));
     return {
         ...state,
-        messages: byKey(state.messages),
+        sidechains,
+        messages: new Map([...state.messages.entries()].filter(([id]) => keep.has(id))),
         messageIds: byIdentity(state.messageIds),
         localIds: byIdentity(state.localIds),
         messageLocalIds: byValue(state.messageLocalIds),
@@ -211,10 +227,10 @@ export function trimReducerState(state: ReducerState, keepIds: Set<string>): Red
         tracerState: {
             ...state.tracerState,
             toolCallToMessageId: byValue(state.tracerState.toolCallToMessageId),
-            orphanMessages: byKey(state.tracerState.orphanMessages),
+            orphanMessages: new Map([...state.tracerState.orphanMessages.entries()].filter(([id]) => isKeptId(id))),
             // Wire ids, like `messageIds` keys: filtering these by display id forgot every message
             // in the kept window and re-traced it on the next read.
-            processedIds: new Set([...state.tracerState.processedIds].filter((id) => keepIds.has(id) || keptRealIds.has(id))),
+            processedIds: new Set([...state.tracerState.processedIds].filter(isKeptId)),
         },
     };
 }
@@ -235,7 +251,16 @@ export function identityOnlyReducerState(state: ReducerState): ReducerState {
     empty.messageLocalIds = new Map(state.messageLocalIds);
     empty.streamMessages = new Map(state.streamMessages);
     empty.compactionMessages = new Map(state.compactionMessages);
-    empty.tracerState.processedIds = new Set(state.tracerState.processedIds);
+    empty.toolIdToMessageId = new Map(state.toolIdToMessageId);
+    empty.sidechainToolIdToMessageId = new Map(state.sidechainToolIdToMessageId);
+    empty.tracerState = {
+        ...empty.tracerState,
+        taskTools: new Map(state.tracerState.taskTools),
+        promptToTaskId: new Map(state.tracerState.promptToTaskId),
+        uuidToSidechainId: new Map(state.tracerState.uuidToSidechainId),
+        toolCallToMessageId: new Map(state.tracerState.toolCallToMessageId),
+        processedIds: new Set(state.tracerState.processedIds),
+    };
     return empty;
 }
 

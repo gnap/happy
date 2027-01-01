@@ -92,6 +92,12 @@ describe('visibleWindow', () => {
         expect(window.messages.map(m => m.id)).toEqual(['first', 'second']);
     });
 
+    it('collapses channel copies that differ only in id and seq', () => {
+        const daemon = { ...textMessage('daemon-copy', 1_000) } as Message;
+        const server = { ...textMessage('server-copy', 1_000), seq: 42 } as Message;
+        expect(visibleWindow([daemon, server]).messages.map(m => m.id)).toEqual(['daemon-copy']);
+    });
+
     it('keeps different messages that share a timestamp', () => {
         const a = textMessage('a', 1_000);
         const b = { ...textMessage('b', 1_000), text: 'other' } as Message;

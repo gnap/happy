@@ -81,6 +81,12 @@ export interface LoadedCache {
     messages: Message[];
     reducerState: ReducerState;
     lastSeq: number;
+    /**
+     * The raw server position the cache row ended at, including non-display slots. `lastSeq` stays
+     * the edge of the rows that survived; hydration uses this one to prove a live push is adjacent
+     * across a hidden tail slot.
+     */
+    rawLastSeq: number;
     oldestSeq: number;
     hasOlderMessages: boolean;
 }
@@ -157,6 +163,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
                     messages,
                     reducerState,
                     lastSeq: hot.lastSeq,
+                    rawLastSeq: hot.lastSeq,
                     oldestSeq: hot.oldestSeq,
                     hasOlderMessages: hot.hasOlderMessages,
                 };
@@ -186,6 +193,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
                     messages,
                     reducerState,
                     lastSeq: hot.lastSeq,
+                    rawLastSeq: hot.lastSeq,
                     oldestSeq: hot.oldestSeq,
                     hasOlderMessages: hot.hasOlderMessages,
                 };
@@ -370,6 +378,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
             messages: hydrating,
             reducerState,
             lastSeq,
+            rawLastSeq: declaredLast > 0 ? declaredLast : lastSeq,
             oldestSeq,
             // A window that does not reach the bottom of what is held has older messages by
             // definition, whatever the row says — the row was written by a window that did reach it.
