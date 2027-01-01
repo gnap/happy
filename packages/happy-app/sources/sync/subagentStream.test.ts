@@ -220,4 +220,34 @@ describe('daemonReadNeedsServerFallback', () => {
             serverSeq: 99497,
         })).toBe(false);
     });
+
+    it('falls back when an empty daemon read meets no held conversation, for any flavor', () => {
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'claude',
+            page: [],
+            held: [],
+            serverSeq: 99497,
+        })).toBe(true);
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'agy',
+            page: [],
+            held: [heldReady],
+            serverSeq: 42,
+        })).toBe(true);
+    });
+
+    it('keeps an empty daemon read when the window already holds the conversation', () => {
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'claude',
+            page: [],
+            held: [{ kind: 'agent-text' }],
+            serverSeq: 99497,
+        })).toBe(false);
+        expect(daemonReadNeedsServerFallback({
+            flavor: 'claude',
+            page: [],
+            held: [],
+            serverSeq: 0,
+        })).toBe(false);
+    });
 });
