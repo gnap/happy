@@ -914,7 +914,7 @@ describe('runHappyAgent integration', () => {
         rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
 
-    function startAgent(startedBy: 'daemon' | 'terminal' = 'terminal'): void {
+    function startAgent(startedBy: 'daemon' | 'terminal' = 'terminal', resumeSessionTag?: string): void {
         if (startedBy === 'daemon') process.env.HAPPY_LOCAL_FIRST = '1';
         else delete process.env.HAPPY_LOCAL_FIRST;
         runPromise = runHappyAgent({
@@ -922,6 +922,7 @@ describe('runHappyAgent integration', () => {
             startedBy,
             noSandbox: true,
             verbose: true,
+            ...(resumeSessionTag ? { resumeSessionTag } : {}),
         });
     }
 
@@ -2724,6 +2725,95 @@ describe('runHappyAgent integration', () => {
         expect(duplicate.ok).toBe(true);
         await new Promise((resolve) => setTimeout(resolve, 100));
         expect(state.mainRequests.length).toBe(previousRequests + 1);
+    });
+
+    it('restores the selected provider and Smart Profile tier after a session restart', async () => {
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => id === 'claude-a'
+            ? { id, name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') }
+            : id === 'claude-b'
+                ? { id, name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') }
+                : null);
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue({
+            ok: true,
+            selection: {
+                groupId: 'happy-smart:claude',
+                harness: 'claude',
+                tier: 'opus',
+                profile: { id: 'claude-a', name: 'Claude A', environmentVariables: claudeEnv('token-a') },
+                reason: 'usage',
+                blocked: [],
+            },
+        });
+        const resumeTag = 'restore-mode-tag';
+        startAgent('terminal', resumeTag);
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        await agentApi({
+            op: 'send',
+            body: {
+                id: 'restore-1',
+                text: 'persist my mode',
+                delivery: 'queue',
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                    effort: 'high',
+                    serviceTier: null,
+                    permissionMode: 'full_access',
+                },
+            },
+        });
+        await waitForText(session, 'persist my mode:model-a');
+        const modeFile = join(state.happyHome, 'happy-agent', session.sessionTag ?? '', 'main-mode.json');
+        // The session tag is generated; locate the persisted mode under the state directory.
+        const stateRoot = join(state.happyHome, 'happy-agent');
+        await vi.waitFor(async () => {
+            const { readdir } = await import('node:fs/promises');
+            const tags = await readdir(stateRoot);
+            const candidates = tags.filter((name) => name !== 'main-agent-id');
+            expect(candidates.length).toBeGreaterThan(0);
+            const found = await Promise.all(candidates.map(async (tag) => {
+                try {
+                    const raw = JSON.parse(await (await import('node:fs/promises')).readFile(join(stateRoot, tag, 'main-mode.json'), 'utf8'));
+                    return raw?.providerId === 'happy-smart:claude' ? raw : null;
+                } catch {
+                    return null;
+                }
+            }));
+            expect(found.some(Boolean)).toBe(true);
+        });
+        void modeFile;
+        await session.kill();
+        await runPromise.catch(() => undefined);
+
+        state.mainRequests = [];
+        state.providerSessionOptions = [];
+        state.session = session = new FakeSession();
+        delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        startAgent('terminal', resumeTag);
+        await waitForReady();
+        const restartedApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        expect(await restartedApi({ op: 'getMode' })).toMatchObject({
+            ok: true,
+            result: {
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                    effort: 'high',
+                    permissionMode: 'full_access',
+                },
+            },
+        });
     });
 
     it('routes Smart Profile turns per member while keeping the virtual provider active', async () => {

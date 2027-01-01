@@ -427,9 +427,16 @@ export function buildSmartProfileCatalogInputs(
         const available = members.filter((profile) => profile.runtime !== undefined);
         const defaultEffort = String(available[0]?.runtime?.defaultEffort ?? 'medium');
         const supportedEfforts = HAPPY_AGENT_EFFORT_LEVELS.map(String);
+        const envOf = (runtime: HappyHarnessCatalogRuntime | undefined): Record<string, string> => {
+            const env: Record<string, string> = {};
+            for (const [key, value] of Object.entries(runtime?.env ?? {})) {
+                if (typeof value === 'string') env[key] = value;
+            }
+            return env;
+        };
         const models: HappyHarnessProviderModel[] = SMART_PROFILE_TIERS[harness]
             .filter((tier) => available.some((member) =>
-                supportsLegacySmartProfileTier(harness, member.runtime?.env ?? {}, tier.id)))
+                supportsLegacySmartProfileTier(harness, envOf(member.runtime), tier.id)))
             .map((tier) => ({
                 id: tier.id,
                 label: tier.label,

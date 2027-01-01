@@ -1000,6 +1000,42 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     await mkdir(sessionStateDir, { recursive: true, mode: 0o700 });
     const mainAgentIdFile = join(sessionStateDir, 'main-agent-id');
     mainAgentId = await readMainAgentId(mainAgentIdFile);
+    const mainModeFile = join(sessionStateDir, 'main-mode.json');
+    let restoredMainMode: {
+        providerId: string;
+        modelCode: string;
+        model: string;
+        effort?: string;
+        serviceTier?: string | null;
+        permissionMode?: string;
+        profileId?: string | null;
+        profileName?: string;
+        smartProfileId?: string | null;
+        routeIdentity?: string;
+        compatibility?: string;
+        credentialRevision?: string;
+    } | null = null;
+    try {
+        const raw = JSON.parse(await readFile(mainModeFile, 'utf8')) as Record<string, unknown>;
+        if (raw && typeof raw.providerId === 'string' && typeof raw.modelCode === 'string' && typeof raw.model === 'string') {
+            restoredMainMode = {
+                providerId: raw.providerId,
+                modelCode: raw.modelCode,
+                model: raw.model,
+                ...(typeof raw.effort === 'string' ? { effort: raw.effort } : {}),
+                ...(raw.serviceTier === null || typeof raw.serviceTier === 'string' ? { serviceTier: raw.serviceTier as string | null } : {}),
+                ...(typeof raw.permissionMode === 'string' ? { permissionMode: raw.permissionMode } : {}),
+                ...(raw.profileId === null || typeof raw.profileId === 'string' ? { profileId: raw.profileId as string | null } : {}),
+                ...(typeof raw.profileName === 'string' ? { profileName: raw.profileName } : {}),
+                ...(raw.smartProfileId === null || typeof raw.smartProfileId === 'string' ? { smartProfileId: raw.smartProfileId as string | null } : {}),
+                ...(typeof raw.routeIdentity === 'string' ? { routeIdentity: raw.routeIdentity } : {}),
+                ...(typeof raw.compatibility === 'string' ? { compatibility: raw.compatibility } : {}),
+                ...(typeof raw.credentialRevision === 'string' ? { credentialRevision: raw.credentialRevision } : {}),
+            };
+        }
+    } catch {
+        // No persisted main mode yet; the session starts from its spawn environment.
+    }
     databaseConnection = await openAgentSQLiteDatabase(join(sessionStateDir, 'agents.sqlite'));
     const storage = new AgentStorage({
         database: databaseConnection.database,
@@ -2184,6 +2220,29 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentPermissionMode: AgentPermissionMode | undefined;
     let currentContextTokens: number | null = null;
     let currentDraft: AgentWireDraft | null = null;
+    let mainModeSave: Promise<void> = Promise.resolve();
+    const persistMainMode = (): void => {
+        const payload = JSON.stringify({
+            version: 1,
+            providerId: currentProviderId,
+            modelId: currentSmartProfileId ? currentModelCode : currentModel,
+            modelCode: currentModelCode,
+            model: currentModel,
+            effort: String(currentEffort),
+            serviceTier: currentServiceTier,
+            permissionMode: currentPermissionMode ?? 'auto',
+            profileId: currentProfileId,
+            ...(currentProfileName ? { profileName: currentProfileName } : {}),
+            smartProfileId: currentSmartProfileId,
+            routeIdentity: currentRouteIdentity,
+            compatibility: currentCompatibility,
+            credentialRevision: currentCredentialRevision,
+            savedAt: Date.now(),
+        });
+        mainModeSave = mainModeSave
+            .then(() => writeFile(mainModeFile, payload, { mode: 0o600 }))
+            .catch((error) => logger.debug('[happy-agent] main mode persist failed:', error));
+    };
     const initialSmartProfileId = multiProviderEnabled ? initialSmartProfileIdFromEnv() : undefined;
     if (initialSmartProfileId && (runtime.kind === 'claude' || runtime.kind === 'codex')) {
         currentSmartProfileId = initialSmartProfileId.startsWith('happy-smart:')
@@ -2191,8 +2250,46 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             : happySmartProfileProviderId(runtime.kind);
         currentProviderId = currentSmartProfileId;
     }
+    if (restoredMainMode) {
+        // The durable AgentBase selection survives a session restart; keep the CLI's reported
+        // mode, active profile and public model tier aligned before the first new message.
+        currentProviderId = restoredMainMode.providerId;
+        currentProfileId = restoredMainMode.profileId ?? null;
+        currentProfileName = restoredMainMode.profileName;
+        currentSmartProfileId = restoredMainMode.smartProfileId ?? null;
+        currentModelCode = restoredMainMode.modelCode;
+        currentModel = restoredMainMode.model;
+        currentEffort = normalizeHappyAgentEffort(restoredMainMode.effort) ?? currentEffort;
+        currentServiceTier = restoredMainMode.serviceTier ?? null;
+        currentPermissionMode = toAgentPermissionMode(restoredMainMode.permissionMode) ?? currentPermissionMode;
+        const storedCompatibility = restoredMainMode.compatibility as ReturnType<typeof providerCompatibilityForKind> | undefined;
+        if (storedCompatibility) {
+            currentCompatibility = storedCompatibility;
+            currentRouteIdentity = storedCompatibility === 'openai_compatible'
+                ? (restoredMainMode.routeIdentity ?? currentRouteIdentity)
+                : storedCompatibility;
+        } else if (restoredMainMode.routeIdentity) {
+            currentRouteIdentity = restoredMainMode.routeIdentity;
+        }
+        if (restoredMainMode.credentialRevision) currentCredentialRevision = restoredMainMode.credentialRevision;
+        currentAgentProviderId = currentSmartProfileId
+            ? (currentProfileId ? happyProfileProviderId(currentProfileId) : HAPPY_AGENT_PROVIDER_ID)
+            : currentProviderId.startsWith('happy-profile:')
+                ? currentProviderId
+                : HAPPY_AGENT_PROVIDER_ID;
+        currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+        currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+    }
     metadata.currentModelProviderId = currentProviderId;
     daemonMetadata.currentModelProviderId = currentProviderId;
+    metadata.currentModelCode = currentModelCode;
+    metadata.currentThoughtLevelCode = String(currentEffort);
+    metadata.currentOperatingModeCode = toAppPermissionMode(currentPermissionMode ?? 'auto');
+    metadata.sessionModel = modelLabel(currentModel);
+    if (currentProfileId) {
+        metadata.profileId = currentProfileId;
+        daemonMetadata.profileId = currentProfileId;
+    }
     if (currentSmartProfileId) {
         metadata.currentSmartProfileId = currentSmartProfileId;
         daemonMetadata.currentSmartProfileId = currentSmartProfileId;
@@ -2795,6 +2892,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (profileIdChanged) {
             reportSessionToDaemon(session.sessionId);
         }
+        persistMainMode();
         agentApiEvents?.onAgentUpdated({ mode: nextMode });
         return {
             route,
