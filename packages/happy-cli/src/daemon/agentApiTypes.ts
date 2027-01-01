@@ -27,4 +27,4 @@ export type AgentApiRequest =
 
 export type AgentApiResponse =
   | { ok: true; result?: unknown }
-  | { ok: false; error: string; reason?: 'absent' | 'conflict' | 'forbidden' | 'timeout' | 'error' | 'invalid' };
+  | { ok: false; error: string; reason?: 'absent' | 'conflict' | 'forbidden' | 'timeout' | 'unsupported' | 'error' | 'invalid' };

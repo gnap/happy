@@ -686,4 +686,46 @@ describe('HappyHarnessAgentApi', () => {
         expect(switchAndContinue).toHaveBeenCalledWith('m2', 'happy', 'opus', undefined, undefined);
         expect(await api.handle({ op: 'retryFailedTurn', messageId: '' })).toMatchObject({ ok: false, reason: 'invalid' });
     });
+
+    it('rejects a non-legacy provider switch until route switching is advertised', async () => {
+        const switchAndContinue = vi.fn(async () => {});
+        const { api } = makeApi({ switchAndContinue });
+        expect(await api.handle({
+            op: 'switchAndContinue',
+            messageId: 'm2',
+            body: { providerId: 'happy-profile:b', modelId: 'opus' },
+        })).toMatchObject({ ok: false, reason: 'unsupported' });
+        expect(switchAndContinue).not.toHaveBeenCalled();
+
+        const capable = makeApi({
+            switchAndContinue,
+            capabilities: ['route-switch'],
+        }).api;
+        expect(await capable.handle({
+            op: 'switchAndContinue',
+            messageId: 'm2',
+            body: { providerId: 'happy-profile:b', modelId: 'opus' },
+        })).toMatchObject({ ok: true });
+        expect(switchAndContinue).toHaveBeenCalledWith('m2', 'happy-profile:b', 'opus', undefined, undefined);
+    });
+
+    it('preserves mode.providerId in the legacy user message metadata', async () => {
+        const { api, delivered } = makeApi();
+        const sent = await api.handle({
+            op: 'send',
+            body: {
+                id: 'msg-provider',
+                text: 'continue with this provider',
+                mode: { ...mode, providerId: 'happy-profile:work', serviceTier: 'priority' },
+            },
+        });
+        expect(sent.ok).toBe(true);
+        expect(delivered[0]?.meta).toMatchObject({
+            providerId: 'happy-profile:work',
+            model: mode.modelId,
+            effort: mode.effort,
+            serviceTier: 'priority',
+            permissionMode: 'default',
+        });
+    });
 });

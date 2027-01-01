@@ -2480,4 +2480,311 @@ describe('runHappyAgent integration', () => {
         const bootstrap = await agentApi({ op: 'bootstrap' });
         expect(bootstrap).toMatchObject({ ok: true, result: { draft: { value: { text: 'shared text' }, updatedAt: 120 } } });
     });
+
+    it('switches canonical providers through Agent API, keeps compatible history and hands off across families', async () => {
+        process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        const codexEnv = {
+            OPENAI_API_KEY: 'codex-token',
+            OPENAI_BASE_URL: 'https://codex.example.test',
+            OPENAI_MODEL: 'gpt-5.5',
+        };
+        const resolvedById: Record<string, any> = {
+            'claude-a': { id: 'claude-a', name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') },
+            'claude-b': { id: 'claude-b', name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') },
+            'codex-c': { id: 'codex-c', name: 'Codex C', compatibility: { codex: true }, environmentVariables: codexEnv },
+        };
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+            { id: 'codex-c', name: 'Codex C', compatibility: { codex: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => resolvedById[id] ?? null);
+        const baseResolve = state.resolveRuntime!;
+        state.resolveRuntime = (env: NodeJS.ProcessEnv) => {
+            if (env.OPENAI_API_KEY) {
+                const model = env.OPENAI_MODEL?.trim() || 'gpt-5.5';
+                return {
+                    kind: 'codex',
+                    provider: state.mainProvider,
+                    model,
+                    modelName: model,
+                    models: [{
+                        providerId: 'happy',
+                        id: model,
+                        name: model,
+                        effortLevels: ['medium'],
+                        defaultEffort: 'medium',
+                    }],
+                    modelOptions: [{ code: 'sol', name: 'Sol', description: null }],
+                    defaultModelCode: 'sol',
+                    resolveModel: () => model,
+                    env,
+                    defaultEffort: 'medium',
+                };
+            }
+            return baseResolve(env);
+        };
+        const mode = (providerId: string) => ({
+            providerId,
+            modelId: 'default',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        });
+
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        expect(agentApi).toBeTypeOf('function');
+
+        const sendViaApi = async (id: string, providerId: string, text: string) => {
+            const response = await agentApi({
+                op: 'send',
+                body: { id, text, delivery: 'queue', mode: mode(providerId) },
+            });
+            expect(response.ok).toBe(true);
+        };
+
+        await sendViaApi('mp-1', 'happy-profile:claude-a', 'provider one');
+        await waitForText(session, 'provider one:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:claude-a');
+
+        let config: any;
+        await vi.waitFor(async () => {
+            const answer = await agentApi({ op: 'config' });
+            expect(answer.ok).toBe(true);
+            config = answer.result.config;
+            expect(Object.keys(config.providers)).toEqual(expect.arrayContaining([
+                'happy',
+                'happy-profile:claude-a',
+                'happy-profile:claude-b',
+                'happy-profile:codex-c',
+                'happy-smart:claude',
+            ]));
+        }, { timeout: 5_000 });
+        expect(config.capabilities).toEqual(['route-switch', 'context-handoff', 'read-history']);
+        expect(config.providers['happy-profile:claude-a']).toMatchObject({
+            kind: 'profile',
+            profileId: 'claude-a',
+            availability: { available: true },
+            capabilities: ['route-switch', 'context-handoff', 'read-history'],
+        });
+        expect(config.providers['happy-smart:claude']).toMatchObject({
+            kind: 'smart_profile',
+            memberProfileIds: ['claude-a', 'claude-b'],
+            compatibility: 'claude',
+        });
+        expect(JSON.stringify(config)).not.toContain('token-a');
+        expect(JSON.stringify(config)).not.toContain('token-b');
+        expect(JSON.stringify(config)).not.toContain('codex-token');
+
+        // Same-family provider switch: fresh provider session, durable history preserved.
+        const sessionsBeforeCompatible = state.providerSessionOptions.length;
+        await sendViaApi('mp-2', 'happy-profile:claude-b', 'provider two');
+        await waitForText(session, 'provider two:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
+        expect(state.providerSessionOptions.length).toBeGreaterThan(sessionsBeforeCompatible);
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:claude-b');
+        expect(session.metadata.profileId).toBe('claude-b');
+        const compatibleRequest = state.mainRequests.at(-1)!;
+        expect(compatibleRequest.context.messages.some((message: any) =>
+            message.role === 'user' && messageText(message).includes('provider one'))).toBe(true);
+        const compatibleSystemText = compatibleRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(compatibleSystemText).not.toContain('<model-switch-history-context>');
+        expect(session.envelopes.filter((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'configuration').at(-1)?.ev.changes)
+            .toEqual(expect.arrayContaining([
+                { field: 'provider', before: 'happy-profile:claude-a', after: 'happy-profile:claude-b' },
+                { field: 'profile', before: 'claude-a', after: 'claude-b' },
+            ]));
+
+        // Cross-family switch: durable history is cleared, handoff injected, notice emitted.
+        const sessionsBeforeReset = state.providerSessionOptions.length;
+        await sendViaApi('mp-3', 'happy-profile:codex-c', 'provider three');
+        await waitForText(session, 'provider three:gpt-5.5');
+        expect(process.env.OPENAI_API_KEY).toBe('codex-token');
+        expect(state.providerSessionOptions.length).toBeGreaterThan(sessionsBeforeReset);
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:codex-c');
+        const resetRequest = state.mainRequests.at(-1)!;
+        const resetSystemText = resetRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(resetSystemText).toContain('<model-switch-history-context>');
+        expect(resetSystemText).toContain('read_agent_history');
+        expect(resetRequest.context.messages
+            .filter((message: any) => message.role === 'user')
+            .map((message: any) => messageText(message)))
+            .toEqual(['provider three']);
+        expect(state.providerSessionOptions.at(-1)?.tools?.some((tool: any) => tool.name === 'read_agent_history'))
+            .toBe(true);
+        expect(session.envelopes.some((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'service'
+            && /Provider context was reset/.test(String(envelope.ev.text)))).toBe(true);
+    });
+
+    it('switches provider on a failed turn through Agent API and ignores duplicate mutations', async () => {
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => id === 'claude-a'
+            ? { id, name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') }
+            : id === 'claude-b'
+                ? { id, name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') }
+                : null);
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        const mode = {
+            providerId: 'happy-profile:claude-a',
+            modelId: 'default',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        await agentApi({
+            op: 'send',
+            body: { id: 'fail-switch-1', text: 'fail once', delivery: 'queue', mode },
+        });
+        const started = Date.now();
+        while (!session.envelopes.some((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'service' && envelope.ev.text.includes('provider refused'))) {
+            if (Date.now() - started > 5_000) throw new Error('failure service event did not arrive');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const previousRequests = state.mainRequests.length;
+        const switched = await agentApi({
+            op: 'switchAndContinue',
+            messageId: 'failure-switch-api-1',
+            body: {
+                providerId: 'happy-profile:claude-b',
+                modelId: 'default',
+                model: 'Default',
+                mutationId: 'mutation-switch-1',
+            },
+        });
+        expect(switched.ok).toBe(true);
+        await waitForText(session, 'fail once:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
+        expect(session.metadata).toMatchObject({
+            currentModelProviderId: 'happy-profile:claude-b',
+            profileId: 'claude-b',
+        });
+        expect(session.metadata.failureResolutions?.['failure-switch-api-1']).toMatchObject({
+            action: 'switched',
+            model: 'Default',
+        });
+        await vi.waitFor(() => expect(state.mainRequests.length).toBe(previousRequests + 1));
+        const duplicate = await agentApi({
+            op: 'switchAndContinue',
+            messageId: 'failure-switch-api-1',
+            body: {
+                providerId: 'happy-profile:claude-b',
+                modelId: 'default',
+                model: 'Default',
+                mutationId: 'mutation-switch-1',
+            },
+        });
+        expect(duplicate.ok).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(state.mainRequests.length).toBe(previousRequests + 1);
+    });
+
+    it('routes Smart Profile turns per member while keeping the virtual provider active', async () => {
+        process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        const profiles: Record<string, any> = {
+            'claude-a': { id: 'claude-a', name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') },
+            'claude-b': { id: 'claude-b', name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') },
+        };
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => profiles[id] ?? null);
+        vi.mocked(selectDaemonSmartProfileDetailed).mockImplementation(async (request: any) => ({
+            ok: true,
+            selection: {
+                groupId: 'happy-smart:claude',
+                harness: 'claude',
+                tier: request.tier ?? null,
+                profile: {
+                    id: request.currentProfileId === 'claude-b' ? 'claude-a' : 'claude-b',
+                    name: request.currentProfileId === 'claude-b' ? 'Claude A' : 'Claude B',
+                    environmentVariables: claudeEnv(
+                        request.currentProfileId === 'claude-b' ? 'token-a' : 'token-b',
+                    ),
+                },
+                reason: 'usage',
+                blocked: [],
+            },
+        }));
+        const mode = {
+            providerId: 'happy-smart:claude',
+            modelId: 'default',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+
+        await agentApi({
+            op: 'send',
+            body: { id: 'sp-1', text: 'smart one', delivery: 'queue', mode },
+        });
+        await waitForText(session, 'smart one:model-a');
+        expect(vi.mocked(selectDaemonSmartProfileDetailed)).toHaveBeenCalledWith(expect.objectContaining({
+            groupId: 'happy-smart:claude',
+            harness: 'claude',
+            mode: 'human',
+        }));
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
+        expect(session.metadata).toMatchObject({
+            currentModelProviderId: 'happy-smart:claude',
+            currentSmartProfileId: 'happy-smart:claude',
+            profileId: 'claude-b',
+        });
+
+        await agentApi({
+            op: 'send',
+            body: { id: 'sp-2', text: 'smart two', delivery: 'queue', mode },
+        });
+        await waitForText(session, 'smart two:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        expect(session.metadata).toMatchObject({
+            currentModelProviderId: 'happy-smart:claude',
+            currentSmartProfileId: 'happy-smart:claude',
+            profileId: 'claude-a',
+        });
+        const secondRequest = state.mainRequests.at(-1)!;
+        expect(secondRequest.context.messages.some((message: any) =>
+            message.role === 'user' && messageText(message).includes('smart one'))).toBe(true);
+        const secondSystemText = secondRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(secondSystemText).not.toContain('<model-switch-history-context>');
+    });
 });

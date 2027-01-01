@@ -68,6 +68,7 @@ export type HappyHarnessAgentApiOptions = {
     modelId: string,
     subagent?: string,
     modelLabel?: string,
+    mutationId?: string,
   ) => Promise<void>;
   compact?: (subagent?: string) => Promise<{ run: AgentWireRun; message: AgentWireMessage } | void>;
   /** Begin compaction without waiting for the running message (the 202 slash-command path). */
@@ -76,6 +77,8 @@ export type HappyHarnessAgentApiOptions = {
   getConfig?: () => unknown;
   /** Apply a validated `PATCH /v0/config` to the focused runtime's config. */
   patchConfig?: (patch: unknown) => Promise<unknown> | unknown;
+  /** Agent API capabilities this runtime advertises (route-switch, context-handoff, read-history). */
+  capabilities?: readonly string[];
   now?: () => number;
 };
 
@@ -284,9 +287,10 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
   const mode = asRecord(body.mode);
   const meta: MessageMeta & { steering?: boolean; [key: string]: unknown } = {};
   if (mode) {
+    if (typeof mode.providerId === 'string' && mode.providerId.length > 0) meta.providerId = mode.providerId;
     if (typeof mode.modelId === 'string') meta.model = mode.modelId;
     if (typeof mode.effort === 'string') meta.effort = mode.effort;
-    if (typeof mode.serviceTier === 'string') meta.serviceTier = mode.serviceTier;
+    if (mode.serviceTier === null || typeof mode.serviceTier === 'string') meta.serviceTier = mode.serviceTier;
     const permissionMode = appPermissionMode(mode.permissionMode);
     if (permissionMode) meta.permissionMode = permissionMode;
   }
@@ -304,7 +308,7 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
       : {}),
   };
   for (const key of [
-    'displayText', 'profileId', 'environmentVariables', 'profileEnvFallback', 'proxyViaRelay', 'maxMode',
+    'displayText', 'profileId', 'smartProfileId', 'environmentVariables', 'profileEnvFallback', 'proxyViaRelay', 'maxMode',
     'sandboxIsolation', 'sentFrom', 'failureResolution',
   ]) {
     if (Object.prototype.hasOwnProperty.call(metadataSource, key)) {
@@ -876,9 +880,21 @@ export class HappyHarnessAgentApi {
         const body = asRecord(request.body);
         const providerId = typeof body?.providerId === 'string' ? body.providerId : '';
         const modelId = typeof body?.modelId === 'string' ? body.modelId : '';
+        const mutation = mutationIdFromBody(body);
+        if (!mutation.ok) {
+          return { ok: false, error: 'mutationId must be a string', reason: 'invalid' };
+        }
+        if (providerId.length > 0 && providerId !== 'happy'
+          && !(this.options.capabilities ?? []).includes('route-switch')) {
+          return { ok: false, error: 'provider switching is unavailable', reason: 'unsupported' };
+        }
         try {
           const modelLabel = typeof body?.model === 'string' && body.model.length > 0 ? body.model : undefined;
-          await this.options.switchAndContinue(messageId, providerId, modelId, request.subagent, modelLabel);
+          if (mutation.mutationId !== undefined) {
+            await this.options.switchAndContinue(messageId, providerId, modelId, request.subagent, modelLabel, mutation.mutationId);
+          } else {
+            await this.options.switchAndContinue(messageId, providerId, modelId, request.subagent, modelLabel);
+          }
           return { ok: true, result: {} };
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
@@ -965,6 +981,7 @@ export class HappyHarnessAgentApi {
         const trimmedArgs = args?.trim();
         const text = trimmedArgs ? `/${command.name} ${trimmedArgs}` : `/${command.name}`;
         const meta: MessageMeta & { [key: string]: unknown } = {
+          providerId: mode.providerId,
           model: mode.modelId,
           effort: mode.effort,
           ...(mode.serviceTier !== null ? { serviceTier: mode.serviceTier } : {}),

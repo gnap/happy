@@ -1215,7 +1215,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   };
 
   const sendAgentApiFailure = (reply: any, answer: Extract<AgentApiResponse, { ok: false }>) => {
-    const status = answer.error === 'agent-api-unsupported'
+    const status = answer.error === 'agent-api-unsupported' || answer.reason === 'unsupported'
       ? 501
       : answer.reason === 'forbidden'
         ? 403

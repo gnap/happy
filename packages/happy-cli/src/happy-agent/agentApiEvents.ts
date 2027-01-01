@@ -151,6 +151,7 @@ export class HappyHarnessAgentApiEventProducer {
   private readonly subagentStates = new Map<string, AgentWireAgent>();
   private readonly messageSeqs = new Map<string, number>();
   private readonly partialAt = new Map<string, number>();
+  private readonly pendingConfigurationBlocks = new Map<string, AgentWireBlock>();
   private readonly now: () => number;
 
   constructor(private readonly options: HappyHarnessAgentApiEventProducerOptions) {
@@ -233,6 +234,8 @@ export class HappyHarnessAgentApiEventProducer {
     if (turn.assistant) return turn.assistant;
     const segment = turn.assistantCount + 1;
     turn.assistantCount = segment;
+    const pendingConfiguration = this.pendingConfigurationBlocks.get(this.turnAgentId(envelope));
+    if (pendingConfiguration) this.pendingConfigurationBlocks.delete(this.turnAgentId(envelope));
     const message: AgentWireMessage = {
       id: segment === 1
         ? `turn:${turn.run.id}:assistant`
@@ -240,7 +243,7 @@ export class HappyHarnessAgentApiEventProducer {
       role: 'agent',
       createdAt: envelope.time,
       metadata: {},
-      content: [],
+      content: pendingConfiguration ? [pendingConfiguration] : [],
       runId: turn.run.id,
     };
     turn.assistant = message;
@@ -476,6 +479,29 @@ export class HappyHarnessAgentApiEventProducer {
       this.questionOwners.delete(questionId);
       this.emitAgentUpdated({ pendingQuestionId: null }, owner);
     }
+  }
+
+  /**
+   * Queue a configuration block for the next assistant message of an agent.
+   *
+   * A turn's configuration row belongs before its first output; the block is attached when the
+   * assistant message is created so live clients and the transcript projection see the same
+   * before/after mode snapshot.
+   */
+  onConfiguration(agentId: string, before: AgentWireMode | null, after: AgentWireMode): void {
+    const same = before !== null
+      && before.providerId === after.providerId
+      && before.modelId === after.modelId
+      && before.effort === after.effort
+      && before.serviceTier === after.serviceTier
+      && before.permissionMode === after.permissionMode;
+    if (same) return;
+    this.pendingConfigurationBlocks.set(agentId, {
+      type: 'configuration',
+      before,
+      after,
+      beforeMessageId: null,
+    } as AgentWireBlock);
   }
 
   onUserMessage(

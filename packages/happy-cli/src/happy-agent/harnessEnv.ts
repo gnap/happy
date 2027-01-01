@@ -577,6 +577,137 @@ export async function resolveHappyHarnessRuntime(
     );
 }
 
+/**
+ * The model metadata of a provider a profile can run, without creating credentials or a provider.
+ *
+ * The provider directory is a projection for clients: it needs each profile's runtime kind and
+ * model catalog, never a live credential. Keeping this separate from
+ * {@link resolveHappyHarnessRuntime} means listing providers does not touch keychains, auth files
+ * or network logins.
+ */
+export type HappyHarnessCatalogRuntime = Pick<
+    HappyHarnessRuntimeConfig,
+    'kind' | 'model' | 'modelOptions' | 'defaultModelCode' | 'defaultEffort' | 'env' | 'resolveModel' | 'contextModelFor'
+>;
+
+function openAICompatibleCatalogRuntime(
+    env: NodeJS.ProcessEnv,
+    modelOptions: HappyHarnessCatalogRuntime['modelOptions'],
+    resolveModel: (requested?: string | null) => string,
+    contextModelFor?: (requested?: string | null) => string,
+): HappyHarnessCatalogRuntime {
+    const model = resolveModel();
+    if (!model.trim()) throw new Error('The OpenAI-compatible profile has no model.');
+    return {
+        kind: 'openai_compatible',
+        model,
+        modelOptions,
+        defaultModelCode: 'default',
+        defaultEffort: DEFAULT_EFFORT,
+        env,
+        resolveModel,
+        ...(contextModelFor ? { contextModelFor } : {}),
+    };
+}
+
+/**
+ * Resolve a profile environment into the model catalog a provider entry advertises.
+ *
+ * This mirrors the provider-family order of {@link resolveHappyHarnessRuntime} but never loads a
+ * credential or opens a provider session, so a directory refresh cannot prompt for a login or
+ * write auth material. Availability itself is decided by {@link detectHappyHarnessEnvSupport}.
+ */
+export async function resolveHappyHarnessCatalogRuntime(
+    sourceEnv: NodeJS.ProcessEnv = process.env,
+    options?: HappyHarnessRuntimeOptions,
+): Promise<HappyHarnessCatalogRuntime> {
+    const env = await environmentWithClaudeSettings(sourceEnv, options);
+    const wantsOpenAICompatible = hasEnvFamily(env, ['OPENAI_COMPATIBLE_']);
+    const wantsClaude = hasEnvFamily(env, ['ANTHROPIC_', 'CLAUDE_CODE_']);
+    const wantsCodex = hasEnvFamily(env, ['OPENAI_', 'CODEX_', 'AZURE_OPENAI_']);
+    const wantsTogether = hasEnvFamily(env, ['TOGETHER_']);
+    const wantsGrok = hasEnvFamily(env, ['XAI_', 'GROK_']);
+
+    if (wantsOpenAICompatible) {
+        const model = nonEmpty(env.OPENAI_COMPATIBLE_MODEL);
+        if (!model) throw new Error('The OpenAI-compatible profile has no model.');
+        return openAICompatibleCatalogRuntime(env, [DEFAULT_MODEL_OPTION], () => model);
+    }
+
+    if (wantsClaude) {
+        const baseUrl = nonEmpty(env.ANTHROPIC_BASE_URL) ?? nonEmpty(env.DEEPSEEK_BASE_URL);
+        const deepSeekEndpointUrl = isDeepSeekHost(baseUrl)
+            ? deepSeekEndpoint(nonEmpty(env.DEEPSEEK_BASE_URL) ?? baseUrl)
+            : undefined;
+        const deepSeekKey = nonEmpty(env.DEEPSEEK_API_KEY)
+            ?? nonEmpty(env.ANTHROPIC_AUTH_TOKEN)
+            ?? nonEmpty(env.ANTHROPIC_API_KEY);
+        if (deepSeekEndpointUrl && deepSeekKey) {
+            const contextModelFor = (requested?: string | null): string => {
+                const raw = claudeModelForEnv(env, requested);
+                return raw === DEFAULT_CLAUDE_MODEL ? 'deepseek-reasoner' : raw;
+            };
+            const resolveModel = (requested?: string | null): string => deepSeekModel(contextModelFor(requested));
+            return openAICompatibleCatalogRuntime(env, CLAUDE_MODEL_OPTIONS, resolveModel, contextModelFor);
+        }
+        const model = claudeModelForEnv(env, 'default');
+        return {
+            kind: 'claude',
+            model,
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+            defaultEffort: DEFAULT_EFFORT,
+            env,
+        };
+    }
+
+    if (wantsCodex) {
+        const defaultModelCode = codexDefaultModelCode(env);
+        return {
+            kind: 'codex',
+            model: codexModelForEnv(env, defaultModelCode),
+            modelOptions: codexModelOptionsForApp(),
+            defaultModelCode,
+            defaultEffort: DEFAULT_EFFORT,
+            env,
+        };
+    }
+
+    if (wantsTogether) {
+        const model = nonEmpty(env.TOGETHER_MODEL);
+        if (!model) throw new Error('The Together profile has no model.');
+        return openAICompatibleCatalogRuntime(env, [DEFAULT_MODEL_OPTION], () => model);
+    }
+
+    if (wantsGrok) {
+        const model = nonEmpty(env.GROK_MODEL)
+            ?? nonEmpty(env.XAI_MODEL)
+            ?? DEFAULT_GROK_MODEL;
+        return {
+            kind: 'grok',
+            model,
+            modelOptions: grokModelOptions(model),
+            defaultModelCode: model,
+            defaultEffort: DEFAULT_EFFORT,
+            env,
+        };
+    }
+
+    const deepSeekKey = nonEmpty(env.DEEPSEEK_API_KEY) ?? nonEmpty(env.DEEPSEEK_AUTH_TOKEN);
+    if (deepSeekKey) {
+        const rawModel = nonEmpty(env.DEEPSEEK_MODEL) ?? 'deepseek-reasoner';
+        const model = deepSeekModel(rawModel);
+        return openAICompatibleCatalogRuntime(
+            env,
+            [DEFAULT_MODEL_OPTION],
+            () => model,
+            () => rawModel,
+        );
+    }
+
+    throw new Error('Profile has no Happy Agent runtime.');
+}
+
 export type HappyHarnessEnvSupport =
     | { supported: true; kind: HappyHarnessKind }
     | { supported: false; reason: string; missing?: string[]; suggestedHarness?: 'agy' };

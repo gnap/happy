@@ -239,6 +239,11 @@ export const MessageMetaSchema = z.object({
   cursorCompactTurn: z.boolean().optional(), // Internal scheduler: run one interactive cursor-agent /compress turn
   permissionMode: z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'read-only', 'safe-yolo', 'yolo', 'ask', 'force']).optional(), // Permission mode for this message
   model: z.string().nullable().optional(), // Model name for this message (null = reset)
+  /** Canonical provider entry id for this message (for example happy-profile:<id>). */
+  providerId: z.string().nullable().optional(),
+  /** Legacy alias emitted by older App builds; read as a fallback for providerId. */
+  modelProviderId: z.string().nullable().optional(),
+  serviceTier: z.string().nullable().optional(), // Provider service tier for this message
   effort: z.string().nullable().optional(), // Thinking/reasoning effort for this message (null = reset)
   maxMode: z.boolean().optional(), // Cursor max mode for this message (cli-config.json snapshot at spawn)
   environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars (${VAR} expanded at spawn), applied only when profileId changes
@@ -345,6 +350,7 @@ export type Metadata = {
   // `code` = protocol value ID, `value` = human label
   models?: Array<{ code: string; value: string; description?: string | null; contextTokens?: number }>,
   currentModelCode?: string,
+  currentModelProviderId?: string,
   currentSmartProfileId?: string | null,
   /** Cursor max mode (cli-config.json); synced from App message meta or CLI flags. */
   currentMaxMode?: boolean,
@@ -501,6 +507,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
   const {
     models,
     currentModelCode,
+    currentModelProviderId,
     currentSmartProfileId,
     currentMaxMode,
     operatingModes,
@@ -542,6 +549,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
   return {
     ...(models !== undefined ? { models } : {}),
     ...(currentModelCode !== undefined ? { currentModelCode } : {}),
+    ...(currentModelProviderId !== undefined ? { currentModelProviderId } : {}),
     ...(currentSmartProfileId !== undefined ? { currentSmartProfileId } : {}),
     ...(currentMaxMode !== undefined ? { currentMaxMode } : {}),
     ...(operatingModes !== undefined ? { operatingModes } : {}),

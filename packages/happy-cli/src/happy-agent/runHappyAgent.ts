@@ -19,7 +19,7 @@ import {
     type AnyAgentTool,
 } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
-import type { ProviderUsage, SessionContext, SessionInputBlock, SessionSystemMessage } from '@slopus/happy-providers';
+import type { ProviderUsage, SessionContext, SessionInputBlock, SessionReasoningEffort, SessionSystemMessage } from '@slopus/happy-providers';
 import {
     createEnvelope,
     type AgentWireContextUsage,
@@ -29,6 +29,7 @@ import {
     type AgentWireMode,
     type AgentWireRun,
     type AgentWireSlashCommand,
+    type SessionConfigurationChange,
     type SessionEnvelope,
 } from '@slopus/happy-wire';
 import { agentPermissionMode, defineAgentTool } from '@slopus/happy-agent-base';
@@ -39,7 +40,7 @@ import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessag
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
-import { forwardAgentApiEventToDaemon, forwardProviderUsageToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, selectDaemonSmartProfileDetailed, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, forwardProviderUsageToDaemon, listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, selectDaemonSmartProfileDetailed, startUnixSocketClient, type DaemonProfileSummary } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
@@ -51,13 +52,16 @@ import { Credentials, readSettings, removeSessionPidFile, writeSessionPidFile, t
 import { initializeSandbox } from '@/sandbox/manager';
 import { logger } from '@/ui/logger';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
-import { applyProfileEnvToProcess, initialProfileIdFromEnv, isolatedProfileEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, INITIAL_SMART_PROFILE_ENV, initialProfileIdFromEnv, initialSmartProfileIdFromEnv, isolatedProfileEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
 import { applyChildNetworkProxyPolicy } from '@/utils/networkProxy';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 
 import {
+    HAPPY_AGENT_EFFORT_LEVELS,
     HAPPY_AGENT_PROVIDER_ID,
+    detectHappyHarnessEnvSupport,
     normalizeHappyAgentEffort,
+    resolveHappyHarnessCatalogRuntime,
     resolveHappyHarnessRuntime,
     type HappyHarnessRuntimeConfig,
 } from './harnessEnv';
@@ -88,6 +92,28 @@ import { goalPromptFor, goalToActiveGoal, parseHappyGoalCommand, type HappyHarne
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import { buildHappyHarnessDaemonConfig, HappyHarnessConfigPatchStore } from './daemonConfig';
+import {
+    areHappyHarnessRoutesCompatible,
+    buildSmartProfileCatalogInputs,
+    classifyHappyHarnessProviderId,
+    happyCredentialRevision,
+    happyProfileProviderId,
+    happyRouteCompatibilityIdentity,
+    happySmartProfileProviderId,
+    isHappyHarnessMultiProviderEnabled,
+    providerCompatibilityForKind,
+    providerKindFromCompatibility,
+    type HappyHarnessProfileCatalogInput,
+    type HappyHarnessProviderCapability,
+    type HappyHarnessSmartProfileCatalogInput,
+} from './providerCatalog';
+import {
+    buildHandoffContext,
+    createConversationHistory,
+    HANDOFF_TOTAL_CHAR_BUDGET,
+    type HandoffKind,
+    type HistoryExcerpt,
+} from './conversationHistory';
 import {
     HappyHarnessProcessRegistry,
     type AgentApiBackgroundProcess,
@@ -386,6 +412,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         ...baseMetadata,
         models: metadataModelOptions(runtime),
         currentModelCode: initialModelCode,
+        currentModelProviderId: HAPPY_AGENT_PROVIDER_ID,
         sessionModel: modelLabel(initialModel),
         operatingModes: [...HAPPY_AGENT_OPERATING_MODES],
         currentOperatingModeCode: DEFAULT_HAPPY_AGENT_OPERATING_MODE,
@@ -480,8 +507,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let userMessageHandler: ((message: UserMessage) => void) | null = null;
     let agentApiHandler: ((request: AgentApiRequest) => Promise<AgentApiResponse>) | null = null;
     let agentApiEvents: HappyHarnessAgentApiEventProducer | null = null;
-    let vaultProfileSummaries: { id: string; name: string }[] = [];
+    let vaultProfileSummaries: DaemonProfileSummary[] = [];
     let noticedProfileSignature: string | null = null;
+    const multiProviderEnabled = isHappyHarnessMultiProviderEnabled(process.env);
+    let providerCatalogProfiles: HappyHarnessProfileCatalogInput[] = [];
+    let providerCatalogSmartProfiles: HappyHarnessSmartProfileCatalogInput[] = [];
+    let providerCatalogSignature: string | null = null;
+    const providerCatalogCapabilities: HappyHarnessProviderCapability[] = multiProviderEnabled
+        ? ['route-switch', 'context-handoff', 'read-history']
+        : [];
     let pendingProfileNotice: SessionSystemMessage | null = null;
     let lastCreateAgentDescription = '';
     const lanSocketRef: { stop: (() => void) | null } = { stop: null };
@@ -515,13 +549,70 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
     };
 
+    const buildProviderCatalogProfiles = async (): Promise<HappyHarnessProfileCatalogInput[]> => {
+        const inputs: HappyHarnessProfileCatalogInput[] = [];
+        for (const profile of vaultProfileSummaries) {
+            const providerKind = providerKindFromCompatibility(profile.compatibility);
+            if (profile.id === currentProfileId) {
+                inputs.push({ id: profile.id, name: profile.name, runtime });
+                continue;
+            }
+            const resolved = await resolveDaemonProfile(profile.id);
+            if (!resolved) {
+                inputs.push({
+                    id: profile.id,
+                    name: profile.name,
+                    providerKind,
+                    unavailableReason: 'Profile is not available from the daemon vault.',
+                });
+                continue;
+            }
+            const profileEnv: NodeJS.ProcessEnv = { ...resolved.environmentVariables };
+            if (resolved.proxyRoute && !Object.prototype.hasOwnProperty.call(profileEnv, 'HAPPY_PROXY_ROUTE')) {
+                profileEnv.HAPPY_PROXY_ROUTE = resolved.proxyRoute;
+            }
+            const profileEnvKeys = Object.keys(resolved.environmentVariables);
+            const support = await detectHappyHarnessEnvSupport(profileEnv, {
+                profileEnvKeys,
+                probeLocalClaudeLogin: false,
+            });
+            if (!support.supported) {
+                inputs.push({
+                    id: profile.id,
+                    name: profile.name,
+                    providerKind,
+                    unavailableReason: support.reason,
+                });
+                continue;
+            }
+            try {
+                const catalogRuntime = await resolveHappyHarnessCatalogRuntime(profileEnv, {
+                    profileEnvKeys,
+                    happyHomeDir: configuration.happyHomeDir,
+                    sessionKey: sessionTag,
+                });
+                inputs.push({ id: profile.id, name: profile.name, runtime: catalogRuntime });
+            } catch (error) {
+                inputs.push({
+                    id: profile.id,
+                    name: profile.name,
+                    providerKind,
+                    unavailableReason: errorMessage(error),
+                });
+            }
+        }
+        return inputs;
+    };
+
     const refreshVaultProfiles = async (): Promise<void> => {
         try {
             const profiles = await listDaemonProfiles();
             if (profiles) {
-                vaultProfileSummaries = profiles.map((profile) => ({ id: profile.id, name: profile.name }));
+                vaultProfileSummaries = profiles;
                 logger.debug(`[happy-agent] vault profiles refreshed: ${vaultProfileSummaries.map((profile) => `${profile.id.slice(0, 8)} (${profile.name})`).join(', ')}`);
-                const signature = vaultProfileSummaries.map((profile) => `${profile.id}:${profile.name}`).join('\n');
+                const signature = vaultProfileSummaries
+                    .map((profile) => `${profile.id}:${profile.name}:${JSON.stringify(profile.compatibility ?? {})}`)
+                    .join('\n');
                 if (signature !== noticedProfileSignature) {
                     noticedProfileSignature = signature;
                     pendingProfileNotice = {
@@ -537,11 +628,26 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         }],
                     };
                 }
+                if (multiProviderEnabled) {
+                    const catalogSignature = `${currentProfileId ?? ''}\n${signature}`;
+                    if (catalogSignature !== providerCatalogSignature) {
+                        providerCatalogSignature = catalogSignature;
+                        providerCatalogProfiles = await buildProviderCatalogProfiles();
+                        providerCatalogSmartProfiles = buildSmartProfileCatalogInputs(providerCatalogProfiles);
+                    }
+                }
             }
         } catch (error) {
             logger.debug('[happy-agent] could not list vault profiles:', error);
         }
     };
+
+    const conversationHistory = createConversationHistory(async () => readLegacyAgentProjectionEntries({
+        tag: sessionTag,
+        site: settings.machineId,
+        encryptionKey: session.sessionEncryptionKey,
+        encryptionVariant: opts.credentials.encryption.type === 'dataKey' ? 'dataKey' : 'legacy',
+    }));
 
     const sendLocalNotice = (text: string) => {
         sendEnvelopes([createEnvelope('agent', { t: 'service', text })]);
@@ -737,7 +843,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         messageId: string,
         modelCode: string,
         modelLabelValue?: string,
+        providerId?: string,
+        mutationId?: string,
     ): Promise<void> => {
+        if (multiProviderSwitchHandler) {
+            await multiProviderSwitchHandler(messageId, providerId ?? '', modelCode, modelLabelValue, mutationId);
+            return;
+        }
         const resolutionModel = modelLabelValue && modelLabelValue.length > 0 ? modelLabelValue : modelCode;
         await applyFailureResolution(session, {
             messageId,
@@ -756,6 +868,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             void session.updateMetadata((currentMetadata) => ({
                 ...currentMetadata,
                 currentModelCode: selected,
+                currentModelProviderId: currentProviderId,
                 sessionModel: modelLabel(requestedModel),
             })).catch((error) => logger.debug('[happy-agent] switch metadata update failed:', error));
         }
@@ -784,7 +897,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (!resolution || resolution.action !== 'switched') throw new Error('Invalid switch request');
             const raw = params as Record<string, unknown>;
             const modelCode = typeof raw.modelCode === 'string' ? raw.modelCode.trim() : '';
-            await switchFailedTurnForMessage(resolution.messageId, modelCode, resolution.model);
+            const providerId = typeof raw.providerId === 'string' ? raw.providerId.trim() : '';
+            const mutationId = typeof raw.mutationId === 'string' && raw.mutationId.trim().length > 0
+                ? raw.mutationId.trim()
+                : undefined;
+            await switchFailedTurnForMessage(resolution.messageId, modelCode, resolution.model, providerId, mutationId);
             return { success: true };
         });
         registerKillSessionHandler(target.rpcHandlerManager, async () => {
@@ -1168,7 +1285,61 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     modelId: scope.agent.model,
                 }));
             },
-            messageAccepted: (_hookCtx, _scope, accepted) => {
+            modelChanged: async (_hookCtx, scope, change) => {
+                if (!change.wasReset) return undefined;
+                if (scope.agent.id !== mainAgentId) return undefined;
+                // The first message after agent creation moves from the default null profile to
+                // the session's real route profile; there is no conversation to hand off. Only an
+                // actual planned switch or a context overflow should inject handoff history.
+                if (!pendingHandoffSpec && change.reason !== 'context_overflow') return undefined;
+                const spec = pendingHandoffSpec;
+                pendingHandoffSpec = null;
+                const kind: HandoffKind = change.reason === 'context_overflow'
+                    ? 'context-reset'
+                    : spec?.kind ?? 'model-switch';
+                let excerpt: HistoryExcerpt = {
+                    text: '',
+                    messageCount: 0,
+                    firstAt: null,
+                    lastAt: null,
+                    head: [],
+                    recent: [],
+                };
+                try {
+                    excerpt = await conversationHistory.readExcerpt(
+                        scope.agent.id,
+                        Math.max(2_000, HANDOFF_TOTAL_CHAR_BUDGET - 2_000),
+                        { excludeMessageIds: spec?.excludeMessageIds ?? [] },
+                    );
+                } catch (error) {
+                    logger.debug('[happy-agent] handoff history excerpt failed; using minimal handoff:', error);
+                }
+                const fromRoute = {
+                    providerId: change.previousProvider,
+                    providerType: providers.typeOf(change.previousProvider),
+                    modelId: change.previousModel,
+                };
+                const toRoute = {
+                    providerId: change.provider,
+                    providerType: providers.typeOf(change.provider),
+                    modelId: change.model,
+                };
+                const text = buildHandoffContext({
+                    kind,
+                    from: fromRoute,
+                    to: toRoute,
+                    excerpt,
+                });
+                pendingContextResetNotice = kind === 'context-reset'
+                    ? 'Context was reset after it exceeded the model limit. Durable history was handed off to the fresh context.'
+                    : 'Provider context was reset. Durable conversation history was handed off to the new provider.';
+                logger.debug(`[happy-agent] modelChanged reset=${kind} from=${fromRoute.providerId}/${fromRoute.providerType}/${fromRoute.modelId} to=${toRoute.providerId}/${toRoute.providerType}/${toRoute.modelId} handoffChars=${text.length}`);
+                return {
+                    role: 'system',
+                    content: [{ type: 'text', text }],
+                };
+            },
+            messageAccepted: (_hookCtx, scope, accepted) => {
                 const apiMessageId = accepted.metadata?.happyAgentMessageId;
                 if (typeof apiMessageId === 'string' && apiMessageId.length > 0) {
                     agentApiEvents?.onUserMessageAccepted(apiMessageId);
@@ -1179,6 +1350,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }
                 if (accepted.metadata?.inboxTurn === true) {
                     inboxScheduler?.markAccepted();
+                }
+                if (pendingContextResetNotice && scope.agent.id === mainAgentId) {
+                    const notice = pendingContextResetNotice;
+                    pendingContextResetNotice = null;
+                    sendEnvelopes([createEnvelope('agent', { t: 'service', text: notice })]);
                 }
             },
             beforeTurn: async (_hookCtx, scope) => {
@@ -1356,6 +1532,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         },
                     ));
                     if (route.main) {
+                        if (pendingContextResetNotice) {
+                            const notice = pendingContextResetNotice;
+                            pendingContextResetNotice = null;
+                            sendEnvelopes([createEnvelope('agent', { t: 'service', text: notice })]);
+                        }
                         if (activeGoal?.status === 'pending') {
                             activeGoal = {
                                 ...activeGoal,
@@ -1879,6 +2060,53 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return value.isError;
         },
     });
+    const readAgentHistoryTool = defineAgentTool({
+        name: 'read_agent_history',
+        description: 'Search or page through the durable public conversation history for this session. Use this when a provider-switch handoff excerpt is insufficient or when you need to inspect earlier user/agent messages and tool summaries.',
+        parameters: Type.Object({
+            query: Type.Optional(Type.String({ description: 'Case-insensitive text to search for in the durable history.' })),
+            cursor: Type.Optional(Type.String({ description: 'Opaque page cursor returned by a previous read_agent_history call.' })),
+            limit: Type.Optional(Type.Number({ minimum: 1, maximum: 100, description: 'Maximum number of history messages to return (default 20).' })),
+        }),
+        returnType: Type.Object({
+            text: Type.String(),
+            nextCursor: Type.Optional(Type.String()),
+            total: Type.Optional(Type.Number()),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(_ctx, args) {
+            const agentId = mainAgentId ?? session.sessionId;
+            try {
+                const query = args.query?.trim() ?? '';
+                if (query.length > 0) {
+                    const result = await conversationHistory.search(agentId, query, args.limit);
+                    return {
+                        text: result.matches.length === 0
+                            ? `No history messages matched "${query}".`
+                            : result.matches.map((match) =>
+                                `[${new Date(match.message.createdAt).toISOString()} ${match.message.role} ${match.message.id}] ${match.snippet}`
+                            ).join('\n\n'),
+                        total: result.total,
+                    };
+                }
+                const page = await conversationHistory.readPage(agentId, args.cursor, args.limit);
+                return {
+                    text: page.messages.length === 0
+                        ? 'No durable conversation history is available.'
+                        : page.messages.map((message) =>
+                            `[${new Date(message.createdAt).toISOString()} ${message.role} ${message.id}]\n${message.text}`
+                        ).join('\n\n'),
+                    ...(page.nextCursor !== null ? { nextCursor: page.nextCursor } : {}),
+                    total: page.total,
+                };
+            } catch (error) {
+                return { text: `Could not read durable history: ${errorMessage(error)}` };
+            }
+        },
+        toLLM(value) {
+            return [{ type: 'text', text: value.nextCursor ? `${value.text}\n\nNext cursor: ${value.nextCursor}` : value.text }];
+        },
+    });
     const runtimeTools = createHappyHarnessRuntimeTools({
         ...(toolSandbox ? { sandbox: toolSandbox } : {}),
         happyHomeDir: configuration.happyHomeDir,
@@ -1931,7 +2159,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
     });
     for (const tools of Object.values(happyToolSets)) {
-        tools.push(createAgentTool, agentStatusTool, ...platformTools, ...runtimeTools, ...(mcpRuntime?.tools ?? []));
+        tools.push(createAgentTool, agentStatusTool, readAgentHistoryTool, ...platformTools, ...runtimeTools, ...(mcpRuntime?.tools ?? []));
     }
 
     let currentModelCode = runtime.defaultModelCode;
@@ -1941,10 +2169,34 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
     let currentProfileSignature = happyProfileSignature(process.env);
+    let currentProviderId = HAPPY_AGENT_PROVIDER_ID;
+    let currentAgentProviderId = HAPPY_AGENT_PROVIDER_ID;
+    let currentRouteIdentity = happyRouteCompatibilityIdentity(runtime.kind, runtime.env);
+    let currentCompatibility = providerCompatibilityForKind(runtime.kind);
+    let currentCredentialRevision = happyCredentialRevision(runtime.env);
+    let currentSmartProfileId: string | null = null;
+    let currentProfileName: string | undefined;
+    let currentServiceTier: string | null = null;
+    let pendingHandoffSpec: { kind: HandoffKind; excludeMessageIds: string[] } | null = null;
+    let pendingContextResetNotice: string | null = null;
+    let multiProviderSwitchHandler: ((messageId: string, providerId: string, modelId: string, modelLabel?: string, mutationId?: string) => Promise<void>) | null = null;
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
     let currentContextTokens: number | null = null;
     let currentDraft: AgentWireDraft | null = null;
+    const initialSmartProfileId = multiProviderEnabled ? initialSmartProfileIdFromEnv() : undefined;
+    if (initialSmartProfileId && (runtime.kind === 'claude' || runtime.kind === 'codex')) {
+        currentSmartProfileId = initialSmartProfileId.startsWith('happy-smart:')
+            ? initialSmartProfileId
+            : happySmartProfileProviderId(runtime.kind);
+        currentProviderId = currentSmartProfileId;
+    }
+    metadata.currentModelProviderId = currentProviderId;
+    daemonMetadata.currentModelProviderId = currentProviderId;
+    if (currentSmartProfileId) {
+        metadata.currentSmartProfileId = currentSmartProfileId;
+        daemonMetadata.currentSmartProfileId = currentSmartProfileId;
+    }
     /** Built-in + installed-skill commands, shared by bootstrap and legacy metadata. */
     let slashCatalog: AgentWireSlashCommand[] = [];
     try {
@@ -1973,19 +2225,658 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             contextTokens: currentContextTokens,
             contextWindow: currentContextWindow,
             modelId: mainReportedModel ?? currentModel,
-            providerId: HAPPY_AGENT_PROVIDER_ID,
+            providerId: currentProviderId,
         };
     };
     let messageDeliveryChain = Promise.resolve();
 
-    function currentMessageOptions() {
+    function currentAgentRequestProfile(): string {
+        return multiProviderEnabled ? currentRouteIdentity : currentProfileSignature;
+    }
+
+    function currentMessageOptions(): AgentBaseMessageOptions {
         return {
-            provider: HAPPY_AGENT_PROVIDER_ID,
+            provider: currentAgentProviderId,
             model: currentModel,
-            effort: currentEffort,
-            profile: currentProfileSignature,
+            effort: currentEffort as AgentBaseMessageOptions['effort'],
+            ...(currentServiceTier !== null ? { serviceTier: currentServiceTier } : {}),
+            profile: currentAgentRequestProfile(),
             ...(currentPermissionMode ? { permissionMode: currentPermissionMode } : {}),
         };
+    }
+
+    type MainRouteCompatibility = ReturnType<typeof providerCompatibilityForKind>;
+
+    type ResolvedMainRoute = {
+        readonly reportedProviderId: string;
+        readonly agentProviderId: string;
+        readonly profileId: string | null;
+        readonly profileName?: string;
+        readonly variables?: Record<string, string>;
+        readonly runtime: HappyHarnessRuntimeConfig;
+        readonly routeIdentity: string;
+        readonly compatibility: MainRouteCompatibility;
+        readonly credentialRevision: string;
+        readonly smartProfileId: string | null;
+        readonly source: 'legacy' | 'profile' | 'smart';
+    };
+
+    type ProfileRouteCacheEntry = {
+        readonly envSignature: string;
+        readonly profileId: string;
+        readonly profileName?: string;
+        readonly variables: Record<string, string>;
+        readonly runtime: HappyHarnessRuntimeConfig;
+        readonly routeIdentity: string;
+        readonly compatibility: MainRouteCompatibility;
+        readonly credentialRevision: string;
+        readonly providerId: string;
+    };
+
+    const profileRouteCache = new Map<string, ProfileRouteCacheEntry>();
+    let legacyEnvRouteCache: {
+        readonly envSignature: string;
+        readonly variables: Record<string, string>;
+        readonly runtime: HappyHarnessRuntimeConfig;
+        readonly routeIdentity: string;
+        readonly compatibility: MainRouteCompatibility;
+        readonly credentialRevision: string;
+    } | null = null;
+
+    function profileEnvSignature(variables: Record<string, string>): string {
+        const entries = Object.entries(variables).sort(([left], [right]) => left.localeCompare(right));
+        return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+    }
+
+    const registerCanonicalProfileProvider = (profileId: string, routeRuntime: HappyHarnessRuntimeConfig): void => {
+        const id = happyProfileProviderId(profileId);
+        if (providers.typeOf(id) !== null) providers.remove(id);
+        const source = routeRuntime.providerForModel
+            ? (selection: { model?: string }) => routeRuntime.providerForModel!(selection.model)
+            : routeRuntime.provider;
+        providers.add(id, source, routeRuntime.kind);
+    };
+
+    const resolveProfileRoute = async (
+        profileId: string,
+        options: {
+            resolved?: NonNullable<Awaited<ReturnType<typeof resolveDaemonProfile>>> | null;
+            fallbackEnv?: Record<string, string> | undefined;
+            preferFallback?: boolean;
+            reportedProviderId?: string;
+            smartProfileId?: string | null;
+            source?: 'profile' | 'smart';
+        } = {},
+    ): Promise<ResolvedMainRoute> => {
+        const fallback = options.fallbackEnv && Object.keys(options.fallbackEnv).length > 0
+            ? options.fallbackEnv
+            : undefined;
+        let resolved = options.resolved ?? null;
+        let variables: Record<string, string> | undefined;
+        if (options.preferFallback === true && fallback) {
+            variables = { ...fallback };
+        }
+        if (!variables) {
+            if (!resolved) resolved = await resolveDaemonProfile(profileId);
+            if (resolved) {
+                variables = { ...resolved.environmentVariables };
+                if (resolved.proxyRoute && !Object.prototype.hasOwnProperty.call(variables, 'HAPPY_PROXY_ROUTE')) {
+                    variables.HAPPY_PROXY_ROUTE = resolved.proxyRoute;
+                }
+            } else if (fallback) {
+                logger.debug(`[happy-agent] vault profile ${profileId} unavailable; using message profile env fallback`);
+                variables = { ...fallback };
+            }
+        }
+        if (!variables) {
+            throw new Error(`Profile "${profileId}" is not available from the daemon vault.`);
+        }
+        const envSignature = profileEnvSignature(variables);
+        const cached = profileRouteCache.get(profileId);
+        if (cached && cached.envSignature === envSignature) {
+            return {
+                reportedProviderId: options.reportedProviderId ?? cached.providerId,
+                agentProviderId: cached.providerId,
+                profileId,
+                ...(cached.profileName ? { profileName: cached.profileName } : {}),
+                variables: cached.variables,
+                runtime: cached.runtime,
+                routeIdentity: cached.routeIdentity,
+                compatibility: cached.compatibility,
+                credentialRevision: cached.credentialRevision,
+                smartProfileId: options.smartProfileId ?? null,
+                source: options.source ?? 'profile',
+            };
+        }
+        const profileVariables = { ...variables };
+        const profileHash = createHash('sha256').update(profileId).digest('hex').slice(0, 12);
+        const proxied = applyChildNetworkProxyPolicy(
+            isolatedProfileEnv(process.env, profileVariables),
+            profileVariables,
+            {
+                label: `${sessionTag}-profile-${profileHash}`,
+                ...(resolved?.proxyViaRelay !== undefined ? { viaRelay: resolved.proxyViaRelay } : {}),
+            },
+        );
+        await proxied.settled;
+        let routeRuntime: HappyHarnessRuntimeConfig;
+        try {
+            routeRuntime = await resolveHappyHarnessRuntime(proxied.env, {
+                profileEnvKeys: Object.keys(profileVariables),
+                happyHomeDir: configuration.happyHomeDir,
+                sessionKey: `${sessionTag}-profile-${profileHash}`,
+                ...codexAuthRuntimeOptions,
+                onAccountUsage: (usage) => forwardAccountUsage(profileId, usage),
+            });
+        } catch (error) {
+            throw new Error(`Profile "${profileId}" cannot run Happy Harness: ${errorMessage(error)}`);
+        }
+        registerCanonicalProfileProvider(profileId, routeRuntime);
+        const providerId = happyProfileProviderId(profileId);
+        const profileName = resolved?.name
+            ?? vaultProfileSummaries.find((profile) => profile.id === profileId)?.name
+            ?? profileId;
+        const entry: ProfileRouteCacheEntry = {
+            envSignature,
+            profileId,
+            profileName,
+            variables: profileVariables,
+            runtime: routeRuntime,
+            routeIdentity: happyRouteCompatibilityIdentity(routeRuntime.kind, routeRuntime.env),
+            compatibility: providerCompatibilityForKind(routeRuntime.kind),
+            credentialRevision: happyCredentialRevision(routeRuntime.env),
+            providerId,
+        };
+        profileRouteCache.set(profileId, entry);
+        return {
+            reportedProviderId: options.reportedProviderId ?? providerId,
+            agentProviderId: providerId,
+            profileId,
+            profileName,
+            variables: profileVariables,
+            runtime: routeRuntime,
+            routeIdentity: entry.routeIdentity,
+            compatibility: entry.compatibility,
+            credentialRevision: entry.credentialRevision,
+            smartProfileId: options.smartProfileId ?? null,
+            source: options.source ?? 'profile',
+        };
+    };
+
+    /**
+     * Resolve an environment-only switch from an older client that sends the profile env without a
+     * profile id. It keeps the legacy `happy` provider identity while still publishing a route
+     * identity so compatible edits share context and cross-family edits get a handoff.
+     */
+    const resolveLegacyEnvRoute = async (variables: Record<string, string>): Promise<ResolvedMainRoute> => {
+        const envSignature = profileEnvSignature(variables);
+        let cached = legacyEnvRouteCache?.envSignature === envSignature ? legacyEnvRouteCache : null;
+        if (!cached) {
+            const runtimeRoute = await resolveHappyHarnessRuntime(
+                mergeProfileIntoEnv(process.env, variables) as NodeJS.ProcessEnv,
+                {
+                    profileEnvKeys: Object.keys(variables),
+                    happyHomeDir: configuration.happyHomeDir,
+                    sessionKey: sessionTag,
+                    ...codexAuthRuntimeOptions,
+                    onAccountUsage: forwardCurrentAccountUsage,
+                },
+            );
+            registerHappyProvider(providers, runtimeRoute, true);
+            cached = {
+                envSignature,
+                variables: { ...variables },
+                runtime: runtimeRoute,
+                routeIdentity: happyRouteCompatibilityIdentity(runtimeRoute.kind, runtimeRoute.env),
+                compatibility: providerCompatibilityForKind(runtimeRoute.kind),
+                credentialRevision: happyCredentialRevision(runtimeRoute.env),
+            };
+            legacyEnvRouteCache = cached;
+        }
+        return {
+            reportedProviderId: HAPPY_AGENT_PROVIDER_ID,
+            agentProviderId: HAPPY_AGENT_PROVIDER_ID,
+            profileId: currentProfileId,
+            ...(currentProfileName ? { profileName: currentProfileName } : {}),
+            variables: cached.variables,
+            runtime: cached.runtime,
+            routeIdentity: cached.routeIdentity,
+            compatibility: cached.compatibility,
+            credentialRevision: cached.credentialRevision,
+            smartProfileId: null,
+            source: 'legacy',
+        };
+    };
+
+    const currentLegacyRoute = (overrides: {
+        profileId?: string | null;
+        smartProfileId?: string | null;
+        reportedProviderId?: string;
+        source?: 'legacy' | 'profile' | 'smart';
+    } = {}): ResolvedMainRoute => {
+        const smartProfileId = Object.prototype.hasOwnProperty.call(overrides, 'smartProfileId')
+            ? overrides.smartProfileId ?? null
+            : currentSmartProfileId;
+        return {
+            reportedProviderId: overrides.reportedProviderId ?? currentProviderId,
+            agentProviderId: currentAgentProviderId,
+            profileId: Object.prototype.hasOwnProperty.call(overrides, 'profileId')
+                ? overrides.profileId ?? null
+                : currentProfileId,
+            ...(currentProfileName ? { profileName: currentProfileName } : {}),
+            runtime,
+            routeIdentity: currentRouteIdentity,
+            compatibility: currentCompatibility,
+            credentialRevision: currentCredentialRevision,
+            smartProfileId,
+            source: overrides.source ?? (smartProfileId ? 'smart' : currentAgentProviderId === HAPPY_AGENT_PROVIDER_ID ? 'legacy' : 'profile'),
+        };
+    };
+
+    const resolveSmartMainRoute = async (
+        smartId: string,
+        tier: string | null,
+        currentMemberProfileId: string | null,
+        mode: 'human' | 'auto',
+    ): Promise<ResolvedMainRoute> => {
+        const normalizedSmartId = smartId.startsWith('happy-smart:')
+            ? smartId
+            : happySmartProfileProviderId(smartId);
+        const parsed = classifyHappyHarnessProviderId(normalizedSmartId);
+        if (parsed.kind !== 'smart_profile') {
+            throw new Error(`Smart Profile "${smartId}" is not available.`);
+        }
+        const reply = await selectDaemonSmartProfileDetailed({
+            groupId: normalizedSmartId,
+            harness: parsed.harness,
+            tier,
+            currentProfileId: currentMemberProfileId,
+            mode,
+        }).catch(() => null);
+        if (!reply) {
+            throw new Error('Smart Profile selection is unavailable (daemon did not answer).');
+        }
+        if (!reply.ok) {
+            throw new Error(reply.error || 'Smart Profile selection failed.');
+        }
+        return await resolveProfileRoute(reply.selection.profile.id, {
+            resolved: reply.selection.profile,
+            reportedProviderId: normalizedSmartId,
+            smartProfileId: normalizedSmartId,
+            source: 'smart',
+        });
+    };
+
+    const resolveRequestedRoute = async (input: {
+        providerId: string;
+        profileIdProvided: boolean;
+        requestedProfileId: string | null;
+        smartProfileId: string | null;
+        fallbackEnv?: Record<string, string> | undefined;
+        preferFallback?: boolean;
+        smartTier?: string | null;
+        smartMode?: 'human' | 'auto';
+    }): Promise<ResolvedMainRoute> => {
+        const providerId = input.providerId.trim();
+        const classified = providerId.length > 0 ? classifyHappyHarnessProviderId(providerId) : null;
+        if (classified?.kind === 'unknown') {
+            throw new Error(`Unknown provider "${providerId}".`);
+        }
+        if (classified?.kind === 'profile') {
+            // The canonical providerId names the target profile itself; a legacy profile env
+            // fallback on the message belongs to the session's old profile and must never be
+            // applied to a different account.
+            return await resolveProfileRoute(classified.profileId, {
+                reportedProviderId: classified.providerId,
+                source: 'profile',
+            });
+        }
+        if (classified?.kind === 'smart_profile') {
+            return await resolveSmartMainRoute(
+                classified.providerId,
+                input.smartTier ?? null,
+                currentProfileId,
+                input.smartMode ?? 'human',
+            );
+        }
+        if (input.smartProfileId) {
+            return await resolveSmartMainRoute(
+                input.smartProfileId,
+                input.smartTier ?? null,
+                currentProfileId,
+                input.smartMode ?? 'human',
+            );
+        }
+        if (input.profileIdProvided && input.requestedProfileId && input.requestedProfileId !== currentProfileId) {
+            try {
+                return await resolveProfileRoute(input.requestedProfileId, {
+                    fallbackEnv: input.fallbackEnv,
+                    preferFallback: input.preferFallback,
+                    source: 'profile',
+                });
+            } catch (error) {
+                // Older clients can name a profile before it reaches the daemon vault (or without
+                // any env fallback). Keep their session credentials and apply the profile label,
+                // matching the pre-provider-directory behavior instead of dropping the message.
+                logger.debug(`[happy-agent] profile ${input.requestedProfileId} could not be resolved; keeping current runtime: ${errorMessage(error)}`);
+                return currentLegacyRoute({
+                    profileId: input.requestedProfileId,
+                    smartProfileId: null,
+                    source: 'legacy',
+                });
+            }
+        }
+        if (input.profileIdProvided && input.requestedProfileId === null && currentProfileId !== null) {
+            return currentLegacyRoute({ profileId: null, smartProfileId: null, source: 'legacy' });
+        }
+        if (
+            currentProviderId !== HAPPY_AGENT_PROVIDER_ID
+            && input.requestedProfileId
+            && !currentSmartProfileId
+        ) {
+            return await resolveProfileRoute(input.requestedProfileId, {
+                fallbackEnv: input.fallbackEnv,
+                preferFallback: input.preferFallback,
+                reportedProviderId: currentProviderId,
+                smartProfileId: null,
+                source: 'profile',
+            });
+        }
+        if (
+            currentProviderId !== HAPPY_AGENT_PROVIDER_ID
+            && input.requestedProfileId
+            && currentSmartProfileId
+        ) {
+            return await resolveSmartMainRoute(
+                currentSmartProfileId,
+                input.smartTier ?? null,
+                currentProfileId,
+                input.smartMode ?? 'human',
+            );
+        }
+        if (
+            !input.profileIdProvided
+            && input.fallbackEnv
+            && Object.keys(input.fallbackEnv).length > 0
+        ) {
+            return await resolveLegacyEnvRoute(input.fallbackEnv);
+        }
+        return currentLegacyRoute();
+    };
+
+    type AppliedMainRoute = {
+        readonly route: ResolvedMainRoute;
+        readonly modelCode: string;
+        readonly model: string;
+        readonly effort: string;
+        readonly permissionMode: AgentPermissionMode | undefined;
+        readonly serviceTier: string | null;
+        readonly configurationChanges: SessionConfigurationChange[];
+        readonly previousMode: AgentWireMode;
+        readonly nextMode: AgentWireMode;
+        readonly profileIdChanged: boolean;
+        readonly modelChanged: boolean;
+        readonly modelCodeChanged: boolean;
+        readonly routeChanged: boolean;
+        readonly resetExpected: boolean;
+        readonly handoffKind: HandoffKind | null;
+    };
+
+    const applyMainRoute = async (
+        route: ResolvedMainRoute,
+        input: {
+            model?: string | null;
+            effort?: string | null;
+            serviceTier?: string | null;
+            permissionMode?: AgentPermissionMode;
+            excludeMessageIds?: string[];
+        } = {},
+    ): Promise<AppliedMainRoute> => {
+        const previousProfileId = currentProfileId;
+        const previousProviderId = currentProviderId;
+        const previousAgentProviderId = currentAgentProviderId;
+        const previousModel = currentModel;
+        const previousModelCode = currentModelCode;
+        const previousEffort = currentEffort;
+        const previousPermission = currentPermissionMode;
+        const previousServiceTier = currentServiceTier;
+        const previousMode: AgentWireMode = {
+            providerId: previousProviderId,
+            modelId: previousModel,
+            effort: previousEffort,
+            serviceTier: previousServiceTier,
+            permissionMode: previousPermission ?? 'auto',
+        };
+        const sameSelectedRoute = route.agentProviderId === previousAgentProviderId
+            && route.routeIdentity === currentRouteIdentity;
+        const modelCode = selectHappyModelCode(
+            route.runtime,
+            input.model ?? null,
+            sameSelectedRoute ? previousModelCode : currentModelCode,
+        );
+        const model = resolveHappyHarnessModel(route.runtime, modelCode);
+        const modelOption = route.runtime.models.find((candidate) => candidate.id === model)
+            ?? route.runtime.models[0];
+        const effortLevels = (modelOption?.effortLevels ?? HAPPY_AGENT_EFFORT_LEVELS).map(String);
+        const explicitEffort = normalizeHappyAgentEffort(input.effort ?? null);
+        const fallbackEffort = String(modelOption?.defaultEffort ?? route.runtime.defaultEffort);
+        // An explicit effort is already normalized by normalizeHappyAgentEffort; keep it for
+        // older clients that select a level even when a profile publishes a narrower fake model
+        // catalog. Only infer/retain a prior level when the message did not name one.
+        const effort = explicitEffort
+            ?? (previousEffort && effortLevels.includes(previousEffort) ? previousEffort : fallbackEffort);
+        const permissionMode = input.permissionMode ?? previousPermission;
+        const serviceTier = input.serviceTier !== undefined ? input.serviceTier : previousServiceTier;
+        const profileIdChanged = route.profileId !== previousProfileId;
+        const modelChanged = model !== previousModel;
+        const modelCodeChanged = modelCode !== previousModelCode;
+        const routeChanged = route.reportedProviderId !== previousProviderId
+            || route.agentProviderId !== previousAgentProviderId
+            || route.routeIdentity !== currentRouteIdentity
+            || profileIdChanged
+            || serviceTier !== previousServiceTier;
+        const selectionChanged = route.agentProviderId !== previousAgentProviderId || modelChanged;
+        const profileOptionChanged = route.routeIdentity !== currentRouteIdentity;
+        const compatible = areHappyHarnessRoutesCompatible(
+            { providerId: previousAgentProviderId, compatibility: currentCompatibility, modelId: previousModel },
+            { providerId: route.agentProviderId, compatibility: route.compatibility, modelId: model },
+        );
+        const resetExpected = profileOptionChanged || (selectionChanged && !compatible);
+        const handoffKind: HandoffKind | null = resetExpected
+            ? (route.compatibility !== currentCompatibility || !compatible ? 'model-switch' : 'profile-reset')
+            : null;
+        const configurationChanges: SessionConfigurationChange[] = [];
+        if (route.reportedProviderId !== previousProviderId) {
+            configurationChanges.push({
+                field: 'provider',
+                before: previousProviderId,
+                after: route.reportedProviderId,
+            });
+        }
+        if (profileIdChanged) {
+            configurationChanges.push({
+                field: 'profile',
+                before: previousProfileId ?? '',
+                after: route.profileId ?? '',
+            });
+        }
+        if (modelChanged) {
+            configurationChanges.push({
+                field: 'model',
+                before: modelLabel(previousModel),
+                after: modelLabel(model),
+            });
+        }
+        if (effort !== previousEffort) {
+            configurationChanges.push({
+                field: 'effort',
+                before: effortLabel(previousEffort),
+                after: effortLabel(effort),
+            });
+        }
+        const previousPermissionKey = previousPermission ?? 'auto';
+        const nextPermissionKey = permissionMode ?? previousPermission ?? 'auto';
+        if (nextPermissionKey !== previousPermissionKey) {
+            configurationChanges.push({
+                field: 'permissions',
+                before: toAppPermissionMode(previousPermissionKey),
+                after: toAppPermissionMode(nextPermissionKey),
+            });
+        }
+        if (route.variables) {
+            applyProfileEnvToProcess(route.variables, { expanded: true });
+            process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(route.variables).join(',');
+        }
+        if (route.profileId) process.env.HAPPY_INITIAL_PROFILE_ID = route.profileId;
+        else delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        if (route.smartProfileId) process.env[INITIAL_SMART_PROFILE_ENV] = route.smartProfileId;
+        else delete process.env[INITIAL_SMART_PROFILE_ENV];
+        currentProfileSignature = happyProfileSignature(process.env);
+        currentProviderId = route.reportedProviderId;
+        currentAgentProviderId = route.agentProviderId;
+        currentProfileId = route.profileId;
+        currentProfileName = route.profileName;
+        runtime = route.runtime;
+        currentRouteIdentity = route.routeIdentity;
+        currentCompatibility = route.compatibility;
+        currentCredentialRevision = route.credentialRevision;
+        currentSmartProfileId = route.smartProfileId;
+        currentModelCode = modelCode;
+        currentModel = model;
+        currentEffort = effort as SessionReasoningEffort;
+        if (permissionMode !== undefined) currentPermissionMode = permissionMode;
+        currentServiceTier = serviceTier;
+        if (modelChanged || modelCodeChanged || profileIdChanged || routeChanged) {
+            mainReportedModel = undefined;
+        }
+        currentContextWindow = contextWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+        currentAutoCompactWindow = autoCompactWindowForRuntimeModel(runtime, currentModelCode, currentModel);
+        pendingHandoffSpec = resetExpected
+            ? {
+                kind: handoffKind ?? 'model-switch',
+                excludeMessageIds: (input.excludeMessageIds ?? []).filter((id) => id.length > 0),
+            }
+            : null;
+        const nextMode: AgentWireMode = {
+            providerId: currentProviderId,
+            modelId: currentModel,
+            effort: currentEffort,
+            serviceTier: currentServiceTier,
+            permissionMode: currentPermissionMode ?? 'auto',
+        };
+        metadata.profileId = currentProfileId;
+        daemonMetadata.profileId = currentProfileId;
+        metadata.currentModelProviderId = currentProviderId;
+        daemonMetadata.currentModelProviderId = currentProviderId;
+        metadata.currentSmartProfileId = currentSmartProfileId;
+        daemonMetadata.currentSmartProfileId = currentSmartProfileId;
+        const thoughtLevels = runtime.models[0]?.effortLevels.map((level) => ({
+            code: level,
+            value: effortLabel(level),
+        })) ?? [];
+        const nextModels = metadataModelOptions(runtime);
+        void session.updateMetadata((currentMetadata) => ({
+            ...currentMetadata,
+            ...(profileIdChanged || modelOptionsChanged(currentMetadata.models, nextModels) ? {
+                models: nextModels,
+                ...(thoughtLevels.length > 0 ? { thoughtLevels } : {}),
+            } : {}),
+            currentModelCode: currentModelCode,
+            currentModelProviderId: currentProviderId,
+            currentSmartProfileId: currentSmartProfileId,
+            ...(modelChanged || modelCodeChanged || profileIdChanged || routeChanged
+                ? { sessionModel: modelLabel(currentModel) }
+                : {}),
+            currentThoughtLevelCode: currentEffort,
+            profileId: currentProfileId,
+            currentOperatingModeCode: toAppPermissionMode((currentPermissionMode ?? 'auto') as AgentPermissionMode),
+        })).catch((error) => logger.debug('[happy-agent] metadata update failed:', error));
+        if (profileIdChanged) {
+            reportSessionToDaemon(session.sessionId);
+        }
+        agentApiEvents?.onAgentUpdated({ mode: nextMode });
+        return {
+            route,
+            modelCode,
+            model,
+            effort,
+            permissionMode: currentPermissionMode,
+            serviceTier,
+            configurationChanges,
+            previousMode,
+            nextMode,
+            profileIdChanged,
+            modelChanged,
+            modelCodeChanged,
+            routeChanged,
+            resetExpected,
+            handoffKind,
+        };
+    };
+
+    const switchInFlight = new Map<string, Promise<void>>();
+    const completedSwitchMutations = new Set<string>();
+    const switchFailedTurnMultiProvider = async (
+        messageId: string,
+        providerId: string,
+        modelCode: string,
+        modelLabelValue?: string,
+        mutationId?: string,
+    ): Promise<void> => {
+        const mutationKey = mutationId && mutationId.length > 0 ? `mutation:${mutationId}` : '';
+        const key = mutationKey || `message:${messageId}:${providerId}:${modelCode}`;
+        if (completedSwitchMutations.has(key)) return;
+        const inflight = switchInFlight.get(key);
+        if (inflight) {
+            await inflight;
+            return;
+        }
+        const run = (async () => {
+            const targetModel = modelCode.trim();
+            const route = await resolveRequestedRoute({
+                providerId,
+                profileIdProvided: false,
+                requestedProfileId: currentProfileId,
+                smartProfileId: null,
+                smartTier: targetModel.length > 0 ? targetModel : null,
+                smartMode: 'human',
+            });
+            const applied = await applyMainRoute(route, {
+                model: targetModel.length > 0 ? targetModel : null,
+                effort: currentEffort,
+                serviceTier: currentServiceTier,
+                excludeMessageIds: [messageId],
+            });
+            const resolutionModel = modelLabelValue && modelLabelValue.length > 0
+                ? modelLabelValue
+                : targetModel.length > 0
+                    ? targetModel
+                    : applied.model;
+            await applyFailureResolution(session, {
+                messageId,
+                action: 'switched',
+                ...(resolutionModel.length > 0 ? { model: resolutionModel } : {}),
+            });
+            if (applied.configurationChanges.length > 0) {
+                sendEnvelopes(mapper.configuration(applied.configurationChanges));
+                agentApiEvents?.onConfiguration(session.sessionId, applied.previousMode, applied.nextMode);
+            }
+            if (!harnessAgent) throw new Error('Agent is not ready');
+            await harnessAgent.send(agentSystemCtx, {
+                role: 'system',
+                content: [{ type: 'text', text: 'The previous turn failed. Continue the request on the selected provider and model now.' }],
+            }, currentMessageOptions());
+            completedSwitchMutations.add(key);
+        })();
+        switchInFlight.set(key, run);
+        try {
+            await run;
+        } finally {
+            switchInFlight.delete(key);
+        }
+    };
+    if (multiProviderEnabled) {
+        multiProviderSwitchHandler = switchFailedTurnMultiProvider;
     }
 
     notifyBackgroundProcessExit = (process, output) => {
@@ -2144,6 +3035,71 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         if (blocks.length === 0) return;
 
+        if (multiProviderEnabled) {
+            const metaRecord = message.meta as (typeof message.meta & { appMessageId?: string }) | undefined;
+            const providerIdRaw = typeof metaRecord?.providerId === 'string' && metaRecord.providerId.trim().length > 0
+                ? metaRecord.providerId.trim()
+                : typeof metaRecord?.modelProviderId === 'string' && metaRecord.modelProviderId.trim().length > 0
+                    ? metaRecord.modelProviderId.trim()
+                    : '';
+            const profileIdProvided = metaRecord !== undefined
+                && Object.prototype.hasOwnProperty.call(metaRecord, 'profileId');
+            const requestedProfileId = profileIdProvided ? (metaRecord!.profileId ?? null) : currentProfileId;
+            const smartProfileId = typeof metaRecord?.smartProfileId === 'string' && metaRecord.smartProfileId.trim().length > 0
+                ? metaRecord.smartProfileId.trim()
+                : null;
+            const route = await resolveRequestedRoute({
+                providerId: providerIdRaw,
+                profileIdProvided,
+                requestedProfileId,
+                smartProfileId,
+                fallbackEnv: metaRecord?.environmentVariables,
+                preferFallback: metaRecord?.profileEnvFallback === true,
+                smartTier: metaRecord?.model ?? null,
+                smartMode: 'human',
+            });
+            const applied = await applyMainRoute(route, {
+                model: metaRecord?.model ?? null,
+                effort: metaRecord?.effort ?? null,
+                serviceTier: metaRecord?.serviceTier !== undefined ? metaRecord.serviceTier : undefined,
+                permissionMode: toAgentPermissionMode(metaRecord?.permissionMode),
+                excludeMessageIds: [
+                    message.localKey ?? '',
+                    metaRecord?.appMessageId ?? '',
+                ].filter((id) => id.length > 0),
+            });
+            const steering = (metaRecord as { steering?: boolean } | undefined)?.steering === true;
+            if (applied.configurationChanges.length > 0) {
+                sendEnvelopes(mapper.configuration(applied.configurationChanges));
+                agentApiEvents?.onConfiguration(session.sessionId, applied.previousMode, applied.nextMode);
+            }
+            const apiMessage = agentApiEvents?.onUserMessage(message, session.sessionId, {
+                delivery: steering ? 'steer' : 'queue',
+                mode: applied.nextMode,
+            });
+            if (compactCommand) {
+                if (mainAgentId !== undefined) {
+                    pendingCompactionTriggers.set(mainAgentId, 'manual');
+                    await harnessAgent.compact(agentSystemCtx).catch((error) => {
+                        logger.warn(`[happy-agent] compaction request failed: ${errorMessage(error)}`);
+                    });
+                }
+                return;
+            }
+            if (!harnessAgent) throw new Error('Agent is not ready');
+            const queued = { role: 'user' as const, content: blocks };
+            const deliveryOptions: AgentBaseMessageOptions = {
+                ...currentMessageOptions(),
+                ...(apiMessage ? { metadata: { happyAgentMessageId: apiMessage.id } } : {}),
+            };
+            if (steering && harnessAgent.active) {
+                await harnessAgent.steer(agentSystemCtx, queued, deliveryOptions);
+            } else {
+                await harnessAgent.send(agentSystemCtx, queued, deliveryOptions);
+            }
+            return;
+        }
+
         let profileChanged = false;
         const profileIdProvided = message.meta !== undefined
             && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
@@ -2262,10 +3218,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (permissionMode) currentPermissionMode = permissionMode;
         agentApiEvents?.onAgentUpdated({
             mode: {
-                providerId: HAPPY_AGENT_PROVIDER_ID,
+                providerId: currentProviderId,
                 modelId: currentModel,
                 effort: currentEffort,
-                serviceTier: null,
+                serviceTier: currentServiceTier,
                 permissionMode: currentPermissionMode ?? 'auto',
             },
         });
@@ -2281,6 +3237,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 ...(thoughtLevels.length > 0 ? { thoughtLevels } : {}),
             } : {}),
             currentModelCode: selectedModelCode,
+            currentModelProviderId: currentProviderId,
             ...(modelChanged || modelCodeChanged || profileChanged ? { sessionModel: modelLabel(requestedModel) } : {}),
             currentThoughtLevelCode: requestedEffort,
             ...(profileIdProvided ? { profileId: requestedProfileId } : {}),
@@ -2293,7 +3250,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
 
         const options = {
-            provider: HAPPY_AGENT_PROVIDER_ID,
+            provider: currentProviderId,
             model: requestedModel,
             effort: requestedEffort,
             profile: currentProfileSignature,
@@ -2302,10 +3259,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         const queued = { role: 'user' as const, content: blocks };
         const steering = (message.meta as { steering?: boolean } | undefined)?.steering === true;
         const messageMode: AgentWireMode = {
-            providerId: HAPPY_AGENT_PROVIDER_ID,
+            providerId: currentProviderId,
             modelId: currentModel,
             effort: currentEffort,
-            serviceTier: null,
+            serviceTier: currentServiceTier,
             permissionMode: currentPermissionMode ?? 'auto',
         };
         const apiMessage = agentApiEvents?.onUserMessage(message, session.sessionId, {
@@ -2418,10 +3375,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     };
     session.onUserMessage(userMessageHandler);
     const mainAgentMode = (): AgentWireMode => ({
-        providerId: HAPPY_AGENT_PROVIDER_ID,
+        providerId: currentProviderId,
         modelId: currentModel,
         effort: currentEffort,
-        serviceTier: null,
+        serviceTier: currentServiceTier,
         permissionMode: currentPermissionMode ?? 'auto',
     });
     const childAgentMode = (entry: ChildAgentEntry): AgentWireMode => ({
@@ -2445,7 +3402,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         await harnessAgent.compact(agentSystemCtx);
     };
     const configPatchStore = new HappyHarnessConfigPatchStore(
-        () => buildHappyHarnessDaemonConfig(runtime),
+        () => buildHappyHarnessDaemonConfig(runtime, {
+            includeProfiles: multiProviderEnabled,
+            activeProfileId: currentProfileId,
+            profiles: providerCatalogProfiles,
+            smartProfiles: providerCatalogSmartProfiles,
+            capabilities: providerCatalogCapabilities,
+        }),
     );
     const happyHarnessAgentApi = new HappyHarnessAgentApi({
         sessionId: () => session.sessionId,
@@ -2542,9 +3505,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (subagent !== undefined) throw new Error('Sub-agent retry is not available');
             await retryFailedTurnForMessage(messageId);
         },
-        switchAndContinue: async (messageId, _providerId, modelId, subagent, modelLabelValue) => {
+        switchAndContinue: async (messageId, providerId, modelId, subagent, modelLabelValue, mutationId) => {
             if (subagent !== undefined) throw new Error('Sub-agent model switch is not available');
-            await switchFailedTurnForMessage(messageId, modelId, modelLabelValue);
+            await switchFailedTurnForMessage(messageId, modelId, modelLabelValue, providerId, mutationId);
         },
         startCompaction,
         compact: async (subagent) => {
@@ -2556,6 +3519,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return await waitForCompactionStart(agentId, () => startCompaction(subagent));
         },
         getConfig: () => configPatchStore.current(),
+        capabilities: providerCatalogCapabilities,
         patchConfig: (patch) => {
             const outcome = configPatchStore.patch(patch);
             if (!outcome.ok) {

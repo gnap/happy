@@ -307,6 +307,7 @@ export function startUnixSocketServer(callbacks: {
                             clearTimeout(pending.timer);
                             const reason = msg.reason === 'absent' || msg.reason === 'conflict'
                                 || msg.reason === 'forbidden' || msg.reason === 'timeout'
+                                || msg.reason === 'unsupported'
                                 || msg.reason === 'invalid' || msg.reason === 'error'
                                 ? msg.reason
                                 : 'error';

@@ -1,6 +1,14 @@
+import type { ProviderModelCompatibilityType } from '@slopus/happy-providers';
 import type { HappyHarnessRuntimeConfig } from './harnessEnv';
 import { autoCompactWindowForModel, contextWindowForModel } from './modelContext';
 import { resolveHappyHarnessModel } from './modelTiers';
+import {
+    buildHappyHarnessProviderCatalog,
+    type HappyHarnessProfileCatalogInput,
+    type HappyHarnessProviderCapability,
+    type HappyHarnessProviderCatalogEntry,
+    type HappyHarnessSmartProfileCatalogInput,
+} from './providerCatalog';
 
 /**
  * The official Happy Agent daemon configuration response (`GET /v0/config`).
@@ -18,6 +26,8 @@ export type HappyHarnessDaemonConfig = {
         readonly permissionMode: 'read_only' | 'workspace_write' | 'auto' | 'full_access';
         readonly providerId: string;
     };
+    /** Capabilities supported by this daemon's provider directory. */
+    readonly capabilities: readonly HappyHarnessProviderCapability[];
     readonly features: {
         readonly crossWorkspace: boolean;
         readonly workflows: boolean;
@@ -76,6 +86,16 @@ export type HappyHarnessDaemonConfig = {
         }[];
         readonly name?: string;
         readonly type: string;
+        readonly harness?: string;
+        readonly compatibility?: ProviderModelCompatibilityType;
+        readonly profileId?: string;
+        readonly kind?: 'profile' | 'smart_profile';
+        readonly availability?: { readonly available: boolean; readonly reason?: string };
+        readonly capabilities?: readonly HappyHarnessProviderCapability[];
+        readonly legacyAliases?: readonly string[];
+        readonly memberProfileIds?: readonly string[];
+        readonly memberProviderIds?: readonly string[];
+        readonly strategy?: 'priority';
     }>;
     readonly settings: {
         readonly compactCompletedTurns: boolean;
@@ -172,6 +192,7 @@ export function emptyHappyHarnessDaemonConfig(): HappyHarnessDaemonConfigRespons
                 permissionMode: 'auto',
                 providerId: 'happy',
             },
+            capabilities: [],
             models: {},
             providers: {
                 happy: {
@@ -202,8 +223,46 @@ function runtimeDefaultEffort(runtime: HappyHarnessRuntimeConfig, modelId: strin
 /**
  * Project one resolved Happy Harness runtime into the official daemon config model catalog.
  */
+export type HappyHarnessDaemonConfigProjection = {
+    readonly includeProfiles?: boolean;
+    readonly activeProfileId?: string | null;
+    readonly profiles?: readonly HappyHarnessProfileCatalogInput[];
+    readonly smartProfiles?: readonly HappyHarnessSmartProfileCatalogInput[];
+    readonly capabilities?: readonly HappyHarnessProviderCapability[];
+};
+
+function daemonProviderFromCatalogEntry(
+    entry: HappyHarnessProviderCatalogEntry,
+): HappyHarnessDaemonConfig['providers'][string] {
+    return {
+        enabled: entry.availability.available,
+        models: entry.models.map((model) => ({
+            enabled: true,
+            id: model.id,
+            name: model.label,
+            efforts: model.supportedEfforts,
+            defaultEffort: model.defaultEffort,
+        })),
+        name: entry.name,
+        type: entry.providerType,
+        harness: entry.harness,
+        compatibility: entry.compatibility,
+        ...(entry.kind === 'smart_profile' ? { kind: 'smart_profile' as const } : { kind: 'profile' as const }),
+        ...('profileId' in entry && entry.profileId ? { profileId: entry.profileId } : {}),
+        availability: entry.availability,
+        capabilities: entry.capabilities,
+        ...(entry.legacyAliases && entry.legacyAliases.length > 0 ? { legacyAliases: entry.legacyAliases } : {}),
+        ...(entry.kind === 'smart_profile' ? {
+            memberProfileIds: entry.memberProfileIds,
+            memberProviderIds: entry.memberProviderIds,
+            strategy: entry.strategy,
+        } : {}),
+    };
+}
+
 export function buildHappyHarnessDaemonConfig(
     runtime: HappyHarnessRuntimeConfig,
+    projection?: HappyHarnessDaemonConfigProjection,
 ): HappyHarnessDaemonConfigResponse {
     const models: HappyHarnessDaemonConfig['models'] extends Record<string, infer T>
         ? Record<string, T>
@@ -249,6 +308,30 @@ export function buildHappyHarnessDaemonConfig(
 
     const defaultModelId = resolveHappyHarnessModel(runtime, runtime.defaultModelCode);
     const providerType = runtime.kind;
+    const catalog = buildHappyHarnessProviderCatalog({
+        activeRuntime: runtime,
+        activeProfileId: projection?.activeProfileId,
+        profiles: projection?.profiles,
+        smartProfiles: projection?.smartProfiles,
+        includeProfiles: projection?.includeProfiles === true,
+        capabilities: projection?.capabilities,
+    });
+    const providers: Record<string, HappyHarnessDaemonConfig['providers'][string]> = {
+        happy: {
+            enabled: true,
+            models: providerModels,
+            name: 'Happy Agent',
+            type: providerType,
+            harness: 'happy',
+            compatibility: catalog.byId.happy?.compatibility ?? providerType,
+            availability: { available: true },
+            capabilities: catalog.byId.happy?.capabilities ?? [],
+        },
+    };
+    for (const entry of catalog.entries) {
+        if (entry.id === 'happy') continue;
+        providers[entry.id] = daemonProviderFromCatalogEntry(entry);
+    }
     return {
         config: {
             ...emptyConfigBase(),
@@ -258,15 +341,9 @@ export function buildHappyHarnessDaemonConfig(
                 permissionMode: 'auto',
                 providerId: 'happy',
             },
+            capabilities: projection?.capabilities ? [...projection.capabilities] : [],
             models,
-            providers: {
-                happy: {
-                    enabled: true,
-                    models: providerModels,
-                    name: 'Happy Agent',
-                    type: providerType,
-                },
-            },
+            providers,
         },
     };
 }
