@@ -146,14 +146,18 @@ function asEndpoints(candidates: readonly Candidate[]): ChannelEndpoint[] {
  * neither — it is the machine saying where it is, which on a machine that is on its own network is
  * an address this device cannot use at all.
  */
-const answeredAt = (state: ChannelState, candidate: Candidate): boolean =>
-    // A socket that is up *now*, at that address. This is the only evidence that stays true as the
-    // network changes: a socket is continuously verified by its heartbeat, so it cannot go quietly
-    // stale, while "something answered there once" has no expiry at all — an address that answered
-    // an hour ago, on a network this device has since left, would keep a machine looking reachable
-    // here forever, which is exactly what it looked like.
-    state.daemonSockets[`${candidate.machineId}:${candidate.route}`]?.phase === 'live'
-    && state.daemonSockets[`${candidate.machineId}:${candidate.route}`]?.baseUrl === candidate.baseUrl;
+const answeredAt = (state: ChannelState, candidate: Candidate): boolean => {
+    const socket = state.daemonSockets[`${candidate.machineId}:${candidate.route}`];
+    if (socket?.phase === 'live' && socket.baseUrl === candidate.baseUrl) {
+        return true;
+    }
+    // A successful read proves the address just as a live socket does. A socket can be between
+    // reconnects (or its push transport can be down) while the daemon's HTTP route answers
+    // reads; without this, the channel resolver dropped those sessions onto the server even
+    // though the address had just answered. Health is re-armed on network moves so a stale
+    // proof does not survive the device leaving the network forever.
+    return state.candidateHealth[candidateKey(candidate.machineId, candidate.route, candidate.baseUrl)]?.phase === 'live';
+};
 
 const heldSocket = (state: ChannelState, machineId: string, route: SessionChannel): boolean =>
     Object.entries(state.daemonSockets).some(

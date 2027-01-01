@@ -171,6 +171,14 @@ describe('what the drivers say about a machine', () => {
             candidateHealth: { [candidateKey('machine-1', 'lan', LAN)]: { phase: 'live' as const, failures: 0, since: 0 } },
         };
         expect(machineOf(proven, 'lan')).toEqual({ reachable: true, alive: true });
+        // A successful LAN read proves the address even while its push socket is between
+        // reconnects and mDNS has not refreshed a sighting: the HTTP route just answered.
+        const readProven = {
+            lanEndpoints: { 'machine-1': { baseUrls: [LAN], at: 0 } },
+            candidateHealth: { [candidateKey('machine-1', 'lan', LAN)]: { phase: 'live' as const, failures: 0, since: 0 } },
+        };
+        expect(machineOf(readProven, 'lan')).toEqual({ reachable: true, alive: true });
+        expect(capableOf(readProven, 'lan')).toBe(true);
     });
 
     it('does not earn the channel glyph from an address the machine published', () => {
