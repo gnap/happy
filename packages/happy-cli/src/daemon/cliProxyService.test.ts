@@ -36,6 +36,11 @@ describe('CliProxyService', () => {
             enabled: false,
             baseUrl: `http://127.0.0.1:${CLI_PROXY_DEFAULT_PORT}`,
             listen: { host: '127.0.0.1', port: CLI_PROXY_DEFAULT_PORT },
+            endpoints: [
+                { id: 'anthropic', baseUrl: `http://127.0.0.1:${CLI_PROXY_DEFAULT_PORT}` },
+                { id: 'openai', baseUrl: `http://127.0.0.1:${CLI_PROXY_DEFAULT_PORT}/v1` },
+                { id: 'gemini', baseUrl: `http://127.0.0.1:${CLI_PROXY_DEFAULT_PORT}` },
+            ],
             apiKeys: [],
         });
         expect(service.providerRegistration()).toMatchObject({
@@ -62,9 +67,9 @@ describe('CliProxyService', () => {
         expect(created.success).toBe(true);
         expect(created.key).toMatchObject({ label: 'Claude Code' });
         expect(created.secret).toMatch(/^hpy_/);
-        expect(created.service.apiKeys).toEqual([created.key]);
-        expect(JSON.stringify(created.service)).not.toContain(created.secret!);
+        expect(created.service.apiKeys).toEqual([{ ...created.key, key: created.secret }]);
         expect(JSON.stringify(created.service)).not.toContain('managementKey');
+        expect(JSON.stringify(created.service)).toContain(created.secret!);
 
         const yamlPath = join(root, 'config.yaml');
         const configPath = join(root, 'config.json');

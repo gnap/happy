@@ -50,6 +50,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     const isMachine = path === '/lan/machine';
     const isMachineMetadata = path === '/lan/machine/metadata';
     const isMachineRpc = path === '/lan/rpc';
+    const isCliProxyStatus = path === '/lan/services/cli-proxy';
     const sessionId = path.split('/sessions/')[1]?.split(/[/?]/)[0] ?? '-';
     // A file's (and a diff's) target is the session and the path it names, which is what the
     // route checks; the path travels in the query string, not the URL path. A preview names its
@@ -130,7 +131,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     }
     const message = accountProofMessage({ operation, target, nonce, at, bodyDigest: '' });
     return {
-        method: isToolContent || isFile || isFolder || isListing || isDiff || isMachine ? 'GET' : 'POST',
+        method: isToolContent || isFile || isFolder || isListing || isDiff || isMachine || isCliProxyStatus ? 'GET' : 'POST',
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         headers: {
             ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
@@ -717,6 +718,11 @@ describe('lanServer read-only API', () => {
             enabled: true,
             baseUrl: 'http://127.0.0.1:8317',
             listen: { host: '127.0.0.1', port: 8317 },
+            endpoints: [
+                { id: 'anthropic' as const, baseUrl: 'http://127.0.0.1:8317' },
+                { id: 'openai' as const, baseUrl: 'http://127.0.0.1:8317/v1' },
+                { id: 'gemini' as const, baseUrl: 'http://127.0.0.1:8317' },
+            ],
             apiKeys: [],
             updatedAt: 1,
         };
@@ -735,7 +741,8 @@ describe('lanServer read-only API', () => {
             await start();
             const token = await getToken();
             expect((await fetch(url('/lan/services/cli-proxy'))).status).toBe(401);
-            const status = await fetch(url('/lan/services/cli-proxy'), authorized(token));
+            expect((await fetch(url('/lan/services/cli-proxy'), authorized(token))).status).toBe(403);
+            const status = await fetch(url('/lan/services/cli-proxy'), signed('/lan/services/cli-proxy', { token }));
             expect(status.status).toBe(200);
             expect(await status.json()).toEqual({ v: 1, service: snapshot });
             const denied = await fetch(url('/lan/services/cli-proxy/start'), {
@@ -772,7 +779,7 @@ describe('lanServer read-only API', () => {
         it('answers 404 on a daemon that does not manage the service', async () => {
             await start();
             const token = await getToken();
-            expect((await fetch(url('/lan/services/cli-proxy'), authorized(token))).status).toBe(404);
+            expect((await fetch(url('/lan/services/cli-proxy'), signed('/lan/services/cli-proxy', { token }))).status).toBe(404);
         });
     });
 

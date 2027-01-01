@@ -2214,6 +2214,11 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
+    // The status carries the client keys the App shows/copies, so it gets the same account-proof
+    // requirement as every other read that returns credentials.
+    if (!requireCliProxyProof(request)) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
     if (!opts.cliProxyService) {
       return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
     }

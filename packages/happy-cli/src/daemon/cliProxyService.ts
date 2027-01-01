@@ -46,6 +46,17 @@ export type CliProxyApiKeyMetadata = {
     createdAt: number;
 };
 
+/** What the App shows/copies for one client key. The daemon status endpoint is proof-protected. */
+export type CliProxyApiKeySnapshot = CliProxyApiKeyMetadata & {
+    key: string;
+};
+
+/** One API surface exposed by CLIProxyAPI, with the base URL external tools should configure. */
+export type CliProxyEndpoint = {
+    id: 'anthropic' | 'openai' | 'gemini';
+    baseUrl: string;
+};
+
 export type CliProxyServiceSnapshot = {
     id: typeof CLI_PROXY_CAPABILITY_ID;
     kind: 'machine-service';
@@ -54,7 +65,9 @@ export type CliProxyServiceSnapshot = {
     version?: string;
     baseUrl: string;
     listen: { host: string; port: number };
-    apiKeys: CliProxyApiKeyMetadata[];
+    /** Different protocol styles external CLIs expect as their base URL. */
+    endpoints: CliProxyEndpoint[];
+    apiKeys: CliProxyApiKeySnapshot[];
     pid?: number;
     lastError?: string;
     updatedAt: number;
@@ -467,6 +480,7 @@ export class CliProxyService {
             this.runtime = { ...this.runtime, pid: undefined };
         }
         const baseUrl = `http://${this.config.host}:${this.config.port}`;
+        const endpoints = this.endpointsFor(baseUrl);
         this.cachedSnapshot = {
             id: CLI_PROXY_CAPABILITY_ID,
             kind: 'machine-service',
@@ -475,7 +489,8 @@ export class CliProxyService {
             ...(binary ? { version: CLI_PROXY_UPSTREAM_VERSION } : {}),
             baseUrl,
             listen: { host: this.config.host, port: this.config.port },
-            apiKeys: this.config.apiKeys.map(({ id, label, createdAt }) => ({ id, label, createdAt })),
+            endpoints,
+            apiKeys: this.config.apiKeys.map(({ id, label, secret, createdAt }) => ({ id, label, key: secret, createdAt })),
             ...(pidAlive && pid !== undefined ? { pid } : {}),
             ...(lastError ? { lastError } : {}),
             updatedAt: now,
@@ -492,15 +507,17 @@ export class CliProxyService {
             : pidAlive
                 ? 'starting'
                 : this.config.enabled ? 'error' : 'stopped';
+        const baseUrl = `http://${this.config.host}:${this.config.port}`;
         return {
             id: CLI_PROXY_CAPABILITY_ID,
             kind: 'machine-service',
             state,
             enabled: this.config.enabled,
             ...(binary ? { version: CLI_PROXY_UPSTREAM_VERSION } : {}),
-            baseUrl: `http://${this.config.host}:${this.config.port}`,
+            baseUrl,
             listen: { host: this.config.host, port: this.config.port },
-            apiKeys: this.config.apiKeys.map(({ id, label, createdAt }) => ({ id, label, createdAt })),
+            endpoints: this.endpointsFor(baseUrl),
+            apiKeys: this.config.apiKeys.map(({ id, label, secret, createdAt }) => ({ id, label, key: secret, createdAt })),
             ...(pidAlive && this.runtime.pid !== undefined ? { pid: this.runtime.pid } : {}),
             ...(this.runtime.lastError ? { lastError: this.runtime.lastError } : {}),
             updatedAt: this.clock(),
@@ -509,6 +526,14 @@ export class CliProxyService {
 
     private publish(): void {
         this.onProviderChange?.(this.providerRegistration());
+    }
+
+    private endpointsFor(baseUrl: string): CliProxyEndpoint[] {
+        return [
+            { id: 'anthropic', baseUrl },
+            { id: 'openai', baseUrl: `${baseUrl}/v1` },
+            { id: 'gemini', baseUrl },
+        ];
     }
 
     private binaryAvailable(): boolean {
