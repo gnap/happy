@@ -8,6 +8,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { stableRuntimePath } from '@/utils/stableRuntimePath';
 import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +29,7 @@ function escapeXml(value: string): string {
 export function installSidecar(): string {
     const target = plistPath();
     mkdirSync(join(homedir(), 'Library', 'LaunchAgents'), { recursive: true });
-    const program = process.execPath;
+    const program = stableRuntimePath(process.execPath);
     const entry = process.argv[1];
     if (!entry) {
         throw new Error('cannot determine the daemon entry point to install');

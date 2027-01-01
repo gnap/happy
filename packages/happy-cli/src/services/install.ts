@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { trimIdent } from '@/utils/trimIdent';
 import { getHappyCliLaunchSpec } from '@/utils/spawnHappyCLI';
 import { projectPath } from '@/projectPath';
+import { stableRuntimePath } from '@/utils/stableRuntimePath';
 
 type Variant = 'stable' | 'dev';
 
@@ -177,7 +178,7 @@ function installMacServices(): void {
             <integer>10</integer>` : ''}
             <key>ProgramArguments</key>
             <array>
-                <string>${xmlEscape(launchSpec.executable)}</string>
+                <string>${xmlEscape(stableRuntimePath(launchSpec.executable))}</string>
                 ${launchSpec.argsPrefix.map((arg) => `<string>${xmlEscape(arg)}</string>`).join('\n                ')}
                 <string>services</string>
                 <string>serve</string>
@@ -230,7 +231,7 @@ function installLinuxServices(): void {
 
     const relayUrl = resolveRelayUrl(homeDir, variant, false, [envPath]);
     const launchSpec = getHappyCliLaunchSpec('bun');
-    const execStart = [launchSpec.executable, ...launchSpec.argsPrefix, 'services', 'serve']
+    const execStart = [stableRuntimePath(launchSpec.executable), ...launchSpec.argsPrefix, 'services', 'serve']
         .map((part) => JSON.stringify(part))
         .join(' ');
     const unit = [
