@@ -1,3 +1,50 @@
+import { messageIdentityKey } from './messageIdentity';
+
+/**
+ * What a latest server page should do to the held window.
+ *
+ * A cold open can hydrate an old cached window while the session has moved far past it. The read
+ * anchored at the latest page then starts beyond the cached window's end, with a range neither
+ * side holds between them. Merging by time would draw one continuous conversation across that
+ * hole, and the floor would come from the old cache row so scrollback would not even try to fill
+ * it. The newer page replaces the window instead; the range behind it is reached by paging back.
+ */
+export type ServerPageDisposition = 'append' | 'replace';
+
+export function planServerPageApplication(args: {
+    heldMessages: readonly { id: string; localId?: string | null; seq?: number }[];
+    pageMessages: readonly { id: string; localId?: string | null; seq?: number }[];
+    /** The last raw position the cache window knew, including non-display slots. */
+    previousLastSeq?: number;
+}): ServerPageDisposition {
+    const { heldMessages, pageMessages } = args;
+    if (heldMessages.length === 0 || pageMessages.length === 0) {
+        return 'append';
+    }
+    const heldKeys = new Set(heldMessages.map(messageIdentityKey));
+    if (pageMessages.some((message) => heldKeys.has(messageIdentityKey(message)))) {
+        return 'append';
+    }
+    const heldMaxSeq = heldMessages.reduce((max, message) =>
+        typeof message.seq === 'number' && message.seq > max ? message.seq : max, 0);
+    const pageMinSeq = pageMessages.reduce((min, message) => {
+        if (typeof message.seq !== 'number' || message.seq <= 0) return min;
+        return min === 0 || message.seq < min ? message.seq : min;
+    }, 0);
+    if (heldMaxSeq <= 0 || pageMinSeq <= 0) {
+        // Without comparable server coordinates a disjoint range cannot be proven; keep the
+        // existing merge behavior.
+        return 'append';
+    }
+    const heldFloor = Math.max(
+        heldMaxSeq,
+        typeof args.previousLastSeq === 'number' && args.previousLastSeq > 0 ? args.previousLastSeq : 0,
+    );
+    return pageMinSeq > heldFloor + 1 ? 'replace' : 'append';
+}
+
+export type WindowEdges = { oldestSeq: number; hasOlderMessages: boolean };
+
 /**
  * The window edges a server message read establishes.
  *
@@ -13,8 +60,6 @@
  * either this window or the previous answer said so: the other channel may hold older rows that
  * carry no server seq.
  */
-export type WindowEdges = { oldestSeq: number; hasOlderMessages: boolean };
-
 export function resolveWindowEdges(args: {
     /** Messages held after this read was merged, sorted or not. */
     heldMessages: readonly { seq?: number }[];
