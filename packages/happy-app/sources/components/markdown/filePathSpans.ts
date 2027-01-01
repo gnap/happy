@@ -79,3 +79,38 @@ export function fileReferenceFromInlineCode(raw: string): SessionFileReference |
 export function filePathFromInlineCode(raw: string): string | null {
     return fileReferenceFromInlineCode(raw)?.path ?? null;
 }
+
+/**
+ * A `file://` Markdown link as a session file reference.
+ *
+ * Assistants link evidence files as `[name](file:///home/.../evidence.md)`, with paths in the
+ * session machine's working tree. Those should open the session file viewer rather than being
+ * handed to the platform as an external URL (which cannot reach another machine's filesystem).
+ * Only absolute local file URLs are accepted; remote-host file URLs and other schemes fall back
+ * to the normal link handling.
+ */
+export function fileReferenceFromFileUrl(url: string): SessionFileReference | null {
+    const match = /^file:\/\/([^/]*)(\/.*)$/i.exec(url.trim());
+    if (!match) {
+        return null;
+    }
+    const host = match[1].toLowerCase();
+    if (host && host !== 'localhost') {
+        return null;
+    }
+    const raw = match[2];
+    const hashAt = raw.indexOf('#');
+    const encodedPath = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+    const fragment = hashAt >= 0 ? raw.slice(hashAt) : '';
+    let path: string;
+    try {
+        path = decodeURIComponent(encodedPath);
+    } catch {
+        return null;
+    }
+    if (!path.startsWith('/') || path.includes('\0')) {
+        return null;
+    }
+    const lineFragment = /^#L\d{1,8}(?:-L?\d{1,8})?$/.test(fragment) ? fragment : '';
+    return parseSessionFileReference(`${path}${lineFragment}`);
+}
