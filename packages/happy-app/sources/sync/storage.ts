@@ -1833,7 +1833,9 @@ export const storage = create<StorageState>()((set, get) => {
                     // newest) can run through the held reducer state; anything else falls back
                     // to the full rebuild below.
                     const heldNewestAt = held.messages.length > 0 ? held.messages[0].createdAt : Infinity;
-                    if (merged.added.every((message) => (message.createdAt ?? 0) >= heldNewestAt)) {
+                    if (merged.added.length > 0
+                        && merged.replaced.length === 0
+                        && merged.added.every((message) => (message.createdAt ?? 0) >= heldNewestAt)) {
                         appendOnlyMerge = merged;
                     }
                 }
