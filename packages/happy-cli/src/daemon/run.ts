@@ -48,6 +48,7 @@ import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSes
 import { createFederationService, type FederationService } from '@/federation/service';
 import { deriveFederationIdentity } from '@/federation/identity';
 import { SidecarHub } from './sidecarHub';
+import { CliProxyService } from './cliProxyService';
 import {
   CapabilityRegistry,
   DAEMON_PROVIDER_ID,
@@ -545,6 +546,14 @@ export async function startDaemon(): Promise<void> {
     // The machine's live capability registry. Provider presence is wired in below (the GUI
     // sidecar registers when it connects); requirements/activations are recorded per session.
     const capabilityRegistry = new CapabilityRegistry();
+    const cliProxyService = new CliProxyService({
+      onProviderChange: (provider) => capabilityRegistry.setProvider(provider),
+      log: (message) => logger.debug(`[CLI-PROXY] ${message}`),
+    });
+    capabilityRegistry.setProvider(cliProxyService.providerRegistration());
+    void cliProxyService.initialize().catch((error) => {
+      logger.debug('[CLI-PROXY] initialize failed:', error instanceof Error ? error.message : String(error));
+    });
     const localUid = typeof process.getuid === 'function' ? process.getuid() : -1;
     /**
      * The latest `update-session` state each session has mirrored to us, so a LAN reader that
@@ -3812,6 +3821,7 @@ export async function startDaemon(): Promise<void> {
         stored?.requiresDesktop,
       );
       const requiresDesktop = normalized.some((requirement) => requirement.capability === GUI_CAPABILITY_ID);
+      const requirementUnchanged = previousRequiresDesktop === requiresDesktop;
       const names = new Set<string>([
         sessionId,
         resolved.tag,
@@ -3837,6 +3847,11 @@ export async function startDaemon(): Promise<void> {
         || (record.sessionTag !== undefined && names.has(record.sessionTag));
 
       const activationFor = (existing: CapabilityActivation[] | undefined): CapabilityActivation[] | undefined => {
+        // Re-declaring an unchanged requirement changes nothing about the process that is
+        // already running. In particular, a legacy session without activation evidence must
+        // not suddenly acquire a synthetic `missing` record — it may already be running inside
+        // the GUI domain.
+        if (requirementUnchanged) return existing;
         if (!requiresDesktop) return existing;
         const current = existing ?? [];
         const gui = current.find((entry) => entry.capability === GUI_CAPABILITY_ID);
@@ -5775,6 +5790,7 @@ export async function startDaemon(): Promise<void> {
             },
             getSessions: sessionSummaries,
             getCapabilities: () => capabilityRegistry.snapshot(),
+            cliProxyService,
             memory: {
               graph: async () => {
                 const response = await callMemoryService({ type: 'graph' });
@@ -6707,6 +6723,7 @@ export async function startDaemon(): Promise<void> {
       archiveSession,
       restartSession,
       updateSessionRequirements,
+      cliProxyService,
       getProviderUsage: async (request) => {
         const requested = Array.isArray(request?.profiles) ? request.profiles : [];
         const manager = getUsageRelayManager();

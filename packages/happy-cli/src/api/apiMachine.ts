@@ -18,6 +18,7 @@ import { localRouteNames } from '@/daemon/proxy/routes';
 import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk, UpdateSessionRequirementsResult } from '../daemon/types';
+import type { CliProxyActionResult, CliProxyService } from '../daemon/cliProxyService';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
 import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
 import type { HarnessSupportRequest, HarnessSupportResponse } from '@/harnessSupport';
@@ -190,6 +191,15 @@ type MachineRpcHandlers = {
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
     updateSessionRequirements?: (sessionId: string, requirements: import('@/daemon/machineCapabilities').SessionRequirement[]) => UpdateSessionRequirementsResult | Promise<UpdateSessionRequirementsResult>;
+    cliProxyService?: Pick<CliProxyService,
+        | 'status'
+        | 'start'
+        | 'stop'
+        | 'restart'
+        | 'updateConfig'
+        | 'createKey'
+        | 'revokeKey'
+    >;
     getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
     getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
     getHarnessSupport: (request: HarnessSupportRequest) => Promise<HarnessSupportResponse>;
@@ -224,6 +234,7 @@ export class ApiMachineClient {
         archiveSession,
         restartSession,
         updateSessionRequirements,
+        cliProxyService,
         getProviderUsage,
         getUsageActivity,
         getHarnessSupport,
@@ -484,6 +495,37 @@ export class ApiMachineClient {
             }
             return updateSessionRequirements(sessionId, requirements);
         });
+
+        // CLIProxyAPI machine-service management over the server-carried machine RPC. The App
+        // reaches the same operations over LAN directly; this is the same daemon service.
+        if (cliProxyService) {
+            this.rpcHandlerManager.registerHandler('cliProxyStatus', async () => {
+                return { service: await cliProxyService.status() };
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyStart', async () => {
+                return await cliProxyService.start();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyStop', async () => {
+                return await cliProxyService.stop();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyRestart', async () => {
+                return await cliProxyService.restart();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyUpdateConfig', async (params: any) => {
+                return await cliProxyService.updateConfig({
+                    ...(params?.port !== undefined ? { port: params.port } : {}),
+                    ...(params?.host !== undefined ? { host: params.host } : {}),
+                });
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyCreateKey', async (params: any) => {
+                return await cliProxyService.createKey(typeof params?.label === 'string' ? params.label : undefined);
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyRevokeKey', async (params: any) => {
+                const keyId = typeof params?.keyId === 'string' ? params.keyId : '';
+                if (!keyId) return { success: false, service: await cliProxyService.status(), error: 'API key id is required.' } satisfies CliProxyActionResult;
+                return await cliProxyService.revokeKey(keyId);
+            });
+        }
 
         // Register provider plan-usage handler. The caller sends only authenticated harness
         // profiles; secrets stay inside the encrypted machine RPC and are never logged here.

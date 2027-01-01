@@ -31,6 +31,7 @@ import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import type { MachineCapabilitySnapshot, SessionCapabilityView, SessionRequirement } from './machineCapabilities';
+import type { CliProxyService } from './cliProxyService';
 import { legacyLifecycleEnabled } from './legacySurface';
 import { filterLanSessionSummaries, parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
@@ -347,6 +348,19 @@ export type LanServerOptions = {
    * answer and served on its own route; absent on older daemons.
    */
   getCapabilities?: () => MachineCapabilitySnapshot;
+  /**
+   * The daemon-managed CLIProxyAPI machine service (a `machine-service` capability, managed
+   * directly by the App, never a session requirement).
+   */
+  cliProxyService?: Pick<CliProxyService,
+    | 'status'
+    | 'start'
+    | 'stop'
+    | 'restart'
+    | 'updateConfig'
+    | 'createKey'
+    | 'revokeKey'
+  >;
   /** Sessions this machine has archived, so a reader can apply deletions from the same state. */
   getTombstones?: () => Array<{ sessionId: string; tag?: string; at: number }>;
   /**
@@ -2184,6 +2198,76 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       v: LAN_PROTOCOL_VERSION,
       ...opts.getCapabilities(),
     });
+  });
+
+  /**
+   * CLIProxyAPI machine-service management.
+   *
+   * The service is a machine capability, not a session requirement: none of these operations
+   * touches a session or its channel. Reads need the machine token; mutations also need the
+   * account's proof, like every other action that changes this machine.
+   */
+  const requireCliProxyProof = (request: { headers: Record<string, unknown>; method?: string; url?: string }): boolean =>
+    requireAccountProof(request, { operation: 'cli-proxy', target: 'cli-proxy' });
+
+  app.get('/lan/services/cli-proxy', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.cliProxyService) {
+      return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    }
+    return reply.send({ v: LAN_PROTOCOL_VERSION, service: await opts.cliProxyService.status() });
+  });
+
+  app.post('/lan/services/cli-proxy/start', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.start()) });
+  });
+
+  app.post('/lan/services/cli-proxy/stop', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.stop()) });
+  });
+
+  app.post('/lan/services/cli-proxy/restart', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.restart()) });
+  });
+
+  app.post('/lan/services/cli-proxy/config', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    const body = request.body as { port?: unknown; host?: unknown } | null;
+    const result = await opts.cliProxyService.updateConfig({
+      ...(body?.port !== undefined ? { port: body.port } : {}),
+      ...(body?.host !== undefined ? { host: body.host } : {}),
+    });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...result });
+  });
+
+  app.post('/lan/services/cli-proxy/keys', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    const body = request.body as { label?: unknown } | null;
+    const label = typeof body?.label === 'string' ? body.label : undefined;
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.createKey(label)) });
+  });
+
+  app.post('/lan/services/cli-proxy/keys/:keyId/revoke', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    const { keyId } = request.params as { keyId: string };
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.revokeKey(keyId)) });
   });
 
   app.get('/lan/sessions', async (request, reply) => {

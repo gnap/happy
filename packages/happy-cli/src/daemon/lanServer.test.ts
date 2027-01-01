@@ -84,6 +84,8 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                                                 ? 'restart'
                                                 : path.endsWith('/requirements')
                                                     ? 'requirements'
+                                                    : path.startsWith('/lan/services/cli-proxy')
+                                                        ? 'cli-proxy'
                                                 : isMachineMetadata
                                                     ? 'machine-metadata'
                                                     : isMachineRpc
@@ -93,7 +95,9 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                                                             : 'control';
     // A spawn has no session: the proof names the directory, which is the part of the request
     // that decides what happens on disk.
-    let target = isMachine || isMachineMetadata || isMachineRpc
+    let target = path.startsWith('/lan/services/cli-proxy')
+        ? 'cli-proxy'
+        : isMachine || isMachineMetadata || isMachineRpc
         ? 'machine-1'
         : isSpawn
             ? (init.body && typeof (init.body as { directory?: unknown }).directory === 'string'
@@ -218,6 +222,7 @@ let archived: string[] = [];
 let deleteHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
 let archiveHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
 let requirementsHandler: LanServerOptions['updateSessionRequirements'];
+let cliProxyService: LanServerOptions['cliProxyService'];
 
 let server: LanServerHandle | null = null;
 const CAPABILITY_SNAPSHOT: MachineCapabilitySnapshot = {
@@ -272,6 +277,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         // handler's answer through unchanged, so the adapter must not add fields. It forwards
         // every argument so the request fields can be observed.
         ...(requirementsHandler ? { updateSessionRequirements: requirementsHandler } : {}),
+        ...(cliProxyService ? { cliProxyService } : {}),
         ...(restartHandler
             ? {
                 restartSession: ((
@@ -364,6 +370,7 @@ afterEach(async () => {
     deleteHandler = undefined;
     archiveHandler = undefined;
     requirementsHandler = undefined;
+    cliProxyService = undefined;
     subagentsHandler = undefined;
     lastSubagentsAddress = undefined;
     lastQuery = undefined;
@@ -699,6 +706,73 @@ describe('lanServer read-only API', () => {
                 body: { requirements: [] },
             }));
             expect(res.status).toBe(404);
+        });
+    });
+
+    describe('CLI proxy service management', () => {
+        const snapshot = {
+            id: 'cli-proxy' as const,
+            kind: 'machine-service' as const,
+            state: 'ready' as const,
+            enabled: true,
+            baseUrl: 'http://127.0.0.1:8317',
+            listen: { host: '127.0.0.1', port: 8317 },
+            apiKeys: [],
+            updatedAt: 1,
+        };
+        const fakeService = () => ({
+            status: async () => snapshot,
+            start: async () => ({ success: true, service: snapshot }),
+            stop: async () => ({ success: true, service: { ...snapshot, state: 'stopped' as const, enabled: false } }),
+            restart: async () => ({ success: true, service: snapshot }),
+            updateConfig: async (patch: { port?: unknown }) => ({ success: true, service: { ...snapshot, listen: { host: '127.0.0.1', port: Number(patch.port ?? 8317) } } }),
+            createKey: async () => ({ success: true, service: snapshot, key: { id: 'key_1', label: 'Test', createdAt: 1 }, secret: 'hpy_secret_once' }),
+            revokeKey: async () => ({ success: true, service: snapshot }),
+        });
+
+        it('serves status with the machine token and refuses mutations without the account proof', async () => {
+            cliProxyService = fakeService();
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/lan/services/cli-proxy'))).status).toBe(401);
+            const status = await fetch(url('/lan/services/cli-proxy'), authorized(token));
+            expect(status.status).toBe(200);
+            expect(await status.json()).toEqual({ v: 1, service: snapshot });
+            const denied = await fetch(url('/lan/services/cli-proxy/start'), {
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(denied.status).toBe(403);
+        });
+
+        it('carries management actions, config updates and one-time key secrets', async () => {
+            cliProxyService = fakeService();
+            await start();
+            const token = await getToken();
+            const started = await fetch(url('/lan/services/cli-proxy/start'), signed('/lan/services/cli-proxy/start', { token }));
+            expect(started.status).toBe(200);
+            expect(await started.json()).toMatchObject({ success: true, service: { state: 'ready' } });
+
+            const config = await fetch(url('/lan/services/cli-proxy/config'), signed('/lan/services/cli-proxy/config', {
+                token,
+                body: { port: 9317 },
+            }));
+            expect(await config.json()).toMatchObject({ success: true, service: { listen: { port: 9317 } } });
+
+            const created = await fetch(url('/lan/services/cli-proxy/keys'), signed('/lan/services/cli-proxy/keys', {
+                token,
+                body: { label: 'Claude Code' },
+            }));
+            expect(await created.json()).toMatchObject({ success: true, key: { id: 'key_1' }, secret: 'hpy_secret_once' });
+
+            const revoked = await fetch(url('/lan/services/cli-proxy/keys/key_1/revoke'), signed('/lan/services/cli-proxy/keys/key_1/revoke', { token }));
+            expect(revoked.status).toBe(200);
+        });
+
+        it('answers 404 on a daemon that does not manage the service', async () => {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/lan/services/cli-proxy'), authorized(token))).status).toBe(404);
         });
     });
 
