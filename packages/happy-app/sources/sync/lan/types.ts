@@ -87,6 +87,60 @@ export type SessionDivergence = {
     blocked?: boolean;
 };
 
+/** A session capability requirement as published by the daemon (currently `gui`). */
+export type SessionCapabilityRequirement = {
+    capability: string;
+    version?: number;
+    options?: Record<string, unknown>;
+};
+
+/** What the process that last represented a session actually activated. */
+export type SessionCapabilityActivation = {
+    capability: string;
+    providerId: string;
+    generation?: number;
+    state: 'active' | 'missing' | 'unknown';
+    evidence: 'spawn' | 'registration' | 'environment';
+    reason?: { code: string; message: string; retryable?: boolean };
+};
+
+/**
+ * The daemon's comparison of what a session requires with what its machine offers and what its
+ * current process activated. `status` is a plain string so a newer daemon can add one without
+ * making this reader drop the whole view.
+ */
+export type SessionCapabilityView = {
+    requirements: SessionCapabilityRequirement[];
+    activations: SessionCapabilityActivation[];
+    status: 'satisfied' | 'needs_restart' | 'unsatisfied' | 'unsupported' | 'unknown' | string;
+    missing: Array<{
+        capability: string;
+        reason: { code: string; message: string; retryable?: boolean };
+    }>;
+};
+
+/** One capability the machine currently offers, with its live providers. */
+export type MachineCapabilityEntry = {
+    id: string;
+    version: number;
+    kind: 'session-runtime' | 'machine-service' | string;
+    state: 'available' | 'unavailable' | 'unknown' | string;
+    providers: Array<{
+        providerId: string;
+        providerKind: string;
+        state: string;
+        attributes?: Record<string, unknown>;
+        reason?: { code: string; message: string; retryable?: boolean };
+    }>;
+    reason?: { code: string; message: string; retryable?: boolean };
+};
+
+/** What a machine can do right now, independent of any session (`GET /lan/capabilities`). */
+export type MachineCapabilitySnapshot = {
+    revision: number;
+    capabilities: MachineCapabilityEntry[];
+};
+
 /** Versions of metadata/agentState a reader already holds, keyed by any session address. */
 export type LanSnapshotKnownVersions = Record<string, {
     metadataVersion?: number;
@@ -141,6 +195,12 @@ export type LanSessionSummary = {
      * it; absent means an older machine, which a reader falls back from.
      */
     lastMessageAt?: number;
+    /**
+     * The machine's capability comparison for this session: declared requirements, machine
+     * availability, and which provider actually spawned the process. Additive; absent for
+     * sessions that declare no requirements or on older daemons.
+     */
+    capabilities?: SessionCapabilityView;
     /** Whether this session needs the user's desktop session, and whether one is available now. */
     desktop?: { required: boolean; available: boolean };
     directory: string;

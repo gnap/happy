@@ -713,6 +713,17 @@ test('session info owns profile, permission and sandbox', async ({ context, page
     await expect(page.getByText('Default', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Sandbox Isolation', { exact: true })).toBeVisible();
 
+    // An existing session exposes its GUI requirement as a capability choice, not a restart mode.
+    const guiRequirement = page.getByTestId('session-info-gui-requirement');
+    await expect(guiRequirement).toBeVisible();
+    await guiRequirement.click();
+    const guiRequirementMenu = page.getByTestId('info-gui-requirement-menu');
+    await expect(guiRequirementMenu).toBeVisible();
+    await expect(guiRequirementMenu.getByText('No', { exact: true })).toBeVisible();
+    await expect(guiRequirementMenu.getByText('Yes', { exact: true })).toBeVisible();
+    await page.getByTestId('info-gui-requirement-menu-backdrop').click({ position: { x: 4, y: 4 } });
+    await expect(guiRequirementMenu).toHaveCount(0);
+
     // The bar's overflow keeps the recovery actions reachable as a native-style action menu.
     await page.getByTestId('session-info-actions').click();
     const quickActions = page.getByTestId('info-quick-actions-menu');
@@ -2326,6 +2337,16 @@ test('the new-session composer is the App Store compose screen, not a page shell
     await expect(sandboxMenu).toBeVisible();
     await sandboxMenu.getByText('Workspace', { exact: true }).click();
     await expect(sandbox).toContainText('Workspace');
+
+    // The GUI capability is a session requirement, chosen here rather than as a restart mode.
+    const desktopRequirement = page.getByTestId('new-session-row-desktop');
+    await expect(desktopRequirement).toBeVisible();
+    await expect(desktopRequirement).toContainText('No');
+    await desktopRequirement.click();
+    const desktopMenu = page.getByTestId('new-session-target-menu');
+    await expect(desktopMenu).toBeVisible();
+    await desktopMenu.getByTestId('target-menu-yes').click();
+    await expect(desktopRequirement).toContainText('Yes');
 
     // The chat composer sits 12 in from the panel's edges, above the safe area.
     // Its card ends above the foot, which carries the permission chip.

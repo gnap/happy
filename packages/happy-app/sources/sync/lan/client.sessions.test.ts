@@ -60,6 +60,23 @@ describe('fetchSessions', () => {
         expect(result.sessions[0]).toMatchObject({ happySessionId: 'session-1', metadataVersion: 3 });
     });
 
+    it('reads the machine capability snapshot when the daemon publishes it', async () => {
+        const base = freshBase();
+        const capabilities = {
+            revision: 3,
+            capabilities: [{
+                id: 'gui',
+                version: 1,
+                kind: 'session-runtime',
+                state: 'available',
+                providers: [{ providerId: 'sidecar:gui:501', providerKind: 'sidecar', state: 'available' }],
+            }],
+        };
+        stub([response(200, { sessions: [], knownVersions: true, capabilities })]);
+        const result = await fetchSessions(base, 't1');
+        expect(result.capabilities).toEqual(capabilities);
+    });
+
     it('uses the full GET when the caller has no versions to declare', async () => {
         const base = freshBase();
         const calls = stub([response(200, { sessions: [], knownVersions: true })]);

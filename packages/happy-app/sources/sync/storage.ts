@@ -12,7 +12,7 @@ import { isSessionArchived } from './sessionArchive';
 import { getExpectedSessionStatus, getExpectedStatusSince } from './sessionExpectedStatus';
 import { NormalizedMessage } from "./typesRaw";
 import { withoutSubagentSidechains } from './subagentStream';
-import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
+import type { DaemonRoute, LanSighting, MachineCapabilitySnapshot, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, resolveSessionDesktopState, type DaemonSessionEntry, type DaemonSessionReport, type SessionDesktopState, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
 import { retainDaemonSessionOnFullRefresh } from './daemonRosterReconcile';
 
@@ -327,6 +327,9 @@ interface StorageState {
     rememberDeletedSessionUid: (uid: string, at: number) => void;
     /** What each machine last said it was running, asked over a channel it answered on. */
     daemonVersions: Record<string, { running: string; onDisk: string | null; restartRequired: boolean; at: number }>;
+    /** Machine capability snapshots reported with the roster; absent until a daemon publishes one. */
+    machineCapabilities: Record<string, { snapshot: MachineCapabilitySnapshot; at: number }>;
+    applyMachineCapabilities: (machineId: string, snapshot: MachineCapabilitySnapshot | null) => void;
     /** Replace the daemons' view. Pass null to clear it (the server answered). */
     /** Records what a machine said it is running. Null forgets it, for a machine that moved. */
     applyDaemonVersion: (machineId: string, versions: { running: string; onDisk: string | null; restartRequired: boolean } | null) => void;
@@ -1154,6 +1157,7 @@ export const storage = create<StorageState>()((set, get) => {
         deletedSessions: loadDeletedSessions(),
         deletedSessionUids: loadDeletedSessionUids(),
         daemonVersions: {},
+        machineCapabilities: {},
         channelOverride: {},
         artifacts: {},  // Initialize artifacts
         friends: {},  // Initialize relationships cache
@@ -2546,6 +2550,25 @@ export const storage = create<StorageState>()((set, get) => {
                 daemonVersions: { ...state.daemonVersions, [machineId]: { ...versions, at } },
             };
         }),
+        applyMachineCapabilities: (machineId, snapshot) => set((state) => {
+            const previous = state.machineCapabilities[machineId]?.snapshot;
+            if (snapshot === null) {
+                if (previous === undefined) return state;
+                const next = { ...state.machineCapabilities };
+                delete next[machineId];
+                return { ...state, machineCapabilities: next };
+            }
+            if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(snapshot)) {
+                return state;
+            }
+            return {
+                ...state,
+                machineCapabilities: {
+                    ...state.machineCapabilities,
+                    [machineId]: { snapshot, at: Date.now() },
+                },
+            };
+        }),
         applyDaemonSessionList: (sessions: DaemonSessionReport[] | null) => set((state) => {
             if (sessions === null) {
                 // A server answer replaces the roster's *server-named* rows, but says nothing
@@ -3474,6 +3497,11 @@ export function useLanSessionList(): Record<string, { isAlive: boolean; director
  */
 export function useMachinesMap(): Record<string, Machine> {
     return storage(useShallow((state) => state.machines));
+}
+
+/** The last capability snapshot this machine published with its roster, if any. */
+export function useMachineCapabilitySnapshot(machineId: string | undefined): MachineCapabilitySnapshot | null {
+    return storage(useShallow((state) => (machineId ? state.machineCapabilities[machineId]?.snapshot ?? null : null)));
 }
 
 /** How a machine is being reached right now, from the channels. */

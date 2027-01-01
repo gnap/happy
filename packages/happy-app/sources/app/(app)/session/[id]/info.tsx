@@ -8,7 +8,7 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Avatar } from '@/components/Avatar';
-import { storage, useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useSessionUsage, useMachine, useSessionDesktop, useSessionRuntimeEntry, useSetting } from '@/sync/storage';
+import { storage, useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useSessionUsage, useMachine, useSessionRuntimeEntry, useSetting, useSessionDesktop, useMachineCapabilitySnapshot } from '@/sync/storage';
 import { sync, type ChannelReason } from '@/sync/sync';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
@@ -25,7 +25,7 @@ import { useHappyHarnessAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
 import { agentApiReportedModel } from '@/sync/agentApi/usage';
 import * as Clipboard from 'expo-clipboard';
 import { Modal } from '@/modal';
-import { sessionArchive, sessionDelete, sessionRestart } from '@/sync/ops';
+import { sessionArchive, sessionDelete, sessionRestart, sessionUpdateRequirements } from '@/sync/ops';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
 import { t } from '@/text';
@@ -176,8 +176,10 @@ function formatDangerouslySkipPermissionsMetadata(
 }
 
 function SessionInfoContent({ session }: { session: Session }) {
-    // Whether this session needs a desktop session, and whether one is available right now.
     const desktop = useSessionDesktop(session.id);
+    const machineCapabilities = useMachineCapabilitySnapshot(session.metadata?.machineId);
+    const guiCapability = machineCapabilities?.capabilities.find((capability) => capability.id === 'gui');
+    const guiRequirementUnavailable = guiCapability?.state === 'unavailable' || guiCapability?.state === 'unsupported';
     const sessionUsage = useSessionUsage(session.id);
     const happyHarnessAgentApi = useHappyHarnessAgentApiState(session.id);
     const happyHarnessReportedModel = session.metadata?.flavor === 'happy-agent'
@@ -333,6 +335,47 @@ function SessionInfoContent({ session }: { session: Session }) {
         ];
         openActionMenu(event, items, 'info-channel-menu');
     }, [channel.pinned, channel.channel, openActionMenu, session.id]);
+    const [updatingRequirements, doUpdateRequirements] = useHappyAction(async (requiresGui: boolean) => {
+        if (!session.metadata?.machineId) {
+            throw new HappyError(t('sessionInfo.noMachineId'), false);
+        }
+        const result = await sessionUpdateRequirements(
+            session.id,
+            session.metadata.machineId,
+            requiresGui ? [{ capability: 'gui', version: 1 }] : [],
+        );
+        if (!result.success) {
+            const capabilityError = result.capabilityError;
+            const message = capabilityError
+                ? (capabilityError.capability === 'gui' && capabilityError.action === 'login'
+                    ? t('sessionInfo.needsDesktop')
+                    : capabilityError.message)
+                : result.error || t('common.error');
+            throw new HappyError(message, false);
+        }
+    });
+    const handleChooseGuiRequirement = useCallback((event?: unknown) => {
+        const required = desktop?.required === true;
+        const items: ContextActionItem[] = [
+            {
+                id: 'gui-no',
+                label: t('common.no'),
+                checked: !required,
+                onSelect: () => { void doUpdateRequirements(false); },
+            },
+            {
+                id: 'gui-yes',
+                label: t('common.yes'),
+                checked: required,
+                disabled: !required && guiRequirementUnavailable,
+                ...(!required && guiRequirementUnavailable
+                    ? { subtitle: t('sessionInfo.needsDesktop') }
+                    : {}),
+                onSelect: () => { void doUpdateRequirements(true); },
+            },
+        ];
+        openActionMenu(event, items, 'info-gui-requirement-menu');
+    }, [desktop?.required, doUpdateRequirements, guiRequirementUnavailable, openActionMenu]);
     const { cachedBitmap, oldestSeq, newestSeq } = useSessionMessages(session.id);
     
     // Check if CLI version is outdated
@@ -443,16 +486,13 @@ function SessionInfoContent({ session }: { session: Session }) {
         }
     }, [decision]);
 
-    // Use HappyAction for restart
-    const [restartingSession, doRestartSession] = useHappyAction(async (inDesktop?: boolean) => {
+    // Use HappyAction for restart. The session's own requirements decide where the daemon
+    // places it; the App does not ask the user to choose a provider (for example desktop vs
+    // daemon). If the machine cannot satisfy a requirement, the daemon returns that refusal and
+    // it is shown as the error rather than offering another restart path.
+    const [restartingSession, doRestartSession] = useHappyAction(async () => {
         if (!session.metadata?.machineId) {
             throw new HappyError(t('sessionInfo.noMachineId'), false);
-        }
-        // Only a live machine answer can say the desktop is unavailable. Metadata alone knows
-        // the requirement but not whether the machine has a sidecar right now; let the daemon
-        // decide instead of refusing every restart while the roster is unavailable.
-        if (desktop?.required && desktop.availableKnown && !desktop.available) {
-            throw new HappyError(t('sessionInfo.needsDesktop'), false);
         }
         // The generation this device saw the session at, so the machine can tell a repeat of this
         // tap from a new restart: a machine already past it answers that the restart happened
@@ -465,11 +505,16 @@ function SessionInfoContent({ session }: { session: Session }) {
         // generation 4 reads as a stale repeat and is refused as already applied.
         const observedGeneration = runtime?.observedGeneration;
         const result = await sessionRestart(session.id, session.metadata.machineId, {
-            ...(inDesktop ? { requiresDesktop: true } : {}),
             ...(observedGeneration !== undefined && observedGeneration > 0 ? { generation: observedGeneration } : {}),
         });
         if (!result.success) {
-            throw new HappyError(result.error || t('sessionInfo.failedToRestartSession'), false);
+            const capabilityError = result.capabilityError;
+            const message = capabilityError
+                ? (capabilityError.capability === 'gui' && capabilityError.action === 'login'
+                    ? t('sessionInfo.needsDesktop')
+                    : capabilityError.message)
+                : result.error || t('sessionInfo.failedToRestartSession');
+            throw new HappyError(message, false);
         }
     });
 
@@ -484,12 +529,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                     style: 'destructive',
                     onPress: () => doRestartSession(),
                 },
-                {
-                    // A restart in the desktop session is how a conversation moves between the
-                    // daemon's domain and the user's Aqua session; it needs a logged-in user.
-                    text: t('sessionInfo.restartInDesktop'),
-                    onPress: () => doRestartSession(true),
-                }
             ]
         );
     }, [doRestartSession]);
@@ -769,6 +808,17 @@ function SessionInfoContent({ session }: { session: Session }) {
                             onPress={() => router.push(`/machine/${session.metadata?.machineId}`)}
                         />
                     )}
+                    <Item
+                        testID="session-info-gui-requirement"
+                        title={t('newSession.desktopSession')}
+                        detail={desktop?.required ? t('common.yes') : t('common.no')}
+                        icon={<Ionicons
+                            name="desktop-outline"
+                            size={29}
+                            color={desktop?.required && desktop.status !== 'satisfied' ? '#FF9500' : '#5856D6'}
+                        />}
+                        onPress={handleChooseGuiRequirement}
+                    />
                     {/* Restart is always available; what is not always true is that a newer build is
                         waiting. That claim is only made when the session's build differs from the one the
                         machine says it has, read from the machine itself over whichever channel is in

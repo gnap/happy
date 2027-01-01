@@ -93,6 +93,8 @@ export type ChannelOperation =
     | 'send'
     /** Replace a session's process with a newer build. */
     | 'restart'
+    /** Change a session's declared capability requirements without restarting it. */
+    | 'requirements'
     /** Ask a machine what it is running. */
     | 'identity'
     /** Ask a machine which sessions it has. */
