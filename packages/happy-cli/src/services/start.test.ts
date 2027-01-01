@@ -448,6 +448,59 @@ describe('merged local services process', () => {
         }
     }, 20_000);
 
+    it('starts local services with CLI proxy disabled without spawning the proxy', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-cliproxy-disabled-'));
+        const root = join(home, 'cli-proxy');
+        const marker = join(root, 'spawned.marker');
+        mkdirSync(join(root, 'bin'), { recursive: true });
+        // A real-looking binary is installed, but the persisted module setting is disabled; it
+        // must never be executed and the rest of local services must still start normally.
+        writeFileSync(
+            join(root, 'bin', 'cli-proxy-api'),
+            `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 1\n`,
+            { mode: 0o755 },
+        );
+        writeFileSync(join(root, 'config.json'), JSON.stringify({
+            v: 1,
+            host: '127.0.0.1',
+            port: 8317,
+            enabled: false,
+            managementKey: 'm'.repeat(32),
+            apiKeys: [],
+        }), { mode: 0o600 });
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const statePath = join(home, 'services', 'state.json');
+            const state = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            expect(state.modules.bridge).toBeDefined();
+            expect(state.modules.memory).toBeDefined();
+            expect(state.modules.proxy?.port).toBeGreaterThan(0);
+            expect(state.modules.cliProxy).toMatchObject({
+                state: 'stopped',
+                enabled: false,
+                baseUrl: 'http://127.0.0.1:8317',
+                apiKeyCount: 0,
+            });
+            expect(state.modules.cliProxy?.pid).toBeUndefined();
+            // Give a hypothetical (buggy) child enough time to touch the marker.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(existsSync(marker)).toBe(false);
+            expect(JSON.parse(readFileSync(statePath, 'utf8')).modules.cliProxy?.state).toBe('stopped');
+
+            child.kill('SIGTERM');
+            const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+            expect(exitCode).toBe(0);
+            expect(existsSync(marker)).toBe(false);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
     it('keeps other modules alive when one module fails to start', async () => {
         const home = mkdtempSync(join(tmpdir(), 'happy-services-isolation-'));
         mkdirSync(join(home, 'bridge'), { recursive: true });
