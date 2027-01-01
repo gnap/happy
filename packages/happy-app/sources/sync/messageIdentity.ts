@@ -36,6 +36,18 @@ export function messageIdentityKey(message: { id: string; localId?: string | nul
     return message.localId ?? message.id;
 }
 
+/**
+ * Whether this bubble is only local, pending acknowledgement from the server.
+ *
+ * A sent message is drawn under its `localId` before delivery; the server echo later carries a
+ * different id under the same `localId`. It says "the user just sent this", not "this is the
+ * newest page the channel has" — so it must never make a cached history look stale and be thrown
+ * away with it.
+ */
+export function isPendingMessage(message: { id: string; localId?: string | null }): boolean {
+    return message.localId != null && message.id === message.localId;
+}
+
 /** Whether this copy of a message is the one the server assigned an id to. */
 function carriesServerId(message: Identified, localId: string): boolean {
     return message.id !== localId;
@@ -127,14 +139,21 @@ export function hydrateWindowRelation<T extends Identified>(
     cached: T[],
     options: { cachedLastSeq?: number } = {},
 ): HydratedWindowRelation {
-    const heldKeys = new Set(held.map(messageIdentityKey));
+    // Pending optimistic bubbles are local UI, not a delivered page. They are re-attached after
+    // the cached window is chosen; letting one decide the relation made a just-sent message look
+    // newer than the whole cache and discarded the history behind it.
+    const committedHeld = held.filter((message) => !isPendingMessage(message));
+    if (committedHeld.length === 0) {
+        return cached.length > 0 ? 'cached-newer' : 'held-newer';
+    }
+    const heldKeys = new Set(committedHeld.map(messageIdentityKey));
     if (cached.some((message) => heldKeys.has(messageIdentityKey(message)))) {
         return 'overlap';
     }
     // Disjoint by identity is not necessarily disjoint in the log: a live push that arrived
     // just after the cached window is adjacent at the server sequence seam and can be rejoined
     // without hiding a range. A real gap keeps the windows apart.
-    const heldBounds = seqBounds(held);
+    const heldBounds = seqBounds(committedHeld);
     const cachedBounds = seqBounds(cached);
     const cachedMaxSeq = Math.max(
         cachedBounds?.max ?? 0,
@@ -150,7 +169,7 @@ export function hydrateWindowRelation<T extends Identified>(
         && cachedBounds.min <= heldBounds.max + 1) {
         return 'overlap';
     }
-    const newestHeld = held.reduce((max, message) => Math.max(max, message.createdAt ?? 0), 0);
+    const newestHeld = committedHeld.reduce((max, message) => Math.max(max, message.createdAt ?? 0), 0);
     const newestCached = cached.reduce((max, message) => Math.max(max, message.createdAt ?? 0), 0);
     return newestCached > newestHeld ? 'cached-newer' : 'held-newer';
 }
@@ -158,7 +177,7 @@ export function hydrateWindowRelation<T extends Identified>(
 export function mergePageIntoWindow<T extends Identified>(held: T[], page: T[]): { messages: T[]; added: T[]; fresh: number } | null {
     const byIdentity = new Map<string, T>();
     const keyOf = (message: T): string => message.localId ?? message.id;
-    const queuedCopy = (message: T): boolean => message.localId != null && message.id === message.localId;
+    const queuedCopy = (message: T): boolean => isPendingMessage(message);
     for (const message of held) {
         byIdentity.set(keyOf(message), message);
     }
