@@ -132,10 +132,10 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         log.log(`📦 messageCache: hot miss for ${session.id}; falling back to SQLite`);
     }
     if (hot) {
-        // The window keeps one copy: the reducer state when it was small enough, and the messages
-        // themselves when it was not. A state that no longer produces the window it was saved with
-        // (a partial write, a changed shape) is a miss, not a shorter window.
-        if (hot.reducerStateJson) {
+        // The window keeps one copy: the reducer state when it covers the window, and the messages
+        // themselves when the state was too large — or was missing some of the window (a merged
+        // live slice the cached state never reduced). An explicit message copy is authoritative.
+        if (hot.reducerStateJson && !hot.messages) {
             const storedState = deserializeReducerStateFromJson(hot.reducerStateJson);
             const materialized = storedState ? materializeReducerMessages(storedState) : [];
             // The state's projection is the window: a few reducer entries can legitimately have no
@@ -168,16 +168,17 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         if (hot.messages) {
             const messages = collapseDuplicateMessages(hot.messages);
             if (messages.length === hot.messageCount) {
-                // The full state was dropped as oversized; what was saved in its place is the
-                // identity-only state, which is exactly what the next ingest needs to recognise
-                // these messages if the channel delivers them again.
+                // The messages were written because the state was too large, or because it did not
+                // cover every message in the window. What was saved beside them is still the state
+                // the next ingest needs to recognise these messages if the channel delivers them
+                // again (identity-only when the full state was dropped as oversized).
                 const reducerState = trimReducerState(
                     deserializeReducerStateOrCreate(hot.reducerStateJson ?? undefined),
                     new Set(messages.map((message) => message.id)),
                 );
                 log.log(
                     `📦 messageCache: hot messages ${messages.length} for ${session.id}` +
-                    ` in ${Date.now() - hotStartedAt}ms (${hot.bytes}b, state dropped)`
+                    ` in ${Date.now() - hotStartedAt}ms (${hot.bytes}b)`
                 );
                 return {
                     messages,
@@ -215,7 +216,40 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         // behind by a reload, a failed save or an older build. Reading only when the row exists
         // turned that safe ordering into an empty conversation: the rows were on disk, the gate
         // was not. Read both, and let the rows stand on their own.
-        const messages = await db.getSessionMessages(session.id, HYDRATE_MESSAGE_LIMIT + 1);
+        //
+        // Rows outside the saved coverage interval are a different window. They stay in the
+        // database because rows are never deleted, so taking the newest sixty rows regardless of
+        // coverage fills short windows with old rows and joins two disjoint ranges across a gap.
+        const coverageFloor: CacheOrderCursor | null =
+            cacheRow?.coverageOldestCreatedAt !== undefined && cacheRow.coverageOldestCreatedAt > 0
+                ? { createdAt: cacheRow.coverageOldestCreatedAt, messageId: cacheRow.coverageOldestMessageId ?? '' }
+                : null;
+        const coverageCeil: CacheOrderCursor | null =
+            cacheRow?.coverageNewestCreatedAt !== undefined && cacheRow.coverageNewestCreatedAt > 0
+                ? { createdAt: cacheRow.coverageNewestCreatedAt, messageId: cacheRow.coverageNewestMessageId ?? '' }
+                : null;
+        let messages: Message[];
+        if (coverageFloor && coverageCeil && compareCacheCursors(coverageFloor, coverageCeil) <= 0) {
+            messages = await db.getSessionMessagesBefore(
+                session.id,
+                { createdAt: coverageCeil.createdAt + 1, messageId: '' },
+                coverageFloor,
+                HYDRATE_MESSAGE_LIMIT + 1,
+            );
+            messages = messages.filter((message) => {
+                const cursor = { createdAt: message.createdAt, messageId: messageIdentityKey(message) };
+                return compareCacheCursors(cursor, coverageFloor) >= 0
+                    && compareCacheCursors(cursor, coverageCeil) <= 0;
+            });
+        } else {
+            messages = await db.getSessionMessages(session.id, HYDRATE_MESSAGE_LIMIT + 1);
+            if (coverageFloor) {
+                messages = messages.filter((message) => compareCacheCursors(
+                    { createdAt: message.createdAt, messageId: messageIdentityKey(message) },
+                    coverageFloor,
+                ) >= 0);
+            }
+        }
         const tMessages = Date.now();
         if (messages.length === 0) {
             log.log(`📦 messageCache: no message rows for ${session.id}${cacheRow ? ' (cache row present)' : ''}`);
@@ -581,6 +615,12 @@ export async function saveMessageCache(
             stateDropped = true;
         }
         const stateMs = Date.now() - started;
+        // A state merged from two sources can be missing some of the window's newer messages even
+        // though it is small enough to keep. Materialising it on open would then drop those
+        // messages, so write the explicit window copy whenever the state does not cover it.
+        const stateIds = new Set<string>();
+        for (const message of trimmedState.messages.values()) stateIds.add(message.id);
+        const stateCoversWindow = newest.every((message) => stateIds.has(message.id));
         // The window's own floor, not the store's: the hot copy holds sixty messages, and reporting
         // the oldest seq the *store* reached would make the next paging read skip everything
         // between the two. Same rule the database load applies to a truncated window.
@@ -590,14 +630,14 @@ export async function saveMessageCache(
         // The synchronous copy a tap reads, written before the database on purpose: the next open
         // must not depend on this connection being free, or on the JS thread getting to the SQLite
         // callback in time. It is the same window and the same state the row below describes.
-        // One copy, never two: the state when it survived, and the messages themselves when it was
-        // dropped for size. A session full of tool output takes the second path most of the time.
+        // One copy, never two: the state when it covers the window, and the messages themselves
+        // when the state was dropped for size or misses part of the window.
         saveHotWindow(session.id, {
             // When the full state was too large this is the identity-only state; the messages
             // beside it are then the window itself. Both are needed: the state lets the next
             // ingest recognise the cached bubbles, the messages are what the screen draws.
             reducerStateJson,
-            messages: stateDropped ? newest : null,
+            messages: stateDropped || (!stateCoversWindow && stateIds.size > 0) ? newest : null,
             messageCount: newest.length,
             lastSeq,
             oldestSeq: hotOldestSeq,

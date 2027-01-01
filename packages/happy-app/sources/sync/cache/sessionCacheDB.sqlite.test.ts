@@ -164,4 +164,51 @@ describe('real SQLite cache path', () => {
         const allRows = await getSessionCacheDB().getSessionMessages(session.id);
         expect(allRows).toHaveLength(250);
     });
+
+    it('does not hydrate an older retained window across a gap after a disjoint save', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happy-cache-sqlite-gap-'));
+        tempDirs.push(dir);
+        const file = join(dir, 'happy_message_cache_v2.db');
+
+        const open = (): void => {
+            database = new DatabaseSync(file);
+            overrideExpoSqliteForTests(() => wrapDatabase());
+        };
+        open();
+        const session = makeSession();
+        const oldWindow = makeTimeline(50);
+        await saveMessageCache(session, oldWindow, createReducer(), 50, 1, true);
+
+        const newWindow: Message[] = Array.from({ length: 10 }, (_, index) => ({
+            kind: 'user-text' as const,
+            id: `new-${index}`,
+            localId: `local-new-${index}`,
+            createdAt: 20_000 + index,
+            seq: 51 + index,
+            text: `New ${index}`,
+        }));
+        await saveMessageCache(session, newWindow, createReducer(), 60, 51, false);
+
+        // SQLite keeps both sets of rows; only the coverage interval describes the live window.
+        const stored = await getSessionCacheDB().getSessionMessages(session.id);
+        expect(stored).toHaveLength(60);
+
+        try { database?.close(); } catch { /* already closed */ }
+        database = null;
+        resetSessionCacheDB();
+        open();
+
+        const loaded = await loadMessageCache(session);
+        expect(loaded?.messages.map((message) => message.id)).toEqual(
+            Array.from({ length: 10 }, (_, index) => `new-${index}`),
+        );
+        // The old rows are not contiguous with the new window, so cache-first paging must refuse.
+        const oldest = loaded!.messages[0]!;
+        const older = await loadOlderCachedMessages(
+            session.id,
+            { createdAt: oldest.createdAt, messageId: messageIdentityKey(oldest) },
+            100,
+        );
+        expect(older).toBeNull();
+    });
 });

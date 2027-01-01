@@ -222,6 +222,23 @@ describe('loadMessageCache', () => {
         expect(result?.messages.map((message) => message.id)).toEqual(['m0']);
     });
 
+    it('does not drop window messages a merged reducer state never reduced', async () => {
+        const session = makeSession('cursor');
+        overrideHotWindowStore(new HotStore());
+        const state = createReducer();
+        // Hydrating a cached window plus an adjacent live push leaves the cached reducer state
+        // without the newer message; the hot copy must still return the whole window.
+        state.messages.set('m0', {
+            id: 'm0', realID: null, createdAt: 1000, role: 'user', text: 'Message 0', event: null, tool: null,
+        });
+        await saveMessageCache(session, makeMessages(2), state, 5);
+
+        const result = await loadMessageCache(session);
+
+        // Hot windows are newest-first, like the reducer materialisation path.
+        expect(result?.messages.map((message) => message.id)).toEqual(['m1', 'm0']);
+    });
+
     it('returns null when there is no cache entry', async () => {
         const session = makeSession('cursor');
         const result = await loadMessageCache(session);
@@ -500,6 +517,14 @@ describe('loadOlderCachedMessages', () => {
         const row = await retaining.getSessionCache(session.id);
         expect(row?.coverageOldestCreatedAt).toBe(10_000);
         expect(row?.coverageNewestCreatedAt).toBe(10_009);
+
+        // The database keeps rows from the previous window, but the saved coverage says they are
+        // not part of the current window. A cold load must not fill its sixty slots with them
+        // across the gap.
+        const loaded = await loadMessageCache(session);
+        expect(loaded?.messages.map((message) => message.id)).toEqual(
+            Array.from({ length: 10 }, (_, i) => `new-${i}`),
+        );
     });
 });
 
