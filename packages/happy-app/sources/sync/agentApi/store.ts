@@ -216,12 +216,25 @@ function upsertMessage(
     if (targetIndex === -1) {
         // A live event can arrive before its run snapshot. Keep the message in a synthetic run
         // so the renderer never drops streamed output; the later run.started merges by id.
-        const synthetic: AgentWireRun = {
-            id: targetId,
-            status: 'running',
-            startedAt: normalized.createdAt ?? now,
-            messages: [],
-        };
+        // One-shot notice roles have no turn lifecycle of their own: a standalone service notice
+        // must not become a permanently running run (and live turn) at the end of the transcript.
+        const isOneShotNotice = normalized.role === 'service' || normalized.role === 'system';
+        const createdAt = normalized.createdAt ?? now;
+        const synthetic: AgentWireRun = isOneShotNotice
+            ? {
+                id: targetId,
+                kind: 'standalone',
+                status: 'completed',
+                startedAt: createdAt,
+                endedAt: createdAt,
+                messages: [],
+            }
+            : {
+                id: targetId,
+                status: 'running',
+                startedAt: createdAt,
+                messages: [],
+            };
         targetIndex = withoutDuplicate.length;
         withoutDuplicate.push(synthetic);
     }

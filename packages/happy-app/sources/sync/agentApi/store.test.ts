@@ -660,9 +660,91 @@ describe('reduceAgentApiEvent', () => {
         });
         expect(state.bootstrap!.context).toBeNull();
     });
+
+    it('treats a live standalone service notice as a completed run', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: 'standalone:local-1',
+                message: {
+                    id: 'local-1',
+                    role: 'service',
+                    createdAt: 55,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'Provider context was reset.' }],
+                    runId: 'standalone:local-1',
+                },
+            },
+        });
+        expect(state.runs).toHaveLength(1);
+        expect(state.runs[0]).toMatchObject({
+            id: 'standalone:local-1',
+            kind: 'standalone',
+            status: 'completed',
+            endedAt: 55,
+        });
+    });
 });
 
 describe('AgentApiSessionStore', () => {
+    it('drops a stale cached copy of a live service notice on initialize', async () => {
+        const text = 'Provider context was reset. Durable conversation history was handed off to the new provider.';
+        const canonical = {
+            id: 'standalone:cmyd43qb8jj4a012a4jpbiooo',
+            kind: 'standalone' as const,
+            status: 'completed' as const,
+            startedAt: 100,
+            endedAt: 100,
+            messages: [{
+                id: 'cmyd43qb8jj4a012a4jpbiooo',
+                role: 'service' as const,
+                createdAt: 100,
+                metadata: {},
+                content: [{ type: 'text' as const, text }],
+                runId: 'standalone:cmyd43qb8jj4a012a4jpbiooo',
+            }],
+        };
+        const stale = {
+            id: 'standalone:a5emwlv57a7zzul6pi4s3vk9',
+            status: 'running' as const,
+            startedAt: 100,
+            messages: [{
+                id: 'a5emwlv57a7zzul6pi4s3vk9',
+                role: 'service' as const,
+                createdAt: 100,
+                metadata: {},
+                content: [{ type: 'text' as const, text }],
+                runId: 'standalone:a5emwlv57a7zzul6pi4s3vk9',
+            }],
+        };
+        const cached: AgentApiSessionState = {
+            ...createAgentApiInitialState('agent-1'),
+            availability: 'available',
+            bootstrap: { ...bootstrap(), cursor: '4' } as AgentWireBootstrap,
+            runs: [run('turn:t1', { status: 'completed', endedAt: 200 }), canonical, stale],
+            lastCursor: '4',
+        };
+        let messageCalls = 0;
+        const fetchImpl = vi.fn(async (url: string) => {
+            if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
+            if (url.endsWith('/bootstrap')) return Promise.resolve(new Response(JSON.stringify({ ...bootstrap(), cursor: '4' }), { status: 200 }));
+            if (url.includes('/messages')) {
+                messageCalls += 1;
+                return Promise.resolve(new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 }));
+            }
+            return Promise.resolve(new Response('{}', { status: 404 }));
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>, cached);
+        await store.initialize();
+        expect(messageCalls).toBe(0);
+        expect(store.getState().runs.map((item) => item.id)).toEqual([
+            'turn:t1',
+            'standalone:cmyd43qb8jj4a012a4jpbiooo',
+        ]);
+    });
+
     it('loads bootstrap and messages, and marks old daemons unsupported', async () => {
         const fetchImpl = vi.fn(async (url: string) => {
             if (String(url).includes('/v0/config')) return Promise.resolve(new Response(JSON.stringify({ config: {} }), { status: 200 }));
