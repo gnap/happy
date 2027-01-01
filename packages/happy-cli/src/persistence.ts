@@ -5,6 +5,7 @@
  */
 
 import { FileHandle } from 'node:fs/promises'
+import type { CapabilityActivation } from './daemon/machineCapabilities';
 import { readFile, writeFile, mkdir, open, unlink, rename, stat } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdirSync, renameSync, chmodSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -482,6 +483,12 @@ export interface PersistedSession {
   lastHeartbeat?: number;
   /** Started through Happy Sidecar, in the user's desktop session. */
   requiresDesktop?: boolean;
+  /**
+   * Capabilities the process that currently (or last) represented this session was spawned
+   * with. This is activation evidence, not the requirement: requirements live in the lifecycle
+   * spec and `requiresDesktop`. Absent for rows written before the capability model.
+   */
+  capabilityActivations?: CapabilityActivation[];
   /**
    * Where this row came from: a process this machine started, or a session imported from the
    * server so that the catalog is complete on a machine that never ran it.

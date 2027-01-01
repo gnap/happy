@@ -30,6 +30,7 @@ import type { AgentApiRequest, AgentApiResponse } from './agentApiTypes';
 import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
+import type { MachineCapabilitySnapshot, SessionCapabilityView, SessionRequirement } from './machineCapabilities';
 import { legacyLifecycleEnabled } from './legacySurface';
 import { filterLanSessionSummaries, parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
@@ -176,6 +177,12 @@ export type LanSessionSummary = {
    * session that will never start.
    */
   desktop?: { required: boolean; available: boolean };
+  /**
+   * The session's declared capability requirements compared with machine availability and the
+   * process's activation evidence. Additive; absent for sessions with no requirements, so
+   * existing behavior and readers are unchanged.
+   */
+  capabilities?: SessionCapabilityView;
   /**
    * When this daemon began restarting the session, if it is restarting it.
    *
@@ -335,6 +342,11 @@ export type LanServerOptions = {
    */
   getMachine?: () => LanMachineInfo | null;
   getSessions: () => LanSessionSummary[];
+  /**
+   * The machine's live capability snapshot (providers and availability). Additive to the roster
+   * answer and served on its own route; absent on older daemons.
+   */
+  getCapabilities?: () => MachineCapabilitySnapshot;
   /** Sessions this machine has archived, so a reader can apply deletions from the same state. */
   getTombstones?: () => Array<{ sessionId: string; tag?: string; at: number }>;
   /**
@@ -482,6 +494,14 @@ export type LanServerOptions = {
     mode?: 'wait' | 'accept',
     profile?: import('./types').RestartProfileAsk,
   ) => Promise<import('./types').RestartSessionResult>;
+  /**
+   * Change a session's declared capability requirements without restarting it. The daemon writes
+   * the requirement to its records and reports whether the process must be restarted to satisfy it.
+   */
+  updateSessionRequirements?: (
+    sessionId: string,
+    requirements: SessionRequirement[],
+  ) => Promise<import('./types').UpdateSessionRequirementsResult> | import('./types').UpdateSessionRequirementsResult;
   /**
    * A control call the *session* acts on, forwarded to its process: abort the turn in flight, or
    * answer a permission request it is waiting on.
@@ -2143,6 +2163,27 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     revision: opts.lifecycle?.revision() ?? 0,
     tombstones: opts.getTombstones?.() ?? [],
     knownVersions: true,
+    ...(opts.getCapabilities ? { capabilities: opts.getCapabilities() } : {}),
+  });
+
+  /**
+   * What this machine can do right now, independent of any session.
+   *
+   * Machine-service capabilities (e.g. a managed local proxy) are listed here for the App to
+   * manage, but never become session requirements. The roster answer carries the same snapshot
+   * for readers that already fetch sessions; this route lets a caller ask for it alone.
+   */
+  app.get('/lan/capabilities', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.getCapabilities) {
+      return reply.code(404).send({ error: 'this daemon does not describe its capabilities' });
+    }
+    return reply.send({
+      v: LAN_PROTOCOL_VERSION,
+      ...opts.getCapabilities(),
+    });
   });
 
   app.get('/lan/sessions', async (request, reply) => {
@@ -2357,6 +2398,52 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   });
 
   /**
+   * Declare or withdraw a session's capability requirements.
+   *
+   * This changes what the conversation requires, not where its current process runs: no process
+   * is stopped or spawned here. A newly added requirement the running process does not satisfy is
+   * reported as `needs_restart`, and the single restart route is what satisfies it through the
+   * capability provider. Requires the account's proof like every other session mutation.
+   */
+  app.post('/lan/sessions/:sessionId/requirements', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    if (!requireAccountProof(request, { operation: 'requirements', target: sessionId })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.updateSessionRequirements) {
+      return reply.code(404).send({ error: 'this daemon does not update session requirements' });
+    }
+    const body = request.body as { requirements?: unknown } | null;
+    if (!Array.isArray(body?.requirements)) {
+      return reply.code(400).send({ error: 'requirements must be an array' });
+    }
+    const requirements: SessionRequirement[] = [];
+    for (const raw of body.requirements) {
+      if (!raw || typeof raw !== 'object' || typeof (raw as { capability?: unknown }).capability !== 'string') {
+        return reply.code(400).send({ error: 'each requirement needs a capability id' });
+      }
+      const capability = (raw as { capability: string }).capability;
+      const version = (raw as { version?: unknown }).version;
+      if (version !== undefined && (typeof version !== 'number' || !Number.isInteger(version) || version < 1)) {
+        return reply.code(400).send({ error: 'requirement version must be a positive integer' });
+      }
+      const options = (raw as { options?: unknown }).options;
+      requirements.push({
+        capability,
+        ...(typeof version === 'number' ? { version } : {}),
+        ...(options && typeof options === 'object' && !Array.isArray(options)
+          ? { options: options as Record<string, unknown> }
+          : {}),
+      });
+    }
+    const result = await opts.updateSessionRequirements(sessionId, requirements);
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...result });
+  });
+
+  /**
    * Start a session on this machine.
    *
    * The same work as the server's `spawn-happy-session` RPC, on the channel that is up when the
@@ -2470,7 +2557,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       case 'requestToApproveDirectoryCreation':
         return reply.send({ type: 'requestToApproveDirectoryCreation', directory: result.directory });
       case 'error':
-        return reply.code(500).send({ error: result.errorMessage, type: 'error', errorMessage: result.errorMessage });
+        return reply.code(500).send({
+          error: result.errorMessage,
+          type: 'error',
+          errorMessage: result.errorMessage,
+          ...(result.capabilityError !== undefined ? { capabilityError: result.capabilityError } : {}),
+        });
     }
   });
 

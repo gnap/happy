@@ -6,6 +6,7 @@ import { Metadata } from '@/api/types';
 import { ChildProcess } from 'child_process';
 import type { SandboxConfig } from '@/persistence';
 import type { SessionPhase } from './sessionStatus';
+import type { CapabilityActivation, CapabilityError, SessionCapabilityView, SessionRequirement } from './machineCapabilities';
 
 /**
  * What an archive or a delete did, rather than whether it "succeeded".
@@ -83,6 +84,19 @@ export type SessionControlResult = {
 export type RestartSessionResult = SessionControlResult & {
     newSessionId?: string;
     error?: string;
+    /** Set when a session requirement cannot be satisfied by this machine. */
+    capabilityError?: CapabilityError;
+};
+
+/** What updating a session's declared capability requirements did. */
+export type UpdateSessionRequirementsResult = {
+    success: boolean;
+    sessionId?: string;
+    requirements?: SessionRequirement[];
+    capability?: SessionCapabilityView;
+    error?: string;
+    reason?: string;
+    capabilityError?: CapabilityError;
 };
 
 /**
@@ -160,6 +174,11 @@ export interface TrackedSession {
    * logs in, and the roster says so.
    */
   requiresDesktop?: boolean;
+  /**
+   * What the spawn actually activated for this process generation. Requirements say what the
+   * session needs; this says which provider satisfied them (or was recorded as missing).
+   */
+  capabilityActivations?: CapabilityActivation[];
   /** Timestamp of last heartbeat received from this session (Date.now()) */
   lastHeartbeat?: number;
   /** Timestamp when the session process was spawned (Date.now()) */

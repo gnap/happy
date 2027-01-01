@@ -571,6 +571,14 @@ export function startDaemonControlServer({
             phase: z.string().optional(),
             reason: z.string().optional(),
             message: z.string().optional(),
+            capabilityError: z.object({
+              code: z.string(),
+              capability: z.string(),
+              reason: z.string(),
+              message: z.string(),
+              retryable: z.boolean(),
+              action: z.string().optional(),
+            }).optional(),
           })
         }
       }

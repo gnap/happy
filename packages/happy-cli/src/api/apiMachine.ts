@@ -17,7 +17,7 @@ import { backoff } from '@/utils/time';
 import { localRouteNames } from '@/daemon/proxy/routes';
 import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
-import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk } from '../daemon/types';
+import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk, UpdateSessionRequirementsResult } from '../daemon/types';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
 import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
 import type { HarnessSupportRequest, HarnessSupportResponse } from '@/harnessSupport';
@@ -189,6 +189,7 @@ type MachineRpcHandlers = {
     /** Stop a session and keep it, marked archived. */
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
+    updateSessionRequirements?: (sessionId: string, requirements: import('@/daemon/machineCapabilities').SessionRequirement[]) => UpdateSessionRequirementsResult | Promise<UpdateSessionRequirementsResult>;
     getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
     getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
     getHarnessSupport: (request: HarnessSupportRequest) => Promise<HarnessSupportResponse>;
@@ -222,6 +223,7 @@ export class ApiMachineClient {
         deleteSession,
         archiveSession,
         restartSession,
+        updateSessionRequirements,
         getProviderUsage,
         getUsageActivity,
         getHarnessSupport,
@@ -463,6 +465,24 @@ export class ApiMachineClient {
                 logger.debug(`[API MACHINE] restartSession: ${sessionId} — error:`, err);
             });
             return { success: true, accepted: true, stage: 'scheduled', ref: sessionId, phase: 'Restarting' };
+        });
+
+        // Update declared session requirements without restarting. The App uses this to turn
+        // the GUI capability requirement on/off for an existing conversation; satisfying a new
+        // requirement is still the single restart action's job.
+        this.rpcHandlerManager.registerHandler('updateSessionRequirements', async (params: any) => {
+            const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
+            const requirements = Array.isArray(params?.requirements) ? params.requirements : null;
+            if (!sessionId) {
+                throw new Error('Session ID is required');
+            }
+            if (!requirements) {
+                throw new Error('Requirements must be an array');
+            }
+            if (!updateSessionRequirements) {
+                return { success: false, reason: 'unsupported', error: 'this daemon cannot update session requirements' } satisfies UpdateSessionRequirementsResult;
+            }
+            return updateSessionRequirements(sessionId, requirements);
         });
 
         // Register provider plan-usage handler. The caller sends only authenticated harness

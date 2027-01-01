@@ -8,6 +8,7 @@ import { run as runRipgrep } from '@/modules/ripgrep/index';
 import { run as runDifftastic } from '@/modules/difftastic/index';
 import { RpcHandlerManager } from '../../api/rpc/RpcHandlerManager';
 import { validatePath } from './pathSecurity';
+import type { CapabilityError } from '@/daemon/machineCapabilities';
 
 const execAsync = promisify(exec);
 
@@ -225,7 +226,7 @@ export type SpawnSessionResult =
         dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
-    | { type: 'error'; errorMessage: string };
+    | { type: 'error'; errorMessage: string; capabilityError?: CapabilityError };
 
 /**
  * Register all RPC handlers with the session
