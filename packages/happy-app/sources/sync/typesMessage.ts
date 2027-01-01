@@ -92,6 +92,14 @@ export type Message = (UserTextMessage | AgentTextMessage | ToolCallMessage | Mo
     /** Stable wire envelope id, when it differs from the local display id. */
     realId?: string;
     /**
+     * A local optimistic user bubble, not yet settled by a server/daemon echo.
+     *
+     * Its `id` is the reducer's display id while `localId` is the wire identity, so shape alone
+     * cannot tell it apart from a delivered message; this flag survives the reducer state and
+     * cache round-trips.
+     */
+    pending?: boolean;
+    /**
      * The producer's identity for this message — the same value every channel carries, which is
      * what lets the same message delivered by two of them collapse to one bubble.
      */

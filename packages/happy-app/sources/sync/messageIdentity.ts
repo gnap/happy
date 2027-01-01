@@ -23,6 +23,7 @@ type Identified = {
     localId?: string | null;
     createdAt?: number;
     seq?: number;
+    pending?: boolean;
 };
 
 /**
@@ -44,13 +45,13 @@ export function messageIdentityKey(message: { id: string; localId?: string | nul
  * newest page the channel has" — so it must never make a cached history look stale and be thrown
  * away with it.
  */
-export function isPendingMessage(message: { id: string; localId?: string | null }): boolean {
-    return message.localId != null && message.id === message.localId;
+export function isPendingMessage(message: { id: string; localId?: string | null; pending?: boolean }): boolean {
+    return message.localId != null && (message.id === message.localId || message.pending === true);
 }
 
 /** Whether this copy of a message is the one the server assigned an id to. */
 function carriesServerId(message: Identified, localId: string): boolean {
-    return message.id !== localId;
+    return !isPendingMessage(message) && message.id !== localId;
 }
 
 /**
@@ -123,7 +124,7 @@ export type HydratedWindowRelation = 'overlap' | 'cached-newer' | 'held-newer';
  * just delivered, and a stale live slice must not replace a newer cache. `overlap` means the
  * caller may merge by identity; the other two mean it must not.
  */
-function seqBounds(messages: Identified[]): { min: number; max: number } | null {
+function seqBounds(messages: readonly Identified[]): { min: number; max: number } | null {
     let min = Infinity;
     let max = 0;
     for (const message of messages) {
@@ -134,9 +135,9 @@ function seqBounds(messages: Identified[]): { min: number; max: number } | null 
     return max > 0 ? { min, max } : null;
 }
 
-export function hydrateWindowRelation<T extends Identified>(
-    held: T[],
-    cached: T[],
+export function hydrateWindowRelation(
+    held: readonly Identified[],
+    cached: readonly Identified[],
     options: { cachedLastSeq?: number } = {},
 ): HydratedWindowRelation {
     // Pending optimistic bubbles are local UI, not a delivered page. They are re-attached after

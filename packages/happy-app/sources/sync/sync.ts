@@ -91,7 +91,7 @@ import { agentApiAgentIdForSession } from './agentApi/identity';
 import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
-import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
+import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageHasNewerMessages, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { CliProxyServiceSnapshot, DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
@@ -7535,11 +7535,7 @@ class Sync {
         let keepWindow = false;
         if (read && replace && hasWindow) {
             const held = getSessionMessages(sessionId)?.messages ?? [];
-            const heldNewest = held.length > 0 ? held[held.length - 1].createdAt : 0;
-            const pageNewest = read.messages.length > 0
-                ? Math.max(...read.messages.map((message) => message.createdAt))
-                : 0;
-            if (pageNewest <= heldNewest) {
+            if (!pageHasNewerMessages(held, read.messages)) {
                 keepWindow = true;
                 log.log(`📡 fetchSessionFromDaemon: replacement page for ${sessionId} is not newer than the window; keeping the window`);
             }
@@ -12929,18 +12925,25 @@ class Sync {
      * the server had already delivered.
      */
     private withoutStoredDuplicates(sessionId: string, messages: NormalizedMessage[]): NormalizedMessage[] {
-        const known = new Set<string>();
+        const knownIds = new Set<string>();
+        const byLocalId = new Map<string, Message>();
         for (const message of getSessionMessages(sessionId)?.messages ?? []) {
-            known.add(message.id);
+            knownIds.add(message.id);
             // Not every variant carries a localId (mode-switch messages do not), so narrow first.
             const localId = 'localId' in message ? message.localId : null;
             if (localId) {
-                known.add(localId);
+                byLocalId.set(localId, message);
             }
         }
-        return messages.filter(
-            (message) => !known.has(message.id) && !(message.localId && known.has(message.localId))
-        );
+        return messages.filter((message) => {
+            if (knownIds.has(message.id)) return false;
+            if (!message.localId) return true;
+            const existing = byLocalId.get(message.localId);
+            if (!existing) return true;
+            // A server/daemon echo of an optimistic bubble is not a duplicate to drop: applying it
+            // settles the bubble with the server id/seq/writer without drawing a second row.
+            return isPendingMessage(existing) && !isPendingMessage(message);
+        });
     }
 
     private applyMessages = (sessionId: string, messages: NormalizedMessage[]) => {

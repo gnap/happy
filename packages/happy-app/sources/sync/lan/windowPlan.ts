@@ -139,6 +139,16 @@ export function daemonWindowEdges(args: {
  * Messages the page itself repeats are dropped, and a message is matched by id or `localId`
  * because the same record carries different ids on the two channels.
  */
+export function pageHasNewerMessages(
+    held: readonly { createdAt: number }[],
+    page: readonly { createdAt: number }[],
+): boolean {
+    if (page.length === 0) return false;
+    const newest = (messages: readonly { createdAt: number }[]): number =>
+        messages.reduce((max, message) => Math.max(max, message.createdAt), 0);
+    return newest(page) > newest(held);
+}
+
 export function carryOlderThanPage<T extends { id: string; createdAt: number; localId?: string | null }>(
     held: readonly T[],
     page: readonly { id: string; localId?: string | null; createdAt: number }[],

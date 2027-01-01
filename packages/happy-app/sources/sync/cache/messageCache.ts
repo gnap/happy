@@ -405,6 +405,19 @@ export async function loadOlderCachedMessages(
             createdAt: row.coverageOldestCreatedAt,
             messageId: row.coverageOldestMessageId ?? '',
         };
+        // The cache is only a page source inside its covered interval. If the window on screen
+        // starts past the coverage's newest edge, the rows still in the database belong to an
+        // older, discarded window with a hole between them and the held one; joining them would
+        // hide the missing range and leave the server cursor behind.
+        if (row.coverageNewestCreatedAt !== undefined && row.coverageNewestCreatedAt > 0) {
+            const ceiling = {
+                createdAt: row.coverageNewestCreatedAt,
+                messageId: row.coverageNewestMessageId ?? '',
+            };
+            if (compareCacheCursors(ceiling, before) < 0) {
+                return null;
+            }
+        }
         const rows = await db.getSessionMessagesBefore(sessionId, before, floor, limit + 1);
         if (rows.length === 0) {
             return null;

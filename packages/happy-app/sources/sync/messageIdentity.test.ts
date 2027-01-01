@@ -35,6 +35,11 @@ describe('collapseDuplicateMessages', () => {
         const third = { id: 'server-1', localId: 'local-1', createdAt: 300 };
         expect(collapseDuplicateMessages([queued, third, echoed])).toEqual([third]);
     });
+
+    it('prefers the server echo over a stored pending bubble even when it is newer', () => {
+        const storedPending = { id: 'display-random', localId: 'local-1', pending: true, createdAt: 300 };
+        expect(collapseDuplicateMessages([storedPending, echoed])).toEqual([echoed]);
+    });
 });
 
 describe('hydrateWindowRelation', () => {
@@ -96,6 +101,15 @@ describe('hydrateWindowRelation', () => {
         ];
         expect(hydrateWindowRelation([pending], cached, { cachedLastSeq: 60 })).toBe('cached-newer');
     });
+
+    it('recognises a stored optimistic bubble whose display id was allocated by the reducer', () => {
+        const storedPending = { id: 'display-random', localId: 'local-now', pending: true, createdAt: 50_000 };
+        const cached = [
+            { id: 'c-59', localId: 'l-59', createdAt: 1_000, seq: 59 },
+            { id: 'c-60', localId: 'l-60', createdAt: 1_050, seq: 60 },
+        ];
+        expect(hydrateWindowRelation([storedPending], cached, { cachedLastSeq: 60 })).toBe('cached-newer');
+    });
 });
 
 describe('mergePageIntoWindow', () => {
@@ -148,6 +162,16 @@ describe('mergePageIntoWindow', () => {
         ];
         const pending = [
             { id: 'local-1', localId: 'local-1', createdAt: 100 },
+        ];
+        expect(mergePageIntoWindow(cached, pending)).toBeNull();
+    });
+
+    it('keeps the cached server copy instead of a stored pending bubble', () => {
+        const cached = [
+            { id: 'server-1', localId: 'local-1', createdAt: 100 },
+        ];
+        const pending = [
+            { id: 'display-random', localId: 'local-1', pending: true, createdAt: 100 },
         ];
         expect(mergePageIntoWindow(cached, pending)).toBeNull();
     });

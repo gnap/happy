@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './windowPlan';
+import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageHasNewerMessages, pageMovedTheLog, planDaemonRead } from './windowPlan';
+
+describe('pageHasNewerMessages', () => {
+    it('is false when a short replacement page is older than the newest held message', () => {
+        // Store order is newest-first; the guard must compare against the newest message, not the
+        // last array element (the oldest one).
+        const held = [{ createdAt: 1000 }, { createdAt: 700 }, { createdAt: 100 }];
+        expect(pageHasNewerMessages(held, [{ createdAt: 300 }, { createdAt: 600 }])).toBe(false);
+    });
+
+    it('is true when the page carries a message newer than the held window', () => {
+        const held = [{ createdAt: 1000 }, { createdAt: 100 }];
+        expect(pageHasNewerMessages(held, [{ createdAt: 900 }, { createdAt: 1200 }])).toBe(true);
+    });
+
+    it('is false for an empty page', () => {
+        expect(pageHasNewerMessages([{ createdAt: 100 }], [])).toBe(false);
+    });
+});
 
 describe('planDaemonRead', () => {
     it('continues from the window it already holds', () => {

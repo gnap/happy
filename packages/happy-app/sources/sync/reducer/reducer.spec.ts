@@ -54,6 +54,35 @@ describe('reducer', () => {
             expect(state.localIds.has('local123')).toBe(true);
         });
 
+        it('marks an optimistic user bubble pending and settles it on the server echo', () => {
+            const state = createReducer();
+            const optimistic: NormalizedMessage[] = [{
+                id: 'local-1',
+                localId: 'local-1',
+                createdAt: 1000,
+                role: 'user',
+                content: { type: 'text', text: 'Hello' },
+                isSidechain: false,
+            }];
+            const first = reducer(state, optimistic);
+            expect(first.messages[0]).toMatchObject({ kind: 'user-text', pending: true });
+
+            const echo: NormalizedMessage[] = [{
+                id: 'server-1',
+                localId: 'local-1',
+                createdAt: 1000,
+                role: 'user',
+                content: { type: 'text', text: 'Hello' },
+                isSidechain: false,
+                seq: 7,
+            }];
+            const second = reducer(state, echo);
+            expect(second.messages).toHaveLength(1);
+            expect(second.messages[0]).toMatchObject({ id: first.messages[0].id, seq: 7 });
+            expect(second.messages[0].pending).toBeUndefined();
+            expect(state.messageIds.get('server-1')).toBe(first.messages[0].id);
+        });
+
         it('should deduplicate user messages by localId', () => {
             const state = createReducer();
             
