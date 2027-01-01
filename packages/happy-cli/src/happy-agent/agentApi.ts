@@ -794,10 +794,15 @@ export class HappyHarnessAgentApi {
           return { ok: true, result: { message: resultMessage } };
         } catch (error) {
           const text = error instanceof Error ? error.message : String(error);
+          const reason = /not found|no such sub-?agent/i.test(text)
+            ? 'absent'
+            : /^(Unknown provider|Provider "|Smart Profile ")/.test(text)
+              ? 'invalid'
+              : 'error';
           return {
             ok: false,
             error: text,
-            reason: /not found|no such sub-?agent/i.test(text) ? 'absent' : 'error',
+            reason,
           };
         }
       }

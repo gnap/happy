@@ -643,6 +643,61 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
     };
 
+    /**
+     * Preflight a canonical provider selected through the Agent API before the message is
+     * admitted to the session log/outbox. Without this, an unavailable profile is rejected only
+     * inside the async message handler after delivery: the App already got a 200 and the
+     * rejected prompt stays behind as an unanswered row. The actual route resolution still runs
+     * in handleUserMessage; this only rejects entries the published provider directory already
+     * knows cannot run Happy Harness.
+     */
+    const assertAgentApiProviderAvailable = async (
+        message: UserMessage,
+        options?: { mode?: AgentWireMode | null },
+    ): Promise<void> => {
+        if (!multiProviderEnabled) return;
+        const metaRecord = message.meta as (typeof message.meta & { providerId?: string }) | undefined;
+        const providerId = (options?.mode?.providerId ?? metaRecord?.providerId ?? '').trim();
+        if (providerId.length === 0 || providerId === HAPPY_AGENT_PROVIDER_ID) return;
+        const classified = classifyHappyHarnessProviderId(providerId);
+        if (classified.kind === 'unknown') {
+            throw new Error(`Unknown provider "${providerId}".`);
+        }
+        if (classified.kind === 'profile') {
+            let profile = providerCatalogProfiles.find((candidate) => candidate.id === classified.profileId);
+            if (!profile || !profile.runtime) {
+                // Refresh once so a newly added profile or repaired credential is not rejected
+                // against a stale directory.
+                providerCatalogSignature = null;
+                await refreshVaultProfiles();
+                profile = providerCatalogProfiles.find((candidate) => candidate.id === classified.profileId);
+            }
+            if (!profile) {
+                throw new Error(`Provider "${classified.profileId}" is not available from the daemon vault.`);
+            }
+            if (!profile.runtime) {
+                throw new Error(`Provider "${profile.name}" is unavailable: ${profile.unavailableReason ?? 'Profile is unavailable.'}`);
+            }
+            return;
+        }
+        if (classified.kind === 'smart_profile') {
+            const smartIdFor = (candidate: HappyHarnessSmartProfileCatalogInput) =>
+                candidate.id ?? happySmartProfileProviderId(candidate.harness);
+            let smart = providerCatalogSmartProfiles.find((candidate) => smartIdFor(candidate) === providerId);
+            if (!smart || smart.available === false) {
+                providerCatalogSignature = null;
+                await refreshVaultProfiles();
+                smart = providerCatalogSmartProfiles.find((candidate) => smartIdFor(candidate) === providerId);
+            }
+            if (!smart) {
+                throw new Error(`Smart Profile "${providerId}" is not available.`);
+            }
+            if (smart.available === false) {
+                throw new Error(smart.unavailableReason ?? `Smart Profile "${providerId}" is unavailable.`);
+            }
+        }
+    };
+
     const conversationHistory = createConversationHistory(async () => readLegacyAgentProjectionEntries({
         tag: sessionTag,
         site: settings.machineId,
@@ -3659,7 +3714,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             encryptionVariant: opts.credentials.encryption.type === 'dataKey' ? 'dataKey' : 'legacy',
             ...(subagent ? { subagent } : {}),
         }),
-        deliverUserMessage: async (message) => {
+        deliverUserMessage: async (message, options) => {
+            await assertAgentApiProviderAvailable(message, options);
             const localId = message.localKey ?? randomUUID();
             // Route through the session's own incoming-message path so the legacy log mirror,
             // server outbox and legacy App clients keep seeing messages sent over the new API.

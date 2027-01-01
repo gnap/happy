@@ -2499,12 +2499,19 @@ describe('runHappyAgent integration', () => {
             'claude-b': { id: 'claude-b', name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') },
             'claude-c': { id: 'claude-c', name: 'Claude C', compatibility: { claude: true }, environmentVariables: claudeEnv('token-c', 'https://gateway.example.test') },
             'codex-c': { id: 'codex-c', name: 'Codex C', compatibility: { codex: true }, environmentVariables: codexEnv },
+            'unavailable-d': {
+                id: 'unavailable-d',
+                name: 'Unavailable D',
+                compatibility: { 'happy-agent': true },
+                environmentVariables: { ANTHROPIC_BASE_URL: 'https://unavailable.example.test' },
+            },
         };
         vi.mocked(listDaemonProfiles).mockResolvedValue([
             { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
             { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
             { id: 'claude-c', name: 'Claude C', compatibility: { claude: true } },
             { id: 'codex-c', name: 'Codex C', compatibility: { codex: true } },
+            { id: 'unavailable-d', name: 'Unavailable D', compatibility: { 'happy-agent': true } },
         ]);
         vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => resolvedById[id] ?? null);
         const baseResolve = state.resolveRuntime!;
@@ -2569,6 +2576,7 @@ describe('runHappyAgent integration', () => {
                 'happy-profile:claude-b',
                 'happy-profile:claude-c',
                 'happy-profile:codex-c',
+                'happy-profile:unavailable-d',
                 'happy-smart:claude',
             ]));
         }, { timeout: 5_000 });
@@ -2579,6 +2587,12 @@ describe('runHappyAgent integration', () => {
             availability: { available: true },
             capabilities: ['route-switch', 'context-handoff', 'read-history'],
         });
+        expect(config.providers['happy-profile:unavailable-d']).toMatchObject({
+            kind: 'profile',
+            profileId: 'unavailable-d',
+            availability: { available: false },
+        });
+        expect(config.providers['happy-profile:unavailable-d'].availability.reason).toContain('credential');
         expect(config.providers['happy-smart:claude']).toMatchObject({
             kind: 'smart_profile',
             memberProfileIds: ['claude-a', 'claude-b', 'claude-c'],
@@ -2660,6 +2674,30 @@ describe('runHappyAgent integration', () => {
             && envelope.turn === resetNotice?.turn);
         expect(resetTurnEnd).toBeDefined();
         expect(session.envelopes.indexOf(resetNotice!)).toBeLessThan(session.envelopes.indexOf(resetTurnEnd!));
+
+        // An unavailable provider is rejected before the message enters the session log and
+        // leaves the active route untouched.
+        const deliverSpy = vi.spyOn(session, 'deliverApiUserMessage');
+        const requestsBeforeUnavailable = state.mainRequests.length;
+        const unavailableResponse = await agentApi({
+            op: 'send',
+            body: {
+                id: 'mp-unavailable',
+                text: 'must not be delivered',
+                delivery: 'queue',
+                mode: mode('happy-profile:unavailable-d'),
+            },
+        });
+        expect(unavailableResponse).toMatchObject({ ok: false, reason: 'invalid' });
+        expect(unavailableResponse.error).toMatch(/Provider "Unavailable D" is unavailable/);
+        expect(deliverSpy).not.toHaveBeenCalled();
+        deliverSpy.mockRestore();
+        expect(state.mainRequests).toHaveLength(requestsBeforeUnavailable);
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:codex-c');
+        expect(await agentApi({ op: 'getMode' })).toMatchObject({
+            ok: true,
+            result: { mode: { providerId: 'happy-profile:codex-c' } },
+        });
     });
 
     it('switches provider on a failed turn through Agent API and ignores duplicate mutations', async () => {
