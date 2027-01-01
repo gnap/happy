@@ -23,7 +23,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { KATEX_CSS_FULL } from './katex-css-full';
 import { t } from '@/text';
 import { isRunningInTauri, usesMouseTextSelection } from '@/utils/platform';
-import { fileReferenceFromInlineCode } from './filePathSpans';
+import { fileReferenceFromFileUrl, fileReferenceFromInlineCode } from './filePathSpans';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 
 // Option type for callback
@@ -254,7 +254,14 @@ export const MarkdownView = React.memo((props: {
                 containerStyle={contentContainerStyle}
                 markdownStyle={enrichedMarkdownStyle}
                 md4cFlags={{ latexMath: false }}
-                onLinkPress={({ url }) => { void openExternalUrl(url); }}
+                onLinkPress={({ url }) => {
+                    const fileReference = fileReferenceFromFileUrl(url);
+                    if (fileReference && props.onFilePress) {
+                        props.onFilePress(fileReference.path, fileReference.line, fileReference.column);
+                        return;
+                    }
+                    void openExternalUrl(url);
+                }}
             />
         );
     }
@@ -518,6 +525,20 @@ function RenderSpans(props: { spans: MarkdownSpan[], baseStyle?: any }) {
             }
 
             if (span.url) {
+                const fileReference = onFilePress ? fileReferenceFromFileUrl(span.url) : null;
+                if (fileReference) {
+                    return (
+                        <Text
+                            key={index}
+                            selectable
+                            accessibilityRole="link"
+                            onPress={() => onFilePress!(fileReference.path, fileReference.line, fileReference.column)}
+                            style={[props.baseStyle, style.link, style.filePath, span.styles.map(s => (style as any)[s])]}
+                        >
+                            {span.text}
+                        </Text>
+                    );
+                }
                 if (isRunningInTauri()) {
                     return (
                         <Text

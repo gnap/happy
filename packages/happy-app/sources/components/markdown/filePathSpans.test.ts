@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filePathFromInlineCode, fileReferenceFromInlineCode } from './filePathSpans';
+import { filePathFromInlineCode, fileReferenceFromFileUrl, fileReferenceFromInlineCode } from './filePathSpans';
 
 describe('filePathFromInlineCode', () => {
     it('recognises the paths the agent writes', () => {
@@ -55,5 +55,27 @@ describe('filePathFromInlineCode', () => {
         expect(filePathFromInlineCode('src/*.ts')).toBeNull();
         expect(filePathFromInlineCode('~/secret.md')).toBeNull();
         expect(filePathFromInlineCode('x'.repeat(400) + '.ts')).toBeNull();
+    });
+});
+
+describe('fileReferenceFromFileUrl', () => {
+    it('turns absolute file URLs into session file references', () => {
+        expect(fileReferenceFromFileUrl('file:///home/gnap/Worktrees/mk-moe/evidence.md')).toEqual({
+            path: '/home/gnap/Worktrees/mk-moe/evidence.md',
+        });
+        expect(fileReferenceFromFileUrl('file://localhost/tmp/with%20space/report.md')).toEqual({
+            path: '/tmp/with space/report.md',
+        });
+        expect(fileReferenceFromFileUrl('file:///tmp/evidence.md#L10-L12')).toEqual({
+            path: '/tmp/evidence.md',
+            line: 10,
+            endLine: 12,
+        });
+    });
+
+    it('leaves external and non-local URLs for normal link handling', () => {
+        expect(fileReferenceFromFileUrl('https://example.com/a.md')).toBeNull();
+        expect(fileReferenceFromFileUrl('file://server/share/a.md')).toBeNull();
+        expect(fileReferenceFromFileUrl('file:///bad%zz')).toBeNull();
     });
 });
