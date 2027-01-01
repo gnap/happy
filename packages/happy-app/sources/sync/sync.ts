@@ -156,6 +156,7 @@ import {
 } from './profileVaultRecipients';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, isPendingMessage, mergePageIntoWindow } from './messageIdentity';
+import { carryReducerState } from './reducer/reducer';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
 import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
@@ -4913,6 +4914,11 @@ class Sync {
             const hasOlderMessages = useCacheWindow
                 ? cached.hasOlderMessages
                 : cached.hasOlderMessages || (heldWindow?.hasOlderMessages ?? false);
+            carryReducerState(
+                cached.reducerState,
+                heldWindow?.reducerState,
+                new Set(messages.map((message) => message.id)),
+            );
             storage.getState().applyHydratedCache(
                 sessionId,
                 messages,
@@ -5315,7 +5321,8 @@ class Sync {
                     }
                 }
 
-                const heldBeforePage = getSessionMessages(sessionId)?.messages ?? [];
+                const heldWindowBeforePage = getSessionMessages(sessionId);
+                const heldBeforePage = heldWindowBeforePage?.messages ?? [];
                 const disposition = planServerPageApplication({
                     heldMessages: heldBeforePage,
                     pageMessages: normalizedMessages,
@@ -5334,24 +5341,23 @@ class Sync {
                             this.backfillMessageGaps(sessionId, gaps);
                         }
                     }
+                    // A pending send is local UI, not part of the old range; replacing the
+                    // window must not make the user's unsent bubble disappear. Carry its reducer
+                    // identity too, or its echo would allocate a second bubble. If the page
+                    // already carries the echo, the page's own copy settles it instead.
+                    const pageKeys = new Set(normalizedMessages.map((message) => messageIdentityKey(message)));
+                    const carriedPending = heldBeforePage.filter((message) =>
+                        isPendingMessage(message) && !pageKeys.has(messageIdentityKey(message)));
                     storage.getState().replaceWindow(
                         sessionId,
                         normalizedMessages,
                         pageOldestSeq,
                         pageNewestSeq,
                         pageOldestSeq > 1,
+                        carriedPending.length > 0
+                            ? { messages: carriedPending, reducerState: heldWindowBeforePage?.reducerState }
+                            : undefined,
                     );
-                    // A pending send is local UI, not part of the old range; replacing the
-                    // window must not make the user's unsent bubble disappear.
-                    const pendingHeld = heldBeforePage.filter(isPendingMessage);
-                    if (pendingHeld.length > 0) {
-                        storage.getState().applyCachedOlderMessages(
-                            sessionId,
-                            pendingHeld,
-                            pageOldestSeq,
-                            pageOldestSeq > 1,
-                        );
-                    }
                     this.scheduleCacheSave(sessionId);
                     log.log(
                         `💬 fetchMessages: ${sessionId} latest page [${pageOldestSeq}-${pageNewestSeq}] is disjoint from the held window; replacing it`,

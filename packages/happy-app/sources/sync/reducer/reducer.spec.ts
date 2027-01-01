@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { NormalizedMessage } from '../typesRaw';
-import { createReducer } from './reducer';
+import { carryReducerState, createReducer } from './reducer';
 import { reducer } from './reducer';
 import { AgentState } from '../storageTypes';
 
@@ -81,6 +81,35 @@ describe('reducer', () => {
             expect(second.messages[0]).toMatchObject({ id: first.messages[0].id, seq: 7 });
             expect(second.messages[0].pending).toBeUndefined();
             expect(state.messageIds.get('server-1')).toBe(first.messages[0].id);
+        });
+
+        it('settles a carried pending bubble against a cached reducer state', () => {
+            const liveState = createReducer();
+            const first = reducer(liveState, [{
+                id: 'local-1',
+                localId: 'local-1',
+                createdAt: 1000,
+                role: 'user',
+                content: { type: 'text', text: 'Hello' },
+                isSidechain: false,
+            }]);
+            const displayId = first.messages[0].id;
+
+            const cachedState = createReducer();
+            carryReducerState(cachedState, liveState, new Set([displayId]));
+            const second = reducer(cachedState, [{
+                id: 'server-1',
+                localId: 'local-1',
+                createdAt: 1000,
+                role: 'user',
+                content: { type: 'text', text: 'Hello' },
+                isSidechain: false,
+                seq: 7,
+            }]);
+
+            expect(second.messages).toHaveLength(1);
+            expect(second.messages[0]).toMatchObject({ id: displayId, seq: 7 });
+            expect(second.messages[0].pending).toBeUndefined();
         });
 
         it('should deduplicate user messages by localId', () => {

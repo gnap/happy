@@ -1,4 +1,4 @@
-import { messageIdentityKey } from './messageIdentity';
+import { isPendingMessage, messageIdentityKey } from './messageIdentity';
 
 /**
  * What a latest server page should do to the held window.
@@ -21,16 +21,34 @@ export function planServerPageApplication(args: {
     if (heldMessages.length === 0 || pageMessages.length === 0) {
         return 'append';
     }
-    const heldKeys = new Set(heldMessages.map(messageIdentityKey));
-    if (pageMessages.some((message) => heldKeys.has(messageIdentityKey(message)))) {
-        return 'append';
-    }
-    const heldMaxSeq = heldMessages.reduce((max, message) =>
-        typeof message.seq === 'number' && message.seq > max ? message.seq : max, 0);
     const pageMinSeq = pageMessages.reduce((min, message) => {
         if (typeof message.seq !== 'number' || message.seq <= 0) return min;
         return min === 0 || message.seq < min ? message.seq : min;
     }, 0);
+    const committedHeld = heldMessages.filter((message) => !isPendingMessage(message));
+    const heldKeys = new Set(committedHeld.map(messageIdentityKey));
+    const identityOverlap = pageMessages.some((message) => heldKeys.has(messageIdentityKey(message)));
+    const heldMaxSeq = committedHeld.reduce((max, message) =>
+        typeof message.seq === 'number' && message.seq > max ? message.seq : max, 0);
+    // A live push can leave a newer outlier attached to an older cached window. If the page
+    // overlaps that outlier and starts past a gap in the older held range, appending would join
+    // both ranges across the hole; replace with the page and let paging back fill the range.
+    // A page purely newer than the whole held window is left to the floor check below, which can
+    // use the cached raw last seq for a non-display slot at the seam.
+    if (pageMinSeq > 1 && heldMaxSeq >= pageMinSeq) {
+        const lowerHeldMax = committedHeld.reduce((max, message) => {
+            if (typeof message.seq !== 'number' || message.seq <= 0 || message.seq >= pageMinSeq) {
+                return max;
+            }
+            return message.seq > max ? message.seq : max;
+        }, 0);
+        if (lowerHeldMax > 0 && lowerHeldMax < pageMinSeq - 1) {
+            return 'replace';
+        }
+    }
+    if (identityOverlap) {
+        return 'append';
+    }
     if (heldMaxSeq <= 0 || pageMinSeq <= 0) {
         // Without comparable server coordinates a disjoint range cannot be proven; keep the
         // existing merge behavior.
@@ -85,7 +103,10 @@ export function resolveWindowEdges(args: {
             : args.pageMinSeq > 0
                 ? args.pageMinSeq
                 : 1;
-        return { oldestSeq, hasOlderMessages: oldestSeq > 1 };
+        return {
+            oldestSeq,
+            hasOlderMessages: oldestSeq > 1 || args.previousHasOlderMessages,
+        };
     }
 
     const oldestSeq = heldOldestSeq > 0

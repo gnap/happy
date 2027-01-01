@@ -2048,6 +2048,59 @@ function processContextUsageData(state: ReducerState, cu: {
 
 
 /**
+ * Carries the reducer entries for messages kept from a live window into a state installed from
+ * another source (cache hydration or a replacement page).
+ *
+ * The visible `messagesMap` can preserve a pending user bubble or a streaming agent bubble, but
+ * the reducer state installed beside it may predate that bubble. Without its `messages` entry,
+ * `localIds`/`streamMessages` mappings, the next echo allocates a second bubble instead of
+ * settling the first, and the next stream chunk starts a new partial reply.
+ */
+export function carryReducerState(
+    base: ReducerState,
+    extra: ReducerState | undefined,
+    keepIds: ReadonlySet<string>,
+): void {
+    if (!extra || keepIds.size === 0) return;
+    const copied = new Set<string>();
+    for (const [id, message] of extra.messages) {
+        if (!keepIds.has(id) || base.messages.has(id)) continue;
+        base.messages.set(id, message);
+        copied.add(id);
+    }
+    if (copied.size === 0) return;
+    const copyByValue = (from: Map<string, string>, to: Map<string, string>): void => {
+        for (const [key, value] of from) {
+            if (!copied.has(value) || to.has(key)) continue;
+            to.set(key, value);
+        }
+    };
+    copyByValue(extra.messageIds, base.messageIds);
+    copyByValue(extra.localIds, base.localIds);
+    copyByValue(extra.messageLocalIds, base.messageLocalIds);
+    copyByValue(extra.streamMessages, base.streamMessages);
+    copyByValue(extra.compactionMessages, base.compactionMessages);
+    copyByValue(extra.toolIdToMessageId, base.toolIdToMessageId);
+    copyByValue(extra.sidechainToolIdToMessageId, base.sidechainToolIdToMessageId);
+    for (const id of copied) {
+        const message = base.messages.get(id);
+        if (!message?.realID) continue;
+        const chain = extra.sidechains.get(message.realID);
+        if (chain && !base.sidechains.has(message.realID)) {
+            base.sidechains.set(message.realID, chain);
+        }
+    }
+    if (extra.lastThinkingMessageId && copied.has(extra.lastThinkingMessageId)
+        && base.lastThinkingMessageId !== extra.lastThinkingMessageId) {
+        base.lastThinkingMessageId = extra.lastThinkingMessageId;
+    }
+    if (extra.lastAgentTextMessageId && copied.has(extra.lastAgentTextMessageId)
+        && base.lastAgentTextMessageId !== extra.lastAgentTextMessageId) {
+        base.lastAgentTextMessageId = extra.lastAgentTextMessageId;
+    }
+}
+
+/**
  * The display messages a reducer state stands for.
  *
  * The state is the copy the cache keeps: it is what the next ingest needs, and every message a
