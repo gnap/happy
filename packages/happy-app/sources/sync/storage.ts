@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { useShallow } from 'zustand/react/shallow'
 import { Session, Machine, GitStatus, type AgentState, type Metadata } from "./storageTypes";
 import { computeBitmap } from "./cacheSegment";
-import { createReducer, reducer, ReducerState } from "./reducer/reducer";
+import { carryReducerState, createReducer, reducer, ReducerState } from "./reducer/reducer";
 import { bump } from './metrics';
 import { Message } from "./typesMessage";
 import { collapseDuplicateMessages, mergePageIntoWindow } from "./messageIdentity";
@@ -409,7 +409,14 @@ interface StorageState {
      * (a reset) or when a replacement page is strictly newer than what is held: the page is a
      * new range, and merging it with the old one would join two ranges across a hole.
      */
-    replaceWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => void;
+    replaceWindow: (
+        sessionId: string,
+        messages: NormalizedMessage[],
+        oldestSeq: number,
+        newestSeq: number,
+        hasOlderMessages: boolean,
+        carry?: { messages: Message[]; reducerState?: ReducerState },
+    ) => void;
     setLoadingOlder: (sessionId: string, loading: boolean) => void;
     setOlderError: (sessionId: string, error: string | null) => void;
     /** Records whether an older page added a visible row; pauses after five empty pages. */
@@ -1887,15 +1894,35 @@ export const storage = create<StorageState>()((set, get) => {
                 isFetching: false,
             });
         },
-        replaceWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => {
+        replaceWindow: (
+            sessionId: string,
+            messages: NormalizedMessage[],
+            oldestSeq: number,
+            newestSeq: number,
+            hasOlderMessages: boolean,
+            carry?: { messages: Message[]; reducerState?: ReducerState },
+        ) => {
             bump('storeWrites');
             bump('messagesApplied', messages.length);
             const session = sessionLive.get(sessionId);
             const reducerState = createReducer();
             const reducerResult = reducer(reducerState, withoutSubagentSidechains(session, messages), session?.agentState ?? undefined);
+            const carryMessages = carry?.messages ?? [];
+            if (carryMessages.length > 0) {
+                carryReducerState(
+                    reducerState,
+                    carry?.reducerState,
+                    new Set(carryMessages.map((message) => message.id)),
+                );
+            }
             const messagesMap: Record<string, Message> = {};
             for (const msg of reducerResult.messages) {
                 messagesMap[msg.id] = msg;
+            }
+            for (const msg of carryMessages) {
+                if (!messagesMap[msg.id]) {
+                    messagesMap[msg.id] = msg;
+                }
             }
             const visible = visibleWindow(
                 collapseDuplicateMessages(Object.values(messagesMap).sort((a, b) => b.createdAt - a.createdAt))

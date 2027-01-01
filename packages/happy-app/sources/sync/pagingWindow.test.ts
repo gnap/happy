@@ -62,6 +62,31 @@ describe('planServerPageApplication', () => {
             previousLastSeq: 0,
         })).toBe('append');
     });
+
+    it('replaces when a live outlier overlapped the page but the old cache is separated by a gap', () => {
+        // Cache 1..60, a live push applied seq 250, then the latest page 151..250 overlaps the
+        // outlier. Appending would put 1..60 above 151..250 with 61..150 missing.
+        const oldCache = messagesAt(Array.from({ length: 60 }, (_, index) => index + 1), 'old');
+        const outlier = messagesAt([250], 'live');
+        const page = messagesAt(Array.from({ length: 100 }, (_, index) => index + 151), 'new');
+        // The page repeats the outlier identity at seq 250.
+        page[page.length - 1] = outlier[0] as never;
+        expect(planServerPageApplication({
+            heldMessages: [...oldCache, ...outlier],
+            pageMessages: page,
+            previousLastSeq: 60,
+        })).toBe('replace');
+    });
+
+    it('appends when the page overlaps a contiguous held window reaching below it', () => {
+        const held = messagesAt(Array.from({ length: 60 }, (_, index) => index + 1), 'old');
+        const page = messagesAt(Array.from({ length: 50 }, (_, index) => index + 51), 'new');
+        expect(planServerPageApplication({
+            heldMessages: held,
+            pageMessages: page,
+            previousLastSeq: 60,
+        })).toBe('append');
+    });
 });
 
 describe('resolveWindowEdges', () => {
@@ -138,5 +163,16 @@ describe('resolveWindowEdges', () => {
         });
 
         expect(edges).toEqual({ oldestSeq: 1, hasOlderMessages: false });
+    });
+
+    it('keeps older history when a daemon-cached window falls through to a cold server page', () => {
+        const edges = resolveWindowEdges({
+            heldMessages: seq([30, 1]),
+            previousOldestSeq: 0,
+            previousHasOlderMessages: true,
+            pageMinSeq: 1,
+            coldStart: true,
+        });
+        expect(edges).toEqual({ oldestSeq: 1, hasOlderMessages: true });
     });
 });
