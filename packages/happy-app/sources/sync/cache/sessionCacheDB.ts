@@ -73,6 +73,9 @@ export interface CachedSessionRow {
      */
     coverageOldestCreatedAt?: number;
     coverageOldestMessageId?: string;
+    /** Newest message of the contiguous coverage range, so a narrower save can keep the floor. */
+    coverageNewestCreatedAt?: number;
+    coverageNewestMessageId?: string;
 }
 
 /** A page of already-reduced messages read from the local cache, newest older page first. */
@@ -277,7 +280,7 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
         return new Promise((resolve, reject) => {
             const req = this.getStore().cache.get(sessionId);
             req.onsuccess = () => {
-                const row = req.result as { sessionId: string; lastSeq: number; oldestSeq?: number; hasOlderMessages?: boolean; schemaVersion: number; cachedAt: number; reducerState: string; coverageOldestCreatedAt?: number; coverageOldestMessageId?: string } | undefined;
+                const row = req.result as { sessionId: string; lastSeq: number; oldestSeq?: number; hasOlderMessages?: boolean; schemaVersion: number; cachedAt: number; reducerState: string; coverageOldestCreatedAt?: number; coverageOldestMessageId?: string; coverageNewestCreatedAt?: number; coverageNewestMessageId?: string } | undefined;
                 if (!row) {
                     resolve(null);
                     return;
@@ -292,6 +295,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     reducerStateJson: row.reducerState,
                     coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
                     coverageOldestMessageId: row.coverageOldestMessageId ?? '',
+                    coverageNewestCreatedAt: row.coverageNewestCreatedAt ?? 0,
+                    coverageNewestMessageId: row.coverageNewestMessageId ?? '',
                 });
             };
             req.onerror = () => reject(req.error);
@@ -389,6 +394,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                 reducerState: row.reducerStateJson,
                 coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
                 coverageOldestMessageId: row.coverageOldestMessageId ?? '',
+                coverageNewestCreatedAt: row.coverageNewestCreatedAt ?? 0,
+                coverageNewestMessageId: row.coverageNewestMessageId ?? '',
             });
             const messageBlobs = messages.map((m) => JSON.stringify(m));
             messagesStore.put({ sessionId: row.sessionId, messages: messageBlobs });
@@ -519,7 +526,15 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
      */
     private written = new Map<string, Map<string, string>>();
     /** The watermark of those same rows, so a save that would change nothing is not made. */
-    private writtenWatermark = new Map<string, { lastSeq: number; oldestSeq: number; hasOlderMessages: boolean }>();
+    private writtenWatermark = new Map<string, {
+        lastSeq: number;
+        oldestSeq: number;
+        hasOlderMessages: boolean;
+        coverageOldestCreatedAt: number;
+        coverageOldestMessageId: string;
+        coverageNewestCreatedAt: number;
+        coverageNewestMessageId: string;
+    }>();
 
     // We use dynamic require to avoid crashing on platforms without native support
     // (the web platform uses MemorySessionCacheDB instead)
@@ -566,7 +581,9 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                 -- The oldest message this window covers, in display order. Rows below it may
                 -- still exist from an earlier window and are deliberately not contiguous.
                 coverage_oldest_created_at INTEGER NOT NULL DEFAULT 0,
-                coverage_oldest_message_id TEXT NOT NULL DEFAULT ''
+                coverage_oldest_message_id TEXT NOT NULL DEFAULT '',
+                coverage_newest_created_at INTEGER NOT NULL DEFAULT 0,
+                coverage_newest_message_id TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS session_messages (
@@ -612,6 +629,16 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         }
         try {
             await this.db.execAsync('ALTER TABLE session_cache ADD COLUMN coverage_oldest_message_id TEXT NOT NULL DEFAULT \'\'');
+        } catch {
+            // Column already exists.
+        }
+        try {
+            await this.db.execAsync('ALTER TABLE session_cache ADD COLUMN coverage_newest_created_at INTEGER NOT NULL DEFAULT 0');
+        } catch {
+            // Column already exists.
+        }
+        try {
+            await this.db.execAsync('ALTER TABLE session_cache ADD COLUMN coverage_newest_message_id TEXT NOT NULL DEFAULT \'\'');
         } catch {
             // Column already exists.
         }
@@ -1007,7 +1034,7 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         await this.ensureReady();
         return this.enqueue(async () => {
             const row = await this.db.getFirstAsync(
-                'SELECT session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state, coverage_oldest_created_at, coverage_oldest_message_id FROM session_cache WHERE session_id = ?',
+                'SELECT session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state, coverage_oldest_created_at, coverage_oldest_message_id, coverage_newest_created_at, coverage_newest_message_id FROM session_cache WHERE session_id = ?',
                 [sessionId]
             ) as Record<string, unknown> | null;
 
@@ -1022,6 +1049,8 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                 reducerStateJson: row['reducer_state'] as string,
                 coverageOldestCreatedAt: (row['coverage_oldest_created_at'] as number) ?? 0,
                 coverageOldestMessageId: (row['coverage_oldest_message_id'] as string) ?? '',
+                coverageNewestCreatedAt: (row['coverage_newest_created_at'] as number) ?? 0,
+                coverageNewestMessageId: (row['coverage_newest_message_id'] as string) ?? '',
             };
         }, true);
     }
@@ -1200,7 +1229,11 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
             watermark !== undefined &&
             watermark.lastSeq === row.lastSeq &&
             watermark.oldestSeq === row.oldestSeq &&
-            watermark.hasOlderMessages === row.hasOlderMessages
+            watermark.hasOlderMessages === row.hasOlderMessages &&
+            watermark.coverageOldestCreatedAt === (row.coverageOldestCreatedAt ?? 0) &&
+            watermark.coverageOldestMessageId === (row.coverageOldestMessageId ?? '') &&
+            watermark.coverageNewestCreatedAt === (row.coverageNewestCreatedAt ?? 0) &&
+            watermark.coverageNewestMessageId === (row.coverageNewestMessageId ?? '')
         ) {
             return;
         }
@@ -1260,10 +1293,12 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                 await this.db.runAsync(
                     `INSERT OR REPLACE INTO session_cache
                         (session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state,
-                         coverage_oldest_created_at, coverage_oldest_message_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                         coverage_oldest_created_at, coverage_oldest_message_id,
+                         coverage_newest_created_at, coverage_newest_message_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [row.sessionId, row.lastSeq, row.oldestSeq, row.hasOlderMessages ? 1 : 0, row.schemaVersion, row.cachedAt, row.reducerStateJson,
-                     row.coverageOldestCreatedAt ?? 0, row.coverageOldestMessageId ?? '']
+                     row.coverageOldestCreatedAt ?? 0, row.coverageOldestMessageId ?? '',
+                     row.coverageNewestCreatedAt ?? 0, row.coverageNewestMessageId ?? '']
                 );
 
             this.written.set(row.sessionId, next);
@@ -1277,6 +1312,10 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
             lastSeq: row.lastSeq,
             oldestSeq: row.oldestSeq,
             hasOlderMessages: row.hasOlderMessages,
+            coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
+            coverageOldestMessageId: row.coverageOldestMessageId ?? '',
+            coverageNewestCreatedAt: row.coverageNewestCreatedAt ?? 0,
+            coverageNewestMessageId: row.coverageNewestMessageId ?? '',
         });
     }
 

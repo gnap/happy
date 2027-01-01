@@ -502,6 +502,27 @@ function messagesFingerprint(messages: Message[], lastSeq: number, oldestSeq: nu
     return `${messages.length}|${messages[0]?.id ?? ''}|${messages[messages.length - 1]?.id ?? ''}|${lastSeq}|${oldestSeq}|${hasOlderMessages}|${hash >>> 0}`;
 }
 
+type CacheOrderCursor = { createdAt: number; messageId: string };
+
+function compareCacheCursors(a: CacheOrderCursor, b: CacheOrderCursor): number {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    return a.messageId < b.messageId ? -1 : a.messageId > b.messageId ? 1 : 0;
+}
+
+function oldestCursor(messages: readonly Message[]): CacheOrderCursor | null {
+    return messages.reduce<CacheOrderCursor | null>((oldest, message) => {
+        const cursor = { createdAt: message.createdAt, messageId: messageIdentityKey(message) };
+        return !oldest || compareCacheCursors(cursor, oldest) < 0 ? cursor : oldest;
+    }, null);
+}
+
+function newestCursor(messages: readonly Message[]): CacheOrderCursor | null {
+    return messages.reduce<CacheOrderCursor | null>((newest, message) => {
+        const cursor = { createdAt: message.createdAt, messageId: messageIdentityKey(message) };
+        return !newest || compareCacheCursors(cursor, newest) > 0 ? cursor : newest;
+    }, null);
+}
+
 export async function saveMessageCache(
     session: Session,
     messages: Message[],
@@ -582,18 +603,67 @@ export async function saveMessageCache(
             oldestSeq: hotOldestSeq,
             hasOlderMessages,
         });
-        // The local coverage edge, independent of the source's seq. It is the oldest message
-        // this save actually writes; rows below it may remain from a previous window, and are
-        // deliberately not part of the contiguous range cache-first paging may read.
-        const coverageOldest = bounded.reduce<Message | null>((oldest, message) => {
-            if (!oldest) return message;
-            const messageKey = messageIdentityKey(message);
-            const oldestKey = messageIdentityKey(oldest);
-            return message.createdAt < oldest.createdAt
-                || (message.createdAt === oldest.createdAt && messageKey < oldestKey)
-                ? message
-                : oldest;
-        }, null);
+        // The local coverage edges, independent of the source's seq. Rows outside the saved
+        // window stay in the database, so a save of the smaller cold-load window must not move
+        // the floor past them: cache-first paging would then skip every older row the last
+        // window had written. Preserve the previous contiguous interval when this save's window
+        // overlaps it; a disjoint newer window starts a new interval rather than bridging a gap.
+        let coverageOldest = oldestCursor(bounded);
+        let coverageNewest = newestCursor(bounded);
+        try {
+            const previous = await db.getSessionCache(session.id);
+            if (coverageOldest && coverageNewest
+                && previous?.coverageOldestCreatedAt !== undefined
+                && previous.coverageOldestCreatedAt > 0) {
+                const previousOldest: CacheOrderCursor = {
+                    createdAt: previous.coverageOldestCreatedAt,
+                    messageId: previous.coverageOldestMessageId ?? '',
+                };
+                let previousNewest: CacheOrderCursor | null = null;
+                if (previous.coverageNewestCreatedAt !== undefined && previous.coverageNewestCreatedAt > 0) {
+                    previousNewest = {
+                        createdAt: previous.coverageNewestCreatedAt,
+                        messageId: previous.coverageNewestMessageId ?? '',
+                    };
+                } else {
+                    // Rows written before the newest edge was persisted: the newest stored row was
+                    // inside the previous covered interval, so it can stand in for that edge once.
+                    const newestStored = await db.getSessionMessages(session.id, 1);
+                    const newest = newestStored[newestStored.length - 1];
+                    if (newest) {
+                        previousNewest = {
+                            createdAt: newest.createdAt,
+                            messageId: messageIdentityKey(newest),
+                        };
+                    }
+                }
+                if (previousNewest
+                    && compareCacheCursors(coverageOldest, previousNewest) <= 0
+                    && compareCacheCursors(coverageNewest, previousOldest) >= 0) {
+                    if (compareCacheCursors(previousOldest, coverageOldest) < 0) {
+                        coverageOldest = previousOldest;
+                    }
+                    if (compareCacheCursors(previousNewest, coverageNewest) > 0) {
+                        coverageNewest = previousNewest;
+                    }
+                }
+            } else if (!coverageOldest && !coverageNewest
+                && previous?.coverageOldestCreatedAt !== undefined
+                && previous.coverageOldestCreatedAt > 0) {
+                coverageOldest = {
+                    createdAt: previous.coverageOldestCreatedAt,
+                    messageId: previous.coverageOldestMessageId ?? '',
+                };
+                if (previous.coverageNewestCreatedAt !== undefined && previous.coverageNewestCreatedAt > 0) {
+                    coverageNewest = {
+                        createdAt: previous.coverageNewestCreatedAt,
+                        messageId: previous.coverageNewestMessageId ?? '',
+                    };
+                }
+            }
+        } catch {
+            // Coverage is an optimization for cache-first paging; the messages still save.
+        }
         const row = {
             sessionId: session.id,
             lastSeq,
@@ -603,7 +673,9 @@ export async function saveMessageCache(
             cachedAt: Date.now(),
             reducerStateJson,
             coverageOldestCreatedAt: coverageOldest?.createdAt ?? 0,
-            coverageOldestMessageId: coverageOldest ? messageIdentityKey(coverageOldest) : '',
+            coverageOldestMessageId: coverageOldest?.messageId ?? '',
+            coverageNewestCreatedAt: coverageNewest?.createdAt ?? 0,
+            coverageNewestMessageId: coverageNewest?.messageId ?? '',
         };
         // The bounded window, not the store's: `messages` grows as the reader pages back, and the
         // database's save diffs and inserts every message it is handed. Handing it the unbounded
@@ -633,6 +705,7 @@ export async function clearMessageCache(sessionId: string): Promise<void> {
     // The synchronous copy goes first: a rebuild that cleared SQLite but left the hot window would
     // reopen to the very conversation it was rebuilding away from.
     clearHotWindow(sessionId);
+    lastSaveFingerprints.delete(sessionId);
     try {
         const db = getSessionCacheDB();
         await db.clearSessionCache(sessionId);
@@ -649,6 +722,7 @@ export async function clearMessageCache(sessionId: string): Promise<void> {
 export async function clearAllMessageCaches(): Promise<void> {
     clearAllHotWindows();
     clearAllAgentApiCache();
+    lastSaveFingerprints.clear();
     try {
         const db = getSessionCacheDB();
         await db.clearAllCaches();
