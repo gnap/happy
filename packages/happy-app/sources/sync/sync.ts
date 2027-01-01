@@ -161,7 +161,7 @@ import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
 import { olderAfterSeq } from './cacheSegment';
 import { messageIdentityKey } from './messageIdentity';
-import { resolveWindowEdges } from './pagingWindow';
+import { planServerPageApplication, resolveWindowEdges } from './pagingWindow';
 import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/sessionCacheDB';
 import {
     getSessionThinkingPatchFromMessageContent,
@@ -5293,7 +5293,50 @@ class Sync {
                     }
                 }
 
-                this.ingestChannelRead(sessionId, { messages: normalizedMessages });
+                const heldBeforePage = getSessionMessages(sessionId)?.messages ?? [];
+                const disposition = planServerPageApplication({
+                    heldMessages: heldBeforePage,
+                    pageMessages: normalizedMessages,
+                    previousLastSeq: cachedLastSeq,
+                });
+                if (disposition === 'replace') {
+                    // The latest page and the cached window are disjoint with a hole between
+                    // them. Merging would draw one conversation across that hole and take its
+                    // floor from the old window; the page becomes the window and paging back
+                    // fills the range behind it.
+                    const pageOldestSeq = minSeqOf(normalizedMessages);
+                    const pageNewestSeq = maxSeqOf(normalizedMessages);
+                    if (normalizedMessages.length > 1) {
+                        const gaps = findMessageGaps(normalizedMessages);
+                        if (gaps.length > 0) {
+                            this.backfillMessageGaps(sessionId, gaps);
+                        }
+                    }
+                    storage.getState().replaceWindow(
+                        sessionId,
+                        normalizedMessages,
+                        pageOldestSeq,
+                        pageNewestSeq,
+                        pageOldestSeq > 1,
+                    );
+                    // A pending send is local UI, not part of the old range; replacing the
+                    // window must not make the user's unsent bubble disappear.
+                    const pendingHeld = heldBeforePage.filter(isPendingMessage);
+                    if (pendingHeld.length > 0) {
+                        storage.getState().applyCachedOlderMessages(
+                            sessionId,
+                            pendingHeld,
+                            pageOldestSeq,
+                            pageOldestSeq > 1,
+                        );
+                    }
+                    this.scheduleCacheSave(sessionId);
+                    log.log(
+                        `💬 fetchMessages: ${sessionId} latest page [${pageOldestSeq}-${pageNewestSeq}] is disjoint from the held window; replacing it`,
+                    );
+                } else {
+                    this.ingestChannelRead(sessionId, { messages: normalizedMessages });
+                }
 
                 // The server answered, so this session is back on the primary channel — stop the
                 // polling an outage started.
