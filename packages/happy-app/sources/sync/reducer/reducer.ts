@@ -2100,6 +2100,122 @@ export function carryReducerState(
     }
 }
 
+function messageToReducerMessage(message: Message, realID: string | null, sidechains: Map<string, ReducerMessage[]>): ReducerMessage {
+    const base = {
+        id: message.id,
+        realID,
+        ...(message.localId !== undefined ? { localId: message.localId } : {}),
+        createdAt: message.createdAt,
+        ...(message.seq !== undefined ? { seq: message.seq } : {}),
+        ...(message.writer ? { writer: message.writer } : {}),
+        ...(message.meta ? { meta: message.meta } : {}),
+        ...(message.pending ? { pending: true } : {}),
+    };
+    if (message.kind === 'user-text') {
+        return {
+            ...base,
+            role: 'user',
+            text: message.text,
+            event: null,
+            tool: null,
+            ...(message.files && message.files.length > 0 ? { files: message.files } : {}),
+        };
+    }
+    if (message.kind === 'agent-text') {
+        return {
+            ...base,
+            role: 'agent',
+            text: message.text,
+            event: null,
+            tool: null,
+            ...(message.isThinking ? { isThinking: true } : {}),
+        };
+    }
+    if (message.kind === 'tool-call') {
+        const key = realID ?? message.id;
+        if (message.children.length > 0) {
+            sidechains.set(key, message.children.map((child) => messageToReducerMessage(child, null, sidechains)));
+        }
+        return {
+            ...base,
+            role: 'agent',
+            text: null,
+            event: null,
+            tool: message.tool,
+        };
+    }
+    return {
+        ...base,
+        role: 'agent',
+        text: null,
+        event: message.event,
+        tool: null,
+        ...(message.usage ? { usage: message.usage } : {}),
+    };
+}
+
+/**
+ * Rebuilds the reducer message bodies an identity-only state deliberately omitted.
+ *
+ * The oversized-state fallback persists only the identity maps so the hot/SQLite window stays
+ * bounded, while the display window is stored separately. Ingesting the next tool result or
+ * stream chunk needs the `messages` entries (and the tool id map) to update the bubble already
+ * on screen; without them the result is buffered forever or a second bubble is allocated.
+ */
+export function ensureReducerMessages(state: ReducerState, messages: readonly Message[]): void {
+    if (messages.length === 0) return;
+    // A fresh state for an unreadable/missing cache row is intentional: do not fabricate
+    // reducer entries for display rows when no identity information was restored.
+    const hasIdentity = state.messages.size > 0
+        || state.messageIds.size > 0
+        || state.localIds.size > 0
+        || state.messageLocalIds.size > 0
+        || state.streamMessages.size > 0
+        || state.toolIdToMessageId.size > 0;
+    if (!hasIdentity) return;
+    const wiresForDisplay = new Map<string, string>();
+    for (const [wireId, displayId] of state.messageIds) {
+        if (!wiresForDisplay.has(displayId)) {
+            wiresForDisplay.set(displayId, wireId);
+        }
+    }
+    const addEntry = (message: Message, realID: string | null): void => {
+        if (state.messages.has(message.id)) return;
+        const existingByLocal = message.localId
+            ? (state.localIds.get(message.localId) ?? state.messageLocalIds.get(message.localId))
+            : undefined;
+        if (existingByLocal && existingByLocal !== message.id && state.messages.has(existingByLocal)) {
+            return;
+        }
+        const entry = messageToReducerMessage(message, realID, state.sidechains);
+        state.messages.set(message.id, entry);
+        if (message.localId) {
+            if (!state.localIds.has(message.localId)) state.localIds.set(message.localId, message.id);
+            if (!state.messageLocalIds.has(message.localId)) state.messageLocalIds.set(message.localId, message.id);
+        }
+        if (realID && !state.messageIds.has(realID)) {
+            state.messageIds.set(realID, message.id);
+        }
+        if (message.kind === 'tool-call' && message.tool.callId) {
+            if (!state.toolIdToMessageId.has(message.tool.callId)) {
+                state.toolIdToMessageId.set(message.tool.callId, message.id);
+            }
+            const childEntries = state.sidechains.get(realID ?? message.id) ?? [];
+            for (const child of childEntries) {
+                if (!state.messages.has(child.id)) {
+                    state.messages.set(child.id, child);
+                }
+            }
+        }
+    };
+    for (const message of messages) {
+        const realID = ('realId' in message && message.realId)
+            ? message.realId
+            : (wiresForDisplay.get(message.id) ?? null);
+        addEntry(message, realID);
+    }
+}
+
 /**
  * The display messages a reducer state stands for.
  *

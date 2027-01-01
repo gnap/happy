@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { NormalizedMessage } from '../typesRaw';
-import { carryReducerState, createReducer } from './reducer';
+import { carryReducerState, createReducer, ensureReducerMessages } from './reducer';
 import { reducer } from './reducer';
+import { identityOnlyReducerState } from '../cache/reducerStateSerializer';
+import type { Message } from '../typesMessage';
 import { AgentState } from '../storageTypes';
 
 describe('reducer', () => {
@@ -110,6 +112,32 @@ describe('reducer', () => {
             expect(second.messages).toHaveLength(1);
             expect(second.messages[0]).toMatchObject({ id: displayId, seq: 7 });
             expect(second.messages[0].pending).toBeUndefined();
+        });
+
+        it('rebuilds running tool message bodies after the identity-only cache fallback', () => {
+            const toolMessage: Message = {
+                kind: 'tool-call',
+                id: 'display-tool',
+                localId: null,
+                createdAt: 1000,
+                tool: {
+                    name: 'Bash',
+                    callId: 'call-1',
+                    state: 'running',
+                    input: { command: 'ls' },
+                    createdAt: 1000,
+                    startedAt: 1000,
+                    completedAt: null,
+                    description: null,
+                },
+                children: [],
+            };
+            const state = identityOnlyReducerState(createReducer());
+            state.messageIds.set('wire-tool', 'display-tool');
+            ensureReducerMessages(state, [toolMessage]);
+
+            expect(state.messages.get('display-tool')?.tool?.state).toBe('running');
+            expect(state.toolIdToMessageId.get('call-1')).toBe('display-tool');
         });
 
         it('should deduplicate user messages by localId', () => {

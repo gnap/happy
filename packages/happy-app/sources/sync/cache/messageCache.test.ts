@@ -614,6 +614,17 @@ describe('saveMessageCache', () => {
             .toBe('Message 0, now much longer');
     });
 
+    it('rewrites when a message gains seq or settles its pending marker', async () => {
+        const session = { ...makeSession('claude'), id: 'sess-fingerprint-fields' };
+        const messages = makeMessages(1);
+        await saveMessageCache(session, messages, createReducer(), 5);
+        const settled: Message = { ...(messages[0] as Extract<Message, { kind: 'user-text' }>), seq: 5, pending: true };
+        await saveMessageCache(session, [settled], createReducer(), 5);
+
+        const stored = await db.getSessionMessages(session.id);
+        expect(stored[0]).toMatchObject({ seq: 5, pending: true });
+    });
+
     it('overwrites previous cache on second call', async () => {
         const session = makeSession('cursor');
         await saveMessageCache(session, makeMessages(3), createReducer(), 10);
