@@ -681,10 +681,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         && (!!props.onProfileChange || !!props.onSmartProfileChange);
     const hasActiveSmartProfile = !!props.smartProfileId && !!currentSmartProfile;
     const hasActiveProfile = !!props.profileId && !!currentProfile;
+    // The collapsed composer label names the selected provider (and model/effort); the active
+    // Smart Profile member is shown inside the provider menu instead of crowding the footer.
     const providerDisplayLabel = selectedProvider
-        ? (selectedProvider.kind === 'smart_profile' && props.providerActiveMemberName
-            ? `${selectedProvider.name} · ${props.providerActiveMemberName}`
-            : selectedProvider.name)
+        ? selectedProvider.name
         : (props.providerName ?? props.providerId ?? null);
 
     // Calculate context warning - use CLI /context pct when available

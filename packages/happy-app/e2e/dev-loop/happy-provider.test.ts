@@ -51,7 +51,7 @@ test('composer lists provider accounts, Smart Profile and cross-family reset hin
         'Provider: happy-smart:claude · Model: claude-sonnet-5',
     );
     await expect(page.getByTestId('composer-model-selector')).toContainText('Smart Claude');
-    await expect(page.getByTestId('composer-model-selector')).toContainText('Claude Work');
+    await expect(page.getByTestId('composer-model-selector')).not.toContainText('Claude Work');
 
     await page.getByTestId('composer-model-selector').click();
     await page.getByTestId('model-menu-provider').click();
