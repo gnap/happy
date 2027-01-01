@@ -1,6 +1,8 @@
 # 机器能力提供方与会话需求协议：前置设计
 
-状态：**草案 / 前置设计（2027-01-01），未实现。** 本文只定义边界和协议契约，不包含实现。
+状态：**草案 / 前置设计（2027-01-01）；Phase 0–2 已实现，Phase 3（CLIProxyAPI 管理面）未实现。**
+已实现：统一能力注册表与机器快照（`/lan/capabilities`、roster 附带）、GUI sidecar provider 适配、
+会话需求/激活视图、以需求为准的 spawn/restart 能力预检与结构化拒绝、App 单重启动作及能力错误展示。
 外部 CLI 代理的调研与架构结论见
 [`external-cli-multi-account-research.md`](./external-cli-multi-account-research.md)。
 
