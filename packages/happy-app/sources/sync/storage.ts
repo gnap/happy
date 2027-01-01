@@ -1878,6 +1878,15 @@ export const storage = create<StorageState>()((set, get) => {
             const visible = visibleWindow(
                 collapseDuplicateMessages(Object.values(messagesMap).sort((a, b) => b.createdAt - a.createdAt))
             );
+            if (!appendOnlyMerge && held) {
+                // The page rebuilt the reducer from its own wire entries; keep the held entries for
+                // messages the page did not replace so their next update still targets the bubble.
+                carryReducerState(
+                    reducerState,
+                    held.reducerState,
+                    new Set(visible.messages.map((message) => message.id)),
+                );
+            }
             const totalSeq = session?.seq ?? 0;
             const cachedBitmap = computeBitmap(oldestSeq, newestSeq, totalSeq);
 

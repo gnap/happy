@@ -4876,7 +4876,7 @@ class Sync {
             // disjoint windows stay apart: their union would draw a continuous conversation
             // across a range neither of them holds.
             const relation = held.length > 0
-                ? hydrateWindowRelation(held, cached.messages, { cachedLastSeq: cached.lastSeq })
+                ? hydrateWindowRelation(held, cached.messages, { cachedLastSeq: cached.rawLastSeq })
                 : 'cached-newer';
             if (relation === 'held-newer') {
                 this.hydratedSessions.add(sessionId);

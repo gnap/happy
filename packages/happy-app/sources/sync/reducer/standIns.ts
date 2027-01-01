@@ -55,7 +55,7 @@ export function dropStandInsOutsideWindow(messages: Message[]): Message[] {
  * `localId` is included so two different user messages are never merged on shared text.
  */
 function duplicateKey(message: Message): string {
-    const { id: _id, ...content } = message;
+    const { id: _id, seq: _seq, ...content } = message;
     return JSON.stringify(content);
 }
 
