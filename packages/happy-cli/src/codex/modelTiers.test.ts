@@ -20,7 +20,7 @@ describe('resolveCodexModel', () => {
     it('maps a tier to its default build', () => {
         delete process.env.CODEX_MODEL_SOL;
         expect(resolveCodexModel('sol')).toBe('gpt-6.2-sol');
-        expect(resolveCodexModel('astra')).toBe('gpt-6.2-astra');
+        expect(resolveCodexModel('astra')).toBe('gpt-6.3-astra');
         expect(resolveCodexModel('terra')).toBe('gpt-6.1-terra');
     });
 

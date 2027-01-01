@@ -25,7 +25,7 @@ const TIER_LABELS: Record<CodexModelTier, { name: string; description: string }>
 
 const DEFAULT_TIER_MODELS: Record<CodexModelTier, string> = {
     sol: 'gpt-6.2-sol',
-    astra: 'gpt-6.2-astra',
+    astra: 'gpt-6.3-astra',
     terra: 'gpt-6.1-terra',
     luna: 'gpt-6-luna',
 };
