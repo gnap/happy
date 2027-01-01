@@ -83,10 +83,15 @@ export function hasMainTranscriptContent(
 }
 
 /**
- * A Happy Harness daemon log page can consist only of recent sub-agent sidechain entries. The
- * main transcript filters those out, so the page is real but carries nothing the main conversation
- * can show. When the server has history for the session, that read should fall through to the
- * server instead of treating the empty main page as the whole conversation.
+ * Whether a daemon read that carries nothing the conversation can show should ask the server.
+ *
+ * Two shapes need this. A Happy Harness daemon log page can consist only of recent sub-agent
+ * sidechain entries; the main transcript filters those out, so the page is real but carries
+ * nothing the main conversation can show. And an empty page is not proof the conversation is
+ * empty — when the daemon's cursor is already at its end while the App holds no window (a cleared
+ * cache, or a process that woke with only the saved daemon cursor), treating the zero-message
+ * answer as "served" leaves the list blank forever. In both cases a server that has history for
+ * the session is the other copy to read; legacy sidechain flavors keep their inline Task rows.
  */
 export function daemonReadNeedsServerFallback(input: {
     flavor: string | null | undefined;
@@ -94,10 +99,14 @@ export function daemonReadNeedsServerFallback(input: {
     held: readonly { kind: string; event?: { type?: string } | null }[];
     serverSeq: number;
 }): boolean {
-    if (input.flavor !== 'happy-agent' && input.flavor !== 'happy') return false;
     if (input.serverSeq <= 0) return false;
-    if (hasMainTranscriptContent(input.page)) return false;
-    return !input.held.some((message) =>
+    const heldHasContent = input.held.some((message) =>
         message.kind !== 'agent-event' || message.event?.type !== 'ready'
     );
+    // Nothing on either side to show: the conversation is empty in the App, the daemon returned
+    // no page, and the server says it has history at or before this seq. Ask the server.
+    if (input.page.length === 0) return !heldHasContent;
+    if (input.flavor !== 'happy-agent' && input.flavor !== 'happy') return false;
+    if (hasMainTranscriptContent(input.page)) return false;
+    return !heldHasContent;
 }
