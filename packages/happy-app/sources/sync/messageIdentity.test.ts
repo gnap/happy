@@ -45,7 +45,7 @@ describe('hydrateWindowRelation', () => {
     });
 
     it('refuses to join a cache that ends hours before the held slice', () => {
-        const held = [{ id: 'live-now', localId: 'live-now', createdAt: 20_000 }];
+        const held = [{ id: 'live-now', localId: 'local-live-now', createdAt: 20_000 }];
         const cached = [
             { id: 'old-1', localId: 'old-1', createdAt: 1_000 },
             { id: 'old-2', localId: 'old-2', createdAt: 2_000 },
@@ -84,6 +84,17 @@ describe('hydrateWindowRelation', () => {
         const held = [{ id: 'h-10', localId: 'l-10', createdAt: 1_000, seq: 10 }];
         const cached = [{ id: 'c-11', localId: 'l-11', createdAt: 20_000, seq: 11 }];
         expect(hydrateWindowRelation(held, cached)).toBe('overlap');
+    });
+
+    it('lets the cached window win over a pending optimistic message', () => {
+        // Sending a message while the cache is still loading must not make the cache look stale
+        // and discard the conversation behind it.
+        const pending = { id: 'local-now', localId: 'local-now', createdAt: 50_000 };
+        const cached = [
+            { id: 'c-59', localId: 'l-59', createdAt: 1_000, seq: 59 },
+            { id: 'c-60', localId: 'l-60', createdAt: 1_050, seq: 60 },
+        ];
+        expect(hydrateWindowRelation([pending], cached, { cachedLastSeq: 60 })).toBe('cached-newer');
     });
 });
 
@@ -129,6 +140,28 @@ describe('mergePageIntoWindow', () => {
         ];
         const result = mergePageIntoWindow(window, page);
         expect(result).toBeNull(); // no *new* message: the caller leaves its state alone
+    });
+
+    it('keeps the cached acknowledged copy instead of an echoed pending bubble', () => {
+        const cached = [
+            { id: 'server-1', localId: 'local-1', createdAt: 100 },
+        ];
+        const pending = [
+            { id: 'local-1', localId: 'local-1', createdAt: 100 },
+        ];
+        expect(mergePageIntoWindow(cached, pending)).toBeNull();
+    });
+
+    it('re-attaches a pending optimistic message after the cached window', () => {
+        const cached = [
+            { id: 'server-1', localId: 'local-1', createdAt: 100 },
+            { id: 'server-2', localId: 'local-2', createdAt: 200 },
+        ];
+        const pending = [
+            { id: 'local-now', localId: 'local-now', createdAt: 300 },
+        ];
+        const result = mergePageIntoWindow(cached, pending);
+        expect(result!.messages.map((message) => message.id)).toEqual(['server-1', 'server-2', 'local-now']);
     });
 
     it('sorts the merged set by createdAt', () => {

@@ -155,7 +155,7 @@ import {
     type ProfileVaultRecipient,
 } from './profileVaultRecipients';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
-import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
+import { hydrateWindowRelation, isPendingMessage, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
 import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
@@ -4850,6 +4850,11 @@ class Sync {
             // identity so neither side is dropped.
             const heldWindow = getSessionMessages(sessionId);
             const held = heldWindow?.messages ?? [];
+            // An optimistic bubble is a pending send, not a delivered page. Keep it out of the
+            // window comparison — otherwise sending a message while the cache is still loading
+            // makes the held slice look newer than the cache and drops the history — and attach
+            // it back to whichever window wins below.
+            const pendingHeld = held.filter(isPendingMessage);
             // A cached window is only joined when it shares a message with what the channel just
             // delivered, or when the server sequences prove the windows are adjacent. Two
             // disjoint windows stay apart: their union would draw a continuous conversation
@@ -4869,7 +4874,14 @@ class Sync {
                 return;
             }
             const useCacheWindow = relation === 'cached-newer';
-            const messages = merged ? merged.messages : (held.length > 0 && !useCacheWindow ? held : cached.messages);
+            const pendingMerge = useCacheWindow && pendingHeld.length > 0
+                ? mergePageIntoWindow(cached.messages, pendingHeld)
+                : null;
+            const messages = merged
+                ? merged.messages
+                : useCacheWindow
+                    ? (pendingMerge ? pendingMerge.messages : cached.messages)
+                    : (held.length > 0 ? held : cached.messages);
             const heldNewestSeq = held.reduce((max, message) =>
                 typeof message.seq === 'number' && message.seq > max ? message.seq : max, 0);
             // The edges of the union, so a merged window never claims to be smaller — or newer —
