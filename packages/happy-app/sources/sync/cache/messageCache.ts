@@ -28,7 +28,7 @@ import {
 import { clearAllHotWindows, clearHotWindow, loadHotWindow, saveHotWindow } from './hotWindow';
 import { clearAllAgentApiCache } from '../agentApi/cache';
 import { MAX_CACHED_MESSAGES, MAX_REDUCER_STATE_BYTES } from './limits';
-import { materializeReducerMessages, type ReducerState } from '../reducer/reducer';
+import { ensureReducerMessages, materializeReducerMessages, type ReducerState } from '../reducer/reducer';
 import type { Message } from '../typesMessage';
 import type { Session } from '../storageTypes';
 import { collapseDuplicateMessages, messageIdentityKey } from '../messageIdentity';
@@ -148,6 +148,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
                     storedState,
                     new Set(messages.map((message) => message.id)),
                 );
+                ensureReducerMessages(reducerState, messages);
                 log.log(
                     `📦 messageCache: hot window ${messages.length} messages for ${session.id}` +
                     ` in ${Date.now() - hotStartedAt}ms (${hot.bytes}b)`
@@ -176,6 +177,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
                     deserializeReducerStateOrCreate(hot.reducerStateJson ?? undefined),
                     new Set(messages.map((message) => message.id)),
                 );
+                ensureReducerMessages(reducerState, messages);
                 log.log(
                     `📦 messageCache: hot messages ${messages.length} for ${session.id}` +
                     ` in ${Date.now() - hotStartedAt}ms (${hot.bytes}b)`
@@ -290,6 +292,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
             deserializeReducerStateOrCreate(storedStateJson),
             new Set(hydrating.map((message) => message.id)),
         );
+        ensureReducerMessages(reducerState, hydrating);
         // Where the milliseconds of an open actually go. The row read, the message rows and the
         // reducer state are three different sizes — one row, sixty rows, one blob whose size is the
         // session's history — and the totals so far say the messages are not the expensive part.
@@ -530,20 +533,54 @@ function messagesFingerprint(messages: Message[], lastSeq: number, oldestSeq: nu
         hash ^= 0x1f;
         hash = Math.imul(hash, 16777619);
     };
+    const mixValue = (value: unknown): void => {
+        if (value === undefined) {
+            mix('undefined');
+            return;
+        }
+        if (typeof value === 'string') {
+            mix(value);
+            return;
+        }
+        try {
+            mix(JSON.stringify(value) ?? String(value));
+        } catch {
+            mix(String(value));
+        }
+    };
     for (const message of messages) {
         mix(message.id);
         mix(String(message.createdAt));
         mix(message.kind);
+        mix(String(message.seq ?? ''));
+        mix(message.pending ? 'pending' : 'settled');
+        mixValue(message.realId);
+        if (message.writer) {
+            mix(`${message.writer.site}:${message.writer.n}`);
+        }
         if (message.kind === 'user-text' || message.kind === 'agent-text') {
             mix(message.text);
+            if (message.kind === 'agent-text') {
+                mix(message.isThinking ? 'thinking' : 'text');
+            } else if (message.files) {
+                for (const file of message.files) {
+                    mixValue({ name: file.name, size: file.size, mimeType: file.mimeType, ref: file.ref });
+                }
+            }
         } else if (message.kind === 'tool-call') {
+            mix(message.tool.name);
+            mix(message.tool.callId ?? '');
+            mix(message.tool.title ?? '');
+            mix(message.tool.description ?? '');
             mix(message.tool.state);
             mix(String(message.tool.completedAt ?? ''));
             mix(message.tool.permission?.status ?? '');
-            mix(message.tool.result === undefined ? '0' : '1');
-            if (typeof message.tool.result === 'string') {
-                mix(message.tool.result);
-            }
+            mixValue(message.tool.permission);
+            mixValue(message.tool.input);
+            mixValue(message.tool.result);
+        } else {
+            mixValue(message.event);
+            mixValue(message.usage);
         }
     }
     return `${messages.length}|${messages[0]?.id ?? ''}|${messages[messages.length - 1]?.id ?? ''}|${lastSeq}|${oldestSeq}|${hasOlderMessages}|${hash >>> 0}`;
