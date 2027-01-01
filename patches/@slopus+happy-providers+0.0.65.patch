@@ -589,7 +589,7 @@ diff --git a/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/cla
              },
          ],
 diff --git a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
-index 194c656..0000000 100644
+index 194c656..e564231 100644
 --- a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
 +++ b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
 @@ -17,6 +17,14 @@ const MODEL_PROPERTIES = {
