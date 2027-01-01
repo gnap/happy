@@ -1829,7 +1829,6 @@ export const storage = create<StorageState>()((set, get) => {
                     return;
                 }
                 if (merged) {
-                    messages = merged.messages as unknown as NormalizedMessage[];
                     // Append-only pages (everything the page added is at or after the window's
                     // newest) can run through the held reducer state; anything else falls back
                     // to the full rebuild below.
@@ -1858,14 +1857,13 @@ export const storage = create<StorageState>()((set, get) => {
             }
             const reducerResult = reducer(reducerState, reduceInput, session?.agentState ?? undefined);
 
-            // The incremental path starts from what is already held and overlays what the reducer
-            // produced for the added messages — exactly what `applyMessages` does for an append.
-            // Building the map from the reducer's output alone collapses the window: a run over
-            // an *added subset* returns that subset, not the projection of everything held, so
-            // the screen would show only the newest few messages and nothing else.
-            const messagesMap: Record<string, Message> = appendOnlyMerge && held ? { ...held.messagesMap } : {};
+            // Start the map from what is already held and overlay what the reducer produced for
+            // this page. Building from the reducer output alone loses every held message the page
+            // does not repeat — the reducer only ever sees wire entries, never the held Message
+            // projection — so an interleaved page would shrink the window instead of extending it.
+            const messagesMap: Record<string, Message> = { ...(held?.messagesMap ?? {}) };
             for (const msg of reducerResult.messages) {
-                messagesMap[msg.id] = msg;
+                messagesMap[msg.id] = keepMessageIdentity(msg, messagesMap[msg.id]);
             }
             // One message per bubble, however many wire entries produced it (see above).
             const visible = visibleWindow(
