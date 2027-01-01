@@ -5983,7 +5983,20 @@ class Sync {
                     // range of its own, not a predecessor of the held window; replacing is
                     // the only merge that cannot leave a hole between the two.
                     const newestSeq = maxSeqOf(read.messages);
-                    storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, hasOlder);
+                    const existingWindow = getSessionMessages(sessionId);
+                    const pageKeys = new Set(read.messages.map((message) => messageIdentityKey(message)));
+                    const carriedPending = (existingWindow?.messages ?? []).filter((message) =>
+                        isPendingMessage(message) && !pageKeys.has(messageIdentityKey(message)));
+                    storage.getState().replaceWindow(
+                        sessionId,
+                        read.messages,
+                        oldestSeq,
+                        newestSeq,
+                        hasOlder,
+                        carriedPending.length > 0
+                            ? { messages: carriedPending, reducerState: existingWindow?.reducerState }
+                            : undefined,
+                    );
                 } else {
                     storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, hasOlder);
                 }
@@ -7587,8 +7600,15 @@ class Sync {
         // makes a conversation the reader already had look erased, so a daemon window carries its
         // older messages across the replacement. The next "load older" walks back from the page
         // and fills whatever stretch lies between them, deduplicated by id.
+        const heldWindowBeforeReplace = replace && !keepWindow
+            ? getSessionMessages(sessionId)
+            : undefined;
+        const heldBeforeReplace = heldWindowBeforeReplace?.messages ?? [];
         const carried = replace && !keepWindow && hasWindow && daemonWindowHeld
-            ? carryOlderThanPage(getSessionMessages(sessionId)?.messages ?? [], read.messages)
+            ? carryOlderThanPage(
+                heldBeforeReplace.filter((message) => !isPendingMessage(message)),
+                read.messages,
+            )
             : [];
         const oldestSeq = minSeqOf(read.messages);
         const newestSeq = maxSeqOf(read.messages);
@@ -7600,7 +7620,19 @@ class Sync {
             // The page becomes the window: everything before it is "older", reachable by scrolling.
             // The daemon window's own older messages are carried rather than thrown away; the two
             // spans may not abut, and paging back is what closes the gap.
-            storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, daemonWindowHasOlder);
+            const pageKeys = new Set(read.messages.map((message) => messageIdentityKey(message)));
+            const carriedPending = heldBeforeReplace.filter((message) =>
+                isPendingMessage(message) && !pageKeys.has(messageIdentityKey(message)));
+            storage.getState().replaceWindow(
+                sessionId,
+                read.messages,
+                oldestSeq,
+                newestSeq,
+                daemonWindowHasOlder,
+                carriedPending.length > 0
+                    ? { messages: carriedPending, reducerState: heldWindowBeforeReplace?.reducerState }
+                    : undefined,
+            );
             if (carried.length > 0) {
                 storage.getState().applyCachedOlderMessages(
                     sessionId,
