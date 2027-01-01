@@ -1874,6 +1874,21 @@ test('Happy Harness child transcript shows pending steering and accepts a follow
     await expect(page.getByTestId('subagent-composer-stop')).toBeVisible();
 });
 
+test('the CLI proxy machine-service section shows copyable URLs and keys', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/cli-proxy');
+    await expect(page.getByTestId('dev-cli-proxy')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('machine-cli-proxy-status')).toContainText('Ready');
+    await expect(page.getByTestId('machine-cli-proxy-endpoint-anthropic')).toContainText('Anthropic API');
+    await expect(page.getByTestId('machine-cli-proxy-endpoint-anthropic')).toContainText('http://127.0.0.1:8317');
+    await expect(page.getByTestId('machine-cli-proxy-endpoint-openai')).toContainText('http://127.0.0.1:8317/v1');
+    await expect(page.getByTestId('machine-cli-proxy-key-key_1')).toContainText('Claude Code');
+    await expect(page.getByTestId('machine-cli-proxy-key-key_1')).toContainText('hpy_demo_key_one');
+    await expect(page.getByTestId('machine-cli-proxy-key-key_2')).toContainText('Codex CLI');
+    await expect(page.getByTestId('machine-cli-proxy-add-key')).toHaveCount(0);
+    await screenshot(page, 'dev-cli-proxy');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');

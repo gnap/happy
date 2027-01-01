@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     PENDING_SESSION_TTL_MS,
     daemonSessionListSignature,
+    desktopRequirementNeedsAttention,
     daemonSessionRows,
     dropDeletedDaemonSessionRows,
     keepPendingDaemonSessionRows,
@@ -502,6 +503,20 @@ describe('daemonSessionListSignature', () => {
         const b = daemonSessionRows([report({ happySessionId: 'session-2', tag: 'tag-2' }), report()], 10);
 
         expect(daemonSessionListSignature(a)).toBe(daemonSessionListSignature(b));
+    });
+});
+
+describe('desktopRequirementNeedsAttention', () => {
+    it('only treats a real unmet requirement as needing attention', () => {
+        expect(desktopRequirementNeedsAttention(null)).toBe(false);
+        expect(desktopRequirementNeedsAttention({ required: false, available: false, availableKnown: true })).toBe(false);
+        // Metadata-only knowledge has no live machine answer: neutral, not an error.
+        expect(desktopRequirementNeedsAttention({ required: true, available: false, availableKnown: false })).toBe(false);
+        expect(desktopRequirementNeedsAttention({ required: true, available: true, availableKnown: true, status: 'satisfied' })).toBe(false);
+        expect(desktopRequirementNeedsAttention({ required: true, available: true, availableKnown: true, status: 'unknown' })).toBe(false);
+        expect(desktopRequirementNeedsAttention({ required: true, available: true, availableKnown: true, status: 'needs_restart' })).toBe(true);
+        expect(desktopRequirementNeedsAttention({ required: true, available: false, availableKnown: true, status: 'unsatisfied' })).toBe(true);
+        expect(desktopRequirementNeedsAttention({ required: true, available: false, availableKnown: true, status: 'unsupported' })).toBe(true);
     });
 });
 

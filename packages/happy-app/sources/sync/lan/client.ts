@@ -19,7 +19,7 @@ import { hmac_sha256 } from '@/encryption/hmac_sha256';
 import { encodeUTF8 } from '@/encryption/text';
 import { encodeBase64 } from '@/encryption/base64';
 import { createTransportFetch } from '@/sync/transport/daemonTransport';
-import type { LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, MachineCapabilitySnapshot } from './types';
+import type { CliProxyServiceSnapshot, LanHistory, LanIdentity, LanSessionSummary, LanSubagentSummary, LanSnapshotKnownVersions, MachineCapabilitySnapshot } from './types';
 
 /** A challenge is worthless once the daemon's nonce expires; don't hang on a wedged host. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -1303,4 +1303,25 @@ export async function unlinkFederationAt(
         ok: answer.ok === true,
         ...(typeof answer.existed === 'boolean' ? { existed: answer.existed } : {}),
     };
+}
+
+/**
+ * Reads the daemon-managed CLIProxyAPI machine-service snapshot.
+ *
+ * The service is not a session capability: it is machine-scoped, and the snapshot carries the
+ * client keys the App shows for copy, so the daemon requires the account proof.
+ */
+export async function fetchCliProxyServiceAt(
+    baseUrl: string,
+    token: string,
+    proof?: Record<string, string>,
+): Promise<CliProxyServiceSnapshot | null> {
+    const response = await request(`${baseUrl}/lan/services/cli-proxy`, {
+        token,
+        ...(proof ? { headers: proof } : {}),
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) return throwAnswer(response, 'CLI proxy status request failed');
+    const body = await response.json() as { service?: CliProxyServiceSnapshot };
+    return body.service ?? null;
 }

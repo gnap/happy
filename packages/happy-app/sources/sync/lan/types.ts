@@ -340,3 +340,35 @@ export type DiscoveredMachine = {
     /** Base URL for the LAN API. */
     baseUrl: string;
 };
+
+/** One API key metadata; the proof-protected snapshot below adds the key the App copies. */
+export type CliProxyApiKeyMetadata = {
+    id: string;
+    label: string;
+    createdAt: number;
+};
+
+export type CliProxyApiKeySnapshot = CliProxyApiKeyMetadata & {
+    key: string;
+};
+
+export type CliProxyEndpoint = {
+    id: 'anthropic' | 'openai' | 'gemini' | string;
+    baseUrl: string;
+};
+
+/** The daemon-managed CLIProxyAPI machine service's current snapshot. */
+export type CliProxyServiceSnapshot = {
+    id: 'cli-proxy';
+    kind: 'machine-service';
+    state: 'not-installed' | 'stopped' | 'starting' | 'ready' | 'error' | string;
+    enabled: boolean;
+    version?: string;
+    baseUrl: string;
+    listen: { host: string; port: number };
+    endpoints: CliProxyEndpoint[];
+    apiKeys: CliProxyApiKeySnapshot[];
+    pid?: number;
+    lastError?: string;
+    updatedAt: number;
+};

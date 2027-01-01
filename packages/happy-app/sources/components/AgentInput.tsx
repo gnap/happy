@@ -1,4 +1,5 @@
 import type { SessionChannel } from '@/sync/lan/types';
+import { desktopRequirementNeedsAttention } from '@/sync/daemonSessionList';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import * as React from 'react';
 import { View, Platform, useWindowDimensions, ViewStyle, Text, ActivityIndicator, TouchableWithoutFeedback, Image as RNImage, Pressable } from 'react-native';
@@ -43,7 +44,7 @@ interface AgentInputProps {
     /** Opens the activity sidebar on narrow iOS layouts; badges call this instead of opening bubbles. */
     onOpenActivity?: () => void;
     /** Whether this session runs in the desktop session, and whether one is available now. */
-    desktopState?: { required: boolean; available: boolean; status?: string } | null;
+    desktopState?: { required: boolean; available: boolean; availableKnown?: boolean; status?: string } | null;
     value: string;
     placeholder: string;
     onChangeText: (text: string) => void;
@@ -112,7 +113,7 @@ interface AgentInputProps {
         /** Pending scheduled jobs (Claude cron tasks), from agentState. */
         crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
         /** Whether this session runs in the desktop session, and whether one is available now. */
-        desktopState?: { required: boolean; available: boolean; status?: string } | null;
+        desktopState?: { required: boolean; available: boolean; availableKnown?: boolean; status?: string } | null;
         /** Current /goal condition, when the session has one. Shown inside the activity badge. */
         goal?: { status: GoalStatus; condition: string } | null;
     };
@@ -1421,16 +1422,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         <Ionicons
                             name="desktop-outline"
                             size={13}
-                            color={
-                                props.desktopState.status === 'satisfied'
-                                    ? theme.colors.textSecondary
-                                    : props.desktopState.status === 'needs_restart'
-                                        || props.desktopState.status === 'unsatisfied'
-                                        || props.desktopState.status === 'unsupported'
-                                        || !props.desktopState.available
-                                        ? '#FF9500'
-                                        : theme.colors.textSecondary
-                            }
+                            color={desktopRequirementNeedsAttention({
+                                required: props.desktopState.required,
+                                available: props.desktopState.available,
+                                ...(props.desktopState.availableKnown !== undefined
+                                    ? { availableKnown: props.desktopState.availableKnown }
+                                    : {}),
+                                ...(props.desktopState.status !== undefined
+                                    ? { status: props.desktopState.status }
+                                    : {}),
+                            }) ? '#FF9500' : theme.colors.textSecondary}
                         />
                     </View>
                 )}

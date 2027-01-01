@@ -95,6 +95,8 @@ export type ChannelOperation =
     | 'restart'
     /** Change a session's declared capability requirements without restarting it. */
     | 'requirements'
+    /** Manage a machine service (CLI proxy, ...). */
+    | 'service'
     /** Ask a machine what it is running. */
     | 'identity'
     /** Ask a machine which sessions it has. */
