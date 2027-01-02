@@ -164,6 +164,41 @@ describe('relay hub transport', () => {
         hub.close();
     });
 
+    it('reassembles a chunked hub response and credits every chunk', async () => {
+        const { hub, socket } = hubWith();
+        socket.acceptHttp('"v1"', ['hub-http', 'hub-http-chunked']);
+        const pending = hub.fetchHttp(tag, '/lan/sessions');
+        await vi.waitFor(() => expect(socket.frames().some((frame) => frame.t === 'http')).toBe(true));
+        const frame = socket.frames().find((item) => item.t === 'http');
+        const payload = { sessions: 'x'.repeat(200) };
+        const bytes = new TextEncoder().encode(JSON.stringify(payload));
+        const first = bytes.slice(0, 73);
+        const second = bytes.slice(73);
+        socket.deliver({
+            t: 'http-res-head',
+            id: frame.id,
+            status: 200,
+            headers: { 'content-type': 'application/json', 'content-length': String(bytes.byteLength) },
+            length: bytes.byteLength,
+        });
+        // The request is not complete until the end frame arrives.
+        expect(hub.getDiagnostics().httpRequests).toBe(1);
+        socket.deliver({ t: 'http-res-chunk', id: frame.id, d: Buffer.from(first).toString('base64'), n: first.byteLength });
+        socket.deliver({ t: 'http-res-chunk', id: frame.id, d: Buffer.from(second).toString('base64'), n: second.byteLength });
+        await vi.waitFor(() => expect(socket.frames().filter((item) => item.t === 'http-credit')).toHaveLength(2));
+        expect(socket.frames().filter((item) => item.t === 'http-credit')).toEqual([
+            { t: 'http-credit', id: frame.id, n: first.byteLength },
+            { t: 'http-credit', id: frame.id, n: second.byteLength },
+        ]);
+        socket.deliver({ t: 'http-res-end', id: frame.id });
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-length')).toBeNull();
+        expect(await response.json()).toEqual(payload);
+        expect(hub.getDiagnostics().httpRequests).toBe(0);
+        hub.close();
+    });
+
     it('decodes UTF-8 unary hub responses independently of the global Response polyfill', async () => {
         // React Native's whatwg-fetch Response decodes a Uint8Array body byte-by-byte as Latin-1.
         // Simulate that global and prove the hub unary path still returns the daemon's UTF-8 text.
@@ -335,9 +370,9 @@ describe('relayHubUrl', () => {
     it('turns the relay base URL into the hub endpoint, asking for the directory over HTTP', () => {
         // A relay that predates `dir=http` ignores the query and sends the directory as a frame;
         // one that understands it answers with only an etag, and the body is read over HTTP.
-        expect(relayHubUrl('https://relay.example')).toBe('wss://relay.example/client?dir=http');
-        expect(relayHubUrl('https://relay.example/')).toBe('wss://relay.example/client?dir=http');
-        expect(relayHubUrl('http://127.0.0.1:8080')).toBe('ws://127.0.0.1:8080/client?dir=http');
+        expect(relayHubUrl('https://relay.example')).toBe('wss://relay.example/client?dir=http&http=chunked');
+        expect(relayHubUrl('https://relay.example/')).toBe('wss://relay.example/client?dir=http&http=chunked');
+        expect(relayHubUrl('http://127.0.0.1:8080')).toBe('ws://127.0.0.1:8080/client?dir=http&http=chunked');
     });
 
     it('derives the directory read from the hub URL', () => {

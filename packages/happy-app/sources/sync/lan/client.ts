@@ -588,54 +588,70 @@ async function parseSessionListResponse(response: Response): Promise<{ list: Lan
 }
 
 /**
- * Daemons that answered the roster with `knownVersions: true` and therefore accept the
- * versioned POST. The first roster for an address is always a full GET, which both populates the
- * state and discovers support; an older daemon never receives the version map and needs no
- * fallback request on every tick.
+ * Daemons that refused the versioned POST or answered without `knownVersions: true`, and so must
+ * keep receiving the full GET. Kept as a negative cache rather than a positive one: a daemon that
+ * supports the versioned roster is assumed from the first POST, so a cold start (or a first full
+ * GET that timed out) never costs a repeated multi-megabyte GET before support can be remembered.
  */
-const versionedSessionRosters = new Set<string>();
+const nonVersionedSessionRosters = new Set<string>();
 const VERSIONED_SESSIONS_FALLBACK_STATUSES = new Set([400, 404, 405, 413, 415]);
+
+/**
+ * A roster read can carry every session's encrypted metadata and agent state on the first request
+ * or against an older daemon. Through the relay that is megabytes on a phone link; the LAN's 10s
+ * ceiling made those first GETs time out before their answer could mark the daemon as versioned,
+ * so the next poll sent the same full GET again. Give a relayed roster the same patience as a
+ * relayed history read while keeping the LAN fast enough to move on from a dead address.
+ */
+const ROSTER_TIMEOUT_MS = 20_000;
+const RELAY_ROSTER_TIMEOUT_MS = 60_000;
+const rosterTimeoutFor = (url: string): number =>
+    url.includes('/r/') ? RELAY_ROSTER_TIMEOUT_MS : ROSTER_TIMEOUT_MS;
 
 /**
  * Reads the daemon's session roster.
  *
- * When the daemon advertises support and the caller has state versions to declare, ask with them
- * in the request body so the daemon can omit the encrypted metadata/agentState this device
- * already holds. An older daemon simply never advertises it and keeps answering the full GET.
+ * When the caller has state versions to declare, ask with them in the request body first so the
+ * daemon can omit the encrypted metadata/agentState this device already holds. A daemon that
+ * predates the POST answers with one of the fallback statuses; it is remembered and read with the
+ * full GET from then on.
  */
 export async function fetchSessions(
     baseUrl: string,
     token: string,
     known?: LanSnapshotKnownVersions,
 ): Promise<LanSessionList> {
-    if (known && Object.keys(known).length > 0 && versionedSessionRosters.has(baseUrl)) {
-        const response = await request(`${baseUrl}/lan/sessions`, {
+    if (known && Object.keys(known).length > 0 && !nonVersionedSessionRosters.has(baseUrl)) {
+        const url = `${baseUrl}/lan/sessions`;
+        const response = await request(url, {
             method: 'POST',
             token,
+            timeoutMs: rosterTimeoutFor(url),
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ known }),
         });
         if (response.ok) {
             const parsed = await parseSessionListResponse(response);
-            if (!parsed.knownVersions) versionedSessionRosters.delete(baseUrl);
+            if (!parsed.knownVersions) nonVersionedSessionRosters.add(baseUrl);
             return parsed.list;
         }
         if (VERSIONED_SESSIONS_FALLBACK_STATUSES.has(response.status)) {
             try { await response.body?.cancel(); } catch { /* already gone */ }
-            versionedSessionRosters.delete(baseUrl);
+            nonVersionedSessionRosters.add(baseUrl);
             return fetchSessions(baseUrl, token);
         }
         return throwAnswer(response, 'sessions request failed');
     }
-    const response = await request(`${baseUrl}/lan/sessions`, { token });
+    const url = `${baseUrl}/lan/sessions`;
+    const response = await request(url, { token, timeoutMs: rosterTimeoutFor(url) });
     if (!response.ok) {
         return throwAnswer(response, 'sessions request failed');
     }
     const parsed = await parseSessionListResponse(response);
     if (parsed.knownVersions) {
-        versionedSessionRosters.add(baseUrl);
+        nonVersionedSessionRosters.delete(baseUrl);
     } else {
-        versionedSessionRosters.delete(baseUrl);
+        nonVersionedSessionRosters.add(baseUrl);
     }
     return parsed.list;
 }

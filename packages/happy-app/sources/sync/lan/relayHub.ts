@@ -282,9 +282,13 @@ export const DEFAULT_RELAY_URL = 'https://47.80.241.214';
  * that cannot fetch must keep working; asking is how this one stops receiving a state snapshot on
  * the connection its session streams ride. An older relay ignores the query and sends the
  * directory anyway, which `RelayHub` still accepts.
+ *
+ * `&http=chunked` says the client understands credit-windowed `http-res-head` / `http-res-chunk`
+ * / `http-res-end` frames, so a multi-megabyte roster no longer blocks the same connection's
+ * heartbeat and send traffic. Older relays ignore it and keep sending the single `http-res`.
  */
 export function relayHubUrl(relayUrl: string): string {
-    return relayUrl.replace(/\/+$/, '').replace(/^http/, 'ws') + '/client?dir=http';
+    return relayUrl.replace(/\/+$/, '').replace(/^http/, 'ws') + '/client?dir=http&http=chunked';
 }
 
 /** Where the directory is read from, given the hub URL this App connects to. */
@@ -505,6 +509,7 @@ type RelayFrame = {
     code?: number;
     reason?: string;
     features?: unknown;
+    n?: number;
 };
 
 type PendingHttpRequest = {
@@ -512,6 +517,13 @@ type PendingHttpRequest = {
     resolve: (response: Response) => void;
     reject: (error: Error) => void;
     cleanup: () => void;
+    /** A chunked response has arrived its head and is waiting for all chunks and its end frame. */
+    chunkHead?: {
+        status: number;
+        headers: Headers;
+        chunks: Uint8Array[];
+        total: number;
+    };
 };
 
 type HubHttpStream = {
@@ -1544,6 +1556,49 @@ export class RelayHub {
             this.pendingHttp.delete(frame.id);
             pending.cleanup();
             pending.resolve(responseFromRelayFrame(frame));
+            return true;
+        }
+        if (frame.t === 'http-res-head' && typeof frame.id === 'number') {
+            const pending = this.pendingHttp.get(frame.id);
+            if (!pending) return true;
+            const status = typeof frame.status === 'number' && frame.status >= 200 && frame.status <= 599
+                ? frame.status
+                : 502;
+            pending.chunkHead = {
+                status,
+                headers: responseHeaders(frame.headers),
+                chunks: [],
+                total: 0,
+            };
+            return true;
+        }
+        if (frame.t === 'http-res-chunk' && typeof frame.id === 'number') {
+            const pending = this.pendingHttp.get(frame.id);
+            if (!pending?.chunkHead || typeof frame.d !== 'string' || frame.d.length === 0) {
+                return true;
+            }
+            const bytes = decodeBase64(frame.d);
+            if (bytes.byteLength === 0) return true;
+            pending.chunkHead.chunks.push(bytes);
+            pending.chunkHead.total += bytes.byteLength;
+            // Credit as soon as the chunk is in hand; the relay's window is about how much is on
+            // the wire ahead of control frames, not how long this response sits in memory.
+            this.send({ t: 'http-credit', id: frame.id, n: bytes.byteLength });
+            return true;
+        }
+        if (frame.t === 'http-res-end' && typeof frame.id === 'number') {
+            const pending = this.pendingHttp.get(frame.id);
+            if (!pending?.chunkHead) return true;
+            const head = pending.chunkHead;
+            const body = new Uint8Array(head.total);
+            let offset = 0;
+            for (const chunk of head.chunks) {
+                body.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            this.pendingHttp.delete(frame.id);
+            pending.cleanup();
+            pending.resolve(responseFromBytes(head.status, head.headers, body));
             return true;
         }
         if (frame.t === 'stream-head' && typeof frame.id === 'number') {
