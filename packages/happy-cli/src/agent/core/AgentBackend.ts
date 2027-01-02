@@ -106,9 +106,13 @@ export interface AgentBackend {
    * Start a new agent session.
    * 
    * @param initialPrompt - Optional initial prompt to send to the agent
+   * @param options - Optional resume request for harnesses whose protocol supports it
    * @returns Promise resolving to session information
    */
-  startSession(initialPrompt?: string): Promise<StartSessionResult>;
+  startSession(
+    initialPrompt?: string,
+    options?: { resumeSessionId?: string },
+  ): Promise<StartSessionResult>;
   
   /**
    * Send a prompt to an existing session.

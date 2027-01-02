@@ -3,7 +3,8 @@
  * - macOS: LaunchDaemon when run as root (or user LaunchAgent otherwise)
  * - Linux: systemd user service `happy-services.service`
  *
- * The unit is independent of the daemon; daemon restarts never stop or replace it.
+ * The unit is independent of the daemon; daemon restarts never stop or replace it. It hosts the
+ * bridge, memory, route/session proxy, SSH agent, and CLI proxy modules.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { trimIdent } from '@/utils/trimIdent';
 import { getHappyCliLaunchSpec } from '@/utils/spawnHappyCLI';
 import { projectPath } from '@/projectPath';
+import { stableRuntimePath } from '@/utils/stableRuntimePath';
 
 type Variant = 'stable' | 'dev';
 
@@ -176,7 +178,7 @@ function installMacServices(): void {
             <integer>10</integer>` : ''}
             <key>ProgramArguments</key>
             <array>
-                <string>${xmlEscape(launchSpec.executable)}</string>
+                <string>${xmlEscape(stableRuntimePath(launchSpec.executable))}</string>
                 ${launchSpec.argsPrefix.map((arg) => `<string>${xmlEscape(arg)}</string>`).join('\n                ')}
                 <string>services</string>
                 <string>serve</string>
@@ -229,12 +231,12 @@ function installLinuxServices(): void {
 
     const relayUrl = resolveRelayUrl(homeDir, variant, false, [envPath]);
     const launchSpec = getHappyCliLaunchSpec('bun');
-    const execStart = [launchSpec.executable, ...launchSpec.argsPrefix, 'services', 'serve']
+    const execStart = [stableRuntimePath(launchSpec.executable), ...launchSpec.argsPrefix, 'services', 'serve']
         .map((part) => JSON.stringify(part))
         .join(' ');
     const unit = [
         '[Unit]',
-        'Description=Happy Local Services (bridge + memory)',
+        'Description=Happy Local Services (bridge, memory, proxy, ssh-agent, CLI proxy)',
         'After=network-online.target',
         '',
         '[Service]',

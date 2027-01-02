@@ -113,7 +113,7 @@ vi.mock('@/utils/networkProxy', () => ({
     reassertNetworkProxy: vi.fn(),
     resetNetworkProxyPolicy: vi.fn(async () => {}),
 }));
-vi.mock('@/utils/profileEnv', () => ({ initialProfileIdFromEnv: () => null }));
+vi.mock('@/utils/profileEnv', () => ({ initialProfileIdFromEnv: () => null, initialSmartProfileIdFromEnv: () => undefined }));
 vi.mock('@/claude/utils/startHappyServer', () => ({ startHappyServer: mocks.mockStartHappyServer }));
 vi.mock('@/daemon/controlClient', () => ({
     notifyDaemonSessionStarted: mocks.mockNotifyDaemonSessionStarted,

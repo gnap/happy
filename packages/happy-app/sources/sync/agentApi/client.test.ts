@@ -317,3 +317,79 @@ describe('HappyAgentApiClient', () => {
         });
     });
 });
+
+describe('HappyAgentApiClient send endpoints', () => {
+    const LAN = 'http://10.0.0.2:55673';
+    const RELAY = 'https://relay.example/r/' + 'a'.repeat(32);
+
+    it('walks to the next address on silence with the same body and id, and records the verdicts', async () => {
+        const calls: Array<{ url: string; body: unknown }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+            if (url.startsWith(LAN)) throw new Error('connection refused');
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl);
+        const results: Array<{ baseUrl: string; ok: boolean }> = [];
+        await client.send('agent-1', { id: 'local-1', text: 'hello', delivery: 'steer', mode }, [
+            { baseUrl: LAN, route: 'lan', onResult: (ok) => results.push({ baseUrl: LAN, ok }) },
+            { baseUrl: RELAY, route: 'relay', onResult: (ok) => results.push({ baseUrl: RELAY, ok }) },
+        ]);
+        expect(calls.map((call) => call.url)).toEqual([
+            `${LAN}/v0/agents/agent-1/send`,
+            `${RELAY}/v0/agents/agent-1/send`,
+        ]);
+        expect(calls[1]!.body).toMatchObject({ id: 'local-1', text: 'hello' });
+        expect(results).toEqual([{ baseUrl: LAN, ok: false }, { baseUrl: RELAY, ok: true }]);
+    });
+
+    it('does not walk past an HTTP answer: a 404 or a 400 is the daemon answering, not silence', async () => {
+        for (const status of [400, 403, 404, 501]) {
+            const calls: string[] = [];
+            const fetchImpl = vi.fn(async (url: string) => {
+                calls.push(url);
+                return new Response(JSON.stringify({ error: 'nope' }), { status });
+            }) as unknown as AgentApiFetch;
+            const { client } = makeClient(fetchImpl);
+            const results: boolean[] = [];
+            const endpoints = [
+                { baseUrl: LAN, route: 'lan', onResult: (ok: boolean) => results.push(ok) },
+                { baseUrl: RELAY, route: 'relay', onResult: (ok: boolean) => results.push(ok) },
+            ];
+            await expect(client.send('agent-1', { id: 'local-1', text: 'hello' }, endpoints)).rejects.toBeInstanceOf(AgentApiError);
+            expect(calls).toEqual([`${LAN}/v0/agents/agent-1/send`]);
+            expect(results).toEqual([]);
+        }
+    });
+
+    it('keeps the 401 re-auth on the same address instead of moving to another one', async () => {
+        const calls: Array<{ url: string; auth: string | null }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const auth = new Headers(init?.headers).get('authorization');
+            calls.push({ url, auth });
+            if (calls.length === 1) return new Response('{}', { status: 401 });
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const invalidateToken = vi.fn();
+        const { client } = makeClient(fetchImpl, { invalidateToken });
+        const results: boolean[] = [];
+        await client.send('agent-1', { id: 'local-1', text: 'hello' }, [
+            { baseUrl: LAN, route: 'lan', onResult: (ok) => results.push(ok) },
+            { baseUrl: RELAY, route: 'relay', onResult: (ok) => results.push(ok) },
+        ]);
+        expect(calls.map((call) => call.url)).toEqual([`${LAN}/v0/agents/agent-1/send`, `${LAN}/v0/agents/agent-1/send`]);
+        expect(invalidateToken).toHaveBeenCalledWith(LAN);
+        expect(results).toEqual([true]);
+    });
+
+    it('throws the last silence when every address was unreachable, marking each one', async () => {
+        const fetchImpl = vi.fn(async () => { throw new Error('timed out'); }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl);
+        const results: boolean[] = [];
+        await expect(client.send('agent-1', { id: 'local-1', text: 'hello' }, [
+            { baseUrl: LAN, route: 'lan', onResult: (ok) => results.push(ok) },
+            { baseUrl: RELAY, route: 'relay', onResult: (ok) => results.push(ok) },
+        ])).rejects.toMatchObject({ code: 'network' });
+        expect(results).toEqual([false, false]);
+    });
+});

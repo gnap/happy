@@ -520,6 +520,20 @@ export class HappyHarnessSessionMapper {
         ];
     }
 
+    /**
+     * Emit a one-shot service notice. When a turn is open the notice belongs to that turn (after
+     * any buffered assistant output), so live clients and the history projection place it inside
+     * the run instead of creating a turn-less standalone row that can outlive its turn.
+     */
+    serviceNotice(text: string): SessionEnvelope[] {
+        const flushed = this.flush();
+        const when = this.whenTurnStarted();
+        return [
+            ...flushed,
+            createEnvelope('agent', { t: 'service', text }, when ?? this.envelopeOptions(undefined, this.nextTime())),
+        ];
+    }
+
     endTurn(
         status: SessionTurnEndStatus,
         options?: {

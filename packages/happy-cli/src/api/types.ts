@@ -197,6 +197,8 @@ export const DaemonStateSchema = z.object({
    * older daemons lack it and keep receiving the App's environment fallback.
    */
   profileIdResolution: z.boolean().optional(),
+  /** This daemon accepts legacy Smart Profile groups/fields (spawn/restart/message). */
+  smartProfile: z.boolean().optional(),
   /**
    * Where this machine can be reached on the LAN, published so a client can cache it while
    * the server is healthy and fall back to it when the server is not. Only populated when
@@ -237,6 +239,11 @@ export const MessageMetaSchema = z.object({
   cursorCompactTurn: z.boolean().optional(), // Internal scheduler: run one interactive cursor-agent /compress turn
   permissionMode: z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'read-only', 'safe-yolo', 'yolo', 'ask', 'force']).optional(), // Permission mode for this message
   model: z.string().nullable().optional(), // Model name for this message (null = reset)
+  /** Canonical provider entry id for this message (for example happy-profile:<id>). */
+  providerId: z.string().nullable().optional(),
+  /** Legacy alias emitted by older App builds; read as a fallback for providerId. */
+  modelProviderId: z.string().nullable().optional(),
+  serviceTier: z.string().nullable().optional(), // Provider service tier for this message
   effort: z.string().nullable().optional(), // Thinking/reasoning effort for this message (null = reset)
   maxMode: z.boolean().optional(), // Cursor max mode for this message (cli-config.json snapshot at spawn)
   environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars (${VAR} expanded at spawn), applied only when profileId changes
@@ -249,6 +256,7 @@ export const MessageMetaSchema = z.object({
   allowedTools: z.array(z.string()).nullable().optional(), // Allowed tools for this message (null = reset)
   disallowedTools: z.array(z.string()).nullable().optional(), // Disallowed tools for this message (null = reset)
   profileId: z.string().nullable().optional(), // Env profile id (null = clear). Daemon tracks this to detect changes.
+  smartProfileId: z.string().nullable().optional(), // Smart Profile group selected by the App (null = none)
   appMessageId: z.string().optional(), // App→CLI: carried through for outbox pop echo
   echoedMessageId: z.string().optional(), // CLI→App: outbox entry to remove on pop echo
   displayText: z.string().optional(), // Optional display text
@@ -342,6 +350,8 @@ export type Metadata = {
   // `code` = protocol value ID, `value` = human label
   models?: Array<{ code: string; value: string; description?: string | null; contextTokens?: number }>,
   currentModelCode?: string,
+  currentModelProviderId?: string,
+  currentSmartProfileId?: string | null,
   /** Cursor max mode (cli-config.json); synced from App message meta or CLI flags. */
   currentMaxMode?: boolean,
   operatingModes?: Array<{ code: string; value: string; description?: string | null }>,
@@ -497,6 +507,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
   const {
     models,
     currentModelCode,
+    currentModelProviderId,
+    currentSmartProfileId,
     currentMaxMode,
     operatingModes,
     currentOperatingModeCode,
@@ -537,6 +549,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
   return {
     ...(models !== undefined ? { models } : {}),
     ...(currentModelCode !== undefined ? { currentModelCode } : {}),
+    ...(currentModelProviderId !== undefined ? { currentModelProviderId } : {}),
+    ...(currentSmartProfileId !== undefined ? { currentSmartProfileId } : {}),
     ...(currentMaxMode !== undefined ? { currentMaxMode } : {}),
     ...(operatingModes !== undefined ? { operatingModes } : {}),
     ...(currentOperatingModeCode !== undefined ? { currentOperatingModeCode } : {}),

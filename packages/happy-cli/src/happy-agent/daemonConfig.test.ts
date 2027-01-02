@@ -149,3 +149,49 @@ describe('Happy Harness config patch store', () => {
         expect(store.patch({ unknownGroup: {} })).toMatchObject({ ok: false, reason: 'invalid' });
     });
 });
+
+describe('Happy Harness daemon config provider catalog', () => {
+    it('publishes profile provider entries only when the projection enables them', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_MODEL: 'deepseek-flash[1m]',
+            ANTHROPIC_AUTH_TOKEN: 'secret-token',
+        };
+        const runtime = deepSeekRuntime(env);
+        const legacy = buildHappyHarnessDaemonConfig(runtime);
+        expect(Object.keys(legacy.config.providers)).toEqual(['happy']);
+        expect(legacy.config.capabilities).toEqual([]);
+
+        const projected = buildHappyHarnessDaemonConfig(runtime, {
+            includeProfiles: true,
+            activeProfileId: 'profile-a',
+            capabilities: ['route-switch'],
+            profiles: [
+                { id: 'profile-a', name: 'Work' },
+                { id: 'profile-b', name: 'Broken Claude', providerKind: 'claude', unavailableReason: 'Missing credential.' },
+            ],
+        });
+        expect(projected.config.capabilities).toEqual(['route-switch']);
+        expect(Object.keys(projected.config.providers).sort()).toEqual([
+            'happy',
+            'happy-profile:profile-a',
+            'happy-profile:profile-b',
+        ]);
+        expect(projected.config.providers['happy-profile:profile-a']).toMatchObject({
+            enabled: true,
+            name: 'Work',
+            type: 'claude',
+            compatibility: 'claude',
+            profileId: 'profile-a',
+            kind: 'profile',
+            legacyAliases: ['happy'],
+            availability: { available: true },
+            capabilities: ['route-switch'],
+        });
+        expect(projected.config.providers['happy-profile:profile-b']).toMatchObject({
+            enabled: false,
+            availability: { available: false, reason: 'Missing credential.' },
+            models: [],
+        });
+        expect(JSON.stringify(projected)).not.toContain('secret-token');
+    });
+});

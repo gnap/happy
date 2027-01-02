@@ -1,7 +1,8 @@
 import type { AgentWireDraft, AgentWireDraftValue, AgentWireMessage } from '@slopus/happy-wire';
-import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody } from './client';
+import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody, type AgentApiSendEndpoint } from './client';
 import {
     AgentApiSessionStore,
+    createAgentApiInitialState,
     createFailedPendingSendState,
     sendBodyFromPendingMessage,
     type AgentApiAvailability,
@@ -21,6 +22,8 @@ export type AgentApiSessionTarget = {
     baseUrl: string;
     /** Resolved daemon route (lan/relay), kept for error diagnostics. */
     route?: string;
+    /** Ordered daemon addresses a send may walk when `baseUrl` goes silent; defaults to `baseUrl`. */
+    sendEndpoints?: readonly AgentApiSendEndpoint[];
     machineKey: Uint8Array;
     fetchImpl: AgentApiFetch;
     getToken: (baseUrl: string, machineKey: Uint8Array) => Promise<{ token: string }>;
@@ -51,6 +54,7 @@ function clientOptionsFor(target: AgentApiSessionTarget): AgentApiClientOptions 
         getToken: target.getToken,
         invalidateToken: target.invalidateToken,
         ...(target.clientVersion ? { clientVersion: target.clientVersion } : {}),
+        ...(target.sendEndpoints && target.sendEndpoints.length > 0 ? { sendEndpoints: target.sendEndpoints } : {}),
     };
 }
 
@@ -230,16 +234,22 @@ export class AgentApiSessionController {
         stream.start();
     }
 
-    async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
-        const result = await this.store.send(body);
+    async send(
+        body: AgentApiSendBody,
+        options?: { sendEndpoints?: readonly AgentApiSendEndpoint[] },
+    ): Promise<AgentWireMessage | null> {
+        const result = await this.store.send(body, options);
         if (this.store.getState().pending.length > 0) {
             this.schedulePendingReconcile();
         }
         return result;
     }
 
-    async retrySend(messageId: string): Promise<AgentWireMessage | null> {
-        const result = await this.store.retrySend(messageId);
+    async retrySend(
+        messageId: string,
+        options?: { sendEndpoints?: readonly AgentApiSendEndpoint[] },
+    ): Promise<AgentWireMessage | null> {
+        const result = await this.store.retrySend(messageId, options);
         if (this.store.getState().pending.length > 0) {
             this.schedulePendingReconcile();
         }
@@ -315,6 +325,8 @@ export type AgentApiTarget = {
     machineId: string;
     route: string;
     baseUrl: string;
+    /** Ordered daemon addresses the Agent API message may walk, best first. */
+    sendEndpoints?: readonly AgentApiSendEndpoint[];
     machineKey: Uint8Array;
 };
 
@@ -620,13 +632,14 @@ export class AgentApiSessions {
         body: AgentApiSendBody,
         target?: AgentApiTarget | null,
         noTargetMessage?: string,
+        sendEndpoints?: readonly AgentApiSendEndpoint[],
     ): Promise<AgentWireMessage | null> {
         const active = this.active.get(sessionId)?.controller;
-        if (active) return await active.send(body);
-        const state = this.getState(sessionId);
-        if (!state || !state.bootstrap) {
-            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
-        }
+        if (active) return await active.send(body, { ...(sendEndpoints ? { sendEndpoints } : {}) });
+        // A daemon that serves the Agent API is sent to even before this session's first snapshot
+        // landed: the snapshot is a cache of the conversation, not the permission to write to it.
+        // A daemon that does not (no target) is reported through a failed bubble instead.
+        const state = this.getState(sessionId) ?? createAgentApiInitialState(sessionId);
         if (!target) {
             const message = noTargetMessage ?? 'No connection to the session';
             const next = createFailedPendingSendState(state, body, message);
@@ -634,11 +647,13 @@ export class AgentApiSessions {
             throw new AgentApiError(message, 'network');
         }
         const agentId = target.agentId ?? target.sessionId;
+        const endpoints = sendEndpoints ?? target.sendEndpoints;
         const client = new HappyAgentApiClient(clientOptionsFor({
             sessionId: target.sessionId,
             agentId,
             baseUrl: target.baseUrl,
             ...(target.route ? { route: target.route } : {}),
+            ...(endpoints && endpoints.length > 0 ? { sendEndpoints: endpoints } : {}),
             machineKey: target.machineKey,
             fetchImpl: this.deps.fetchImpl,
             getToken: this.deps.getToken,
@@ -656,7 +671,7 @@ export class AgentApiSessions {
             this.replaceRetainedState(sessionId, store.getState(), key);
         });
         try {
-            return await store.send(body);
+            return await store.send(body, endpoints && endpoints.length > 0 ? { sendEndpoints: endpoints } : undefined);
         } finally {
             unsubscribe();
             this.replaceRetainedState(sessionId, store.getState(), key);
@@ -669,14 +684,15 @@ export class AgentApiSessions {
         messageId: string,
         target?: AgentApiTarget | null,
         noTargetMessage?: string,
+        sendEndpoints?: readonly AgentApiSendEndpoint[],
     ): Promise<AgentWireMessage | null> {
         const active = this.active.get(sessionId)?.controller;
-        if (active) return await active.retrySend(messageId);
+        if (active) return await active.retrySend(messageId, { ...(sendEndpoints ? { sendEndpoints } : {}) });
         const state = this.getState(sessionId);
         const pending = state?.pending.find((message) => message.id === messageId) as AgentApiPendingMessage | undefined;
         if (!state || !pending || pending.localSend?.status !== 'failed') return null;
         const body = sendBodyFromPendingMessage(pending);
-        return await this.send(sessionId, body, target, noTargetMessage);
+        return await this.send(sessionId, body, target, noTargetMessage, sendEndpoints);
     }
 
     activeSessionIds(): string[] {

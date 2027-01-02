@@ -50,7 +50,8 @@ import {
     isA2ATriggerMessage,
     pruneA2AInboxOnSessionStart,
 } from '@/a2a/inboxTurnController';
-import { applyProfileEnvToProcess, initialProfileIdFromEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, initialProfileIdFromEnv, initialSmartProfileIdFromEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
+import { initialLegacySmartProfileId, resolveSmartProfileMetaForTurn } from '@/smartProfile/legacy';
 import {
     applyNetworkProxyPolicy,
     reassertNetworkProxy,
@@ -175,6 +176,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const worktree = detectWorktree(workingDirectory);
     /** The profile the App spawned with, so the session carries it before its first message. */
     const initialProfileId = initialProfileIdFromEnv();
+    const initialSmartProfileId = initialSmartProfileIdFromEnv();
     let metadata: Metadata = {
         path: workingDirectory,
         host: os.hostname(),
@@ -200,6 +202,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         dangerouslySkipPermissions,
         requiresDesktop: requiresDesktopFromEnv(),
         ...(initialProfileId ? { profileId: initialProfileId } : {}),
+        ...(initialSmartProfileId ? { currentSmartProfileId: initialSmartProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
             branchName: worktree.branchName,
@@ -656,6 +659,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
     let currentProfileId: string | null | undefined = initialProfileId; // Track current env profile id for change detection
+    let currentSmartProfileId: string | null = initialLegacySmartProfileId();
     /** The profile's relay/direct choice last applied; null until a message states one. */
     let currentViaRelay: boolean | null = null;
     const spawnClaudeEnvVars: Record<string, string> = (() => {
@@ -870,6 +874,59 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             logger.debug(`[loop] User message received with no disallowed tools override, using current: ${currentDisallowedTools ? currentDisallowedTools.join(', ') : 'none'}`);
         }
 
+        // Smart Profile groups: resolve the concrete member for this turn before the existing
+        // concrete-profile logic runs. The resolved selection patches profileId/environmentVariables
+        // into the message meta, so the rest of this handler stays the single env switcher.
+        let smartProfileChanged = false;
+        let resolvedSmartProfileId: string | null = null;
+        if (message.meta !== undefined) {
+            try {
+                const smartResolution = await resolveSmartProfileMetaForTurn({
+                    meta: message.meta as Record<string, unknown>,
+                    harness: 'claude',
+                    tier: typeof message.meta.model === 'string'
+                        ? message.meta.model
+                        : (currentModel ?? null),
+                    currentProfileId: currentProfileId ?? null,
+                });
+                if (smartResolution.handled) {
+                    if (smartResolution.smartProfileId) {
+                        message.meta = smartResolution.meta as UserMessage['meta'];
+                        resolvedSmartProfileId = smartResolution.selection.profile.id;
+                        if (currentSmartProfileId !== smartResolution.smartProfileId) {
+                            currentSmartProfileId = smartResolution.smartProfileId;
+                            smartProfileChanged = true;
+                        }
+                    } else if (currentSmartProfileId !== null) {
+                        currentSmartProfileId = null;
+                        smartProfileChanged = true;
+                    }
+                } else if (currentSmartProfileId !== null
+                    && Object.prototype.hasOwnProperty.call(message.meta, 'profileId')) {
+                    // An old client only knows the concrete projection. Repeating it keeps the
+                    // group; naming another account (or clearing) fixes that profile and exits.
+                    const explicitProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
+                    if (explicitProfileId !== currentProfileId) {
+                        currentSmartProfileId = null;
+                        smartProfileChanged = true;
+                    }
+                }
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                logger.debug(`[loop] Smart Profile resolution failed: ${detail}`);
+                session.sendSessionEvent({ type: 'message', message: `Smart Profile failed: ${detail}` });
+                session.sendSessionEvent({ type: 'ready' });
+                return;
+            }
+        }
+        if (smartProfileChanged) {
+            metadata.currentSmartProfileId = currentSmartProfileId;
+            if (currentSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+            else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+            session.updateMetadata((m) => ({ ...m, currentSmartProfileId: currentSmartProfileId ?? null }))
+                .catch((err) => logger.debug('[loop] Failed to persist currentSmartProfileId', err));
+        }
+
         // Profile env: apply when profileId or environmentVariables change.
         // Missing meta.profileId means "no override, keep current"; explicit null means "clear".
         // Uses pre-resolved environmentVariables from the App meta; falls back to local
@@ -1018,6 +1075,22 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         } else {
             logger.debug(`[loop] User message received with no profileId override, using current: ${currentProfileId ?? '(none)'}`);
         }
+        // Smart Profile may resolve to the profile the process already uses; the env-switch
+        // branch above only stamps metadata when something changed, so persist the selected
+        // member explicitly so the App can show which account is currently active.
+        if (resolvedSmartProfileId
+            && currentProfileId === resolvedSmartProfileId
+            && metadata.profileId !== resolvedSmartProfileId) {
+            metadata.profileId = resolvedSmartProfileId;
+            process.env.HAPPY_INITIAL_PROFILE_ID = resolvedSmartProfileId;
+            session.updateMetadata((m) => ({ ...m, profileId: resolvedSmartProfileId }))
+                .catch((err) => logger.debug('[loop] Failed to persist Smart Profile member to metadata', err));
+            reportToDaemon();
+        }
+        // A cleared profile resets the process to the daemon baseline, which still carries the
+        // spawn-time Smart Profile env. Re-assert the current selection after that reset.
+        if (currentSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+        else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
         // The daemon's route table lives in memory, so a daemon restart under a live session
         // empties it. A message is the one point where both processes are certainly alive; the
         // re-registration costs one loopback request and nothing else when a route is already set.

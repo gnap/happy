@@ -321,15 +321,11 @@ export const HappyHarnessChatList = React.memo((props: {
     }, [props.session.id, props.session.metadata, router]);
 
     const retryPendingSend = React.useCallback((messageId: string) => {
-        const controller = props.agentApiController ?? sync.getAgentApiSession(props.session.id);
-        if (controller) {
-            void controller.retrySend(messageId).catch((error) => {
-                log.log(`Happy Harness retry failed: ${error instanceof Error ? error.message : String(error)}`);
-            });
-            return;
-        }
+        // Always through sync: it resolves the ordered daemon endpoints afresh at retry time, so
+        // a retry walks the current address health instead of whatever the controller saw when
+        // it started. With an active controller it uses that controller's store.
         void sync.retryHappyHarnessSend(props.session.id, messageId);
-    }, [props.agentApiController, props.session.id]);
+    }, [props.session.id]);
 
     const keyExtractor = React.useCallback((row: HappyHarnessRow) => row.id, []);
     const renderItem = React.useCallback(({ item }: { item: HappyHarnessRow }) => {

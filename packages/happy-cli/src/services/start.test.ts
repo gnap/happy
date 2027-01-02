@@ -317,6 +317,190 @@ describe('merged local services process', () => {
         }
     }, 20_000);
 
+    it('runs the CLI proxy module in local services and applies projected auth files', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-cliproxy-'));
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const statePath = join(home, 'services', 'state.json');
+            const controlSocket = join(home, 'services', 'services.sock');
+            const state = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            expect(state.modules.cliProxy).toMatchObject({
+                state: 'not-installed',
+                enabled: false,
+                baseUrl: 'http://127.0.0.1:8317',
+                apiKeyCount: 0,
+            });
+
+            const created = await sendServicesControl({
+                type: 'cliProxyCreateKey',
+                label: 'CLI test',
+            }, 5_000, controlSocket);
+            expect(created).toMatchObject({
+                ok: true,
+                keyResult: {
+                    success: true,
+                    key: { label: 'CLI test' },
+                    secret: expect.stringMatching(/^hpy_/),
+                },
+            });
+            const secret = (created as { keyResult: { secret: string } }).keyResult.secret;
+            expect(readFileSync(statePath, 'utf8')).not.toContain(secret);
+            expect((JSON.parse(readFileSync(statePath, 'utf8')) as HappyServicesState).modules.cliProxy?.apiKeyCount).toBe(1);
+
+            const status = await sendServicesControl({ type: 'cliProxyStatus' }, 5_000, controlSocket);
+            expect(status).toMatchObject({
+                ok: true,
+                service: {
+                    state: 'not-installed',
+                    apiKeys: [{ label: 'CLI test' }],
+                },
+            });
+
+            const fileName = `happy-codex-${'a'.repeat(24)}.json`;
+            const content = JSON.stringify({
+                type: 'codex',
+                label: 'A',
+                priority: 1,
+                access_token: 'token-a',
+                account_id: 'acct-a',
+            }) + '\n';
+            const applied = await sendServicesControl({
+                type: 'replaceCliProxyCodexAuths',
+                request: { files: [{ fileName, content }] },
+            }, 5_000, controlSocket);
+            expect(applied).toMatchObject({
+                ok: true,
+                projection: { written: 1, removed: 0, keptStale: 0, managedCount: 1 },
+            });
+            const authPath = join(home, 'cli-proxy', 'auths', fileName);
+            expect(readFileSync(authPath, 'utf8')).toBe(content);
+
+            const preserved = await sendServicesControl({
+                type: 'replaceCliProxyCodexAuths',
+                request: { files: [], preserveFileNames: [fileName] },
+            }, 5_000, controlSocket);
+            expect(preserved).toMatchObject({
+                ok: true,
+                projection: { written: 0, removed: 0, keptStale: 1, managedCount: 1 },
+            });
+            expect(existsSync(authPath)).toBe(true);
+
+            const removed = await sendServicesControl({
+                type: 'replaceCliProxyCodexAuths',
+                request: { files: [] },
+            }, 5_000, controlSocket);
+            expect(removed).toMatchObject({
+                ok: true,
+                projection: { written: 0, removed: 1, keptStale: 0, managedCount: 0 },
+            });
+            expect(existsSync(authPath)).toBe(false);
+
+            const rejected = await sendServicesControl({
+                type: 'replaceCliProxyCodexAuths',
+                request: {
+                    files: [{
+                        fileName,
+                        content: JSON.stringify({ type: 'codex', refresh_token: 'must-not-write' }),
+                    }],
+                },
+            }, 5_000, controlSocket);
+            expect(rejected).toMatchObject({
+                ok: true,
+                projection: { written: 0, managedCount: 0 },
+            });
+            expect(existsSync(authPath)).toBe(false);
+
+            const started = await sendServicesControl({ type: 'cliProxyStart' }, 5_000, controlSocket);
+            expect(started).toMatchObject({
+                ok: true,
+                action: { success: false, error: expect.stringContaining('not installed') },
+            });
+
+            // The operator CLI talks directly to local services (no daemon required).
+            const cliStatus = spawnSync(process.execPath, [cliPath, 'cli-proxy', 'status', '--json'], {
+                encoding: 'utf8',
+                env: { ...env, HAPPY_HOME_DIR: home },
+            });
+            expect(cliStatus.status).toBe(0);
+            const lines = cliStatus.stdout.trim().split('\n');
+            const jsonStart = lines.findIndex((line) => line.trim() === '{');
+            expect(jsonStart).toBeGreaterThanOrEqual(0);
+            expect(JSON.parse(lines.slice(jsonStart).join('\n'))).toMatchObject({
+                servicesReachable: true,
+                service: {
+                    state: 'not-installed',
+                    enabled: false,
+                    apiKeys: [{ label: 'CLI test' }],
+                },
+            });
+            expect(cliStatus.stdout).not.toContain(secret);
+
+            child.kill('SIGTERM');
+            const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+            expect(exitCode).toBe(0);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('starts local services with CLI proxy disabled without spawning the proxy', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-cliproxy-disabled-'));
+        const root = join(home, 'cli-proxy');
+        const marker = join(root, 'spawned.marker');
+        mkdirSync(join(root, 'bin'), { recursive: true });
+        // A real-looking binary is installed, but the persisted module setting is disabled; it
+        // must never be executed and the rest of local services must still start normally.
+        writeFileSync(
+            join(root, 'bin', 'cli-proxy-api'),
+            `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 1\n`,
+            { mode: 0o755 },
+        );
+        writeFileSync(join(root, 'config.json'), JSON.stringify({
+            v: 1,
+            host: '127.0.0.1',
+            port: 8317,
+            enabled: false,
+            managementKey: 'm'.repeat(32),
+            apiKeys: [],
+        }), { mode: 0o600 });
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const statePath = join(home, 'services', 'state.json');
+            const state = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            expect(state.modules.bridge).toBeDefined();
+            expect(state.modules.memory).toBeDefined();
+            expect(state.modules.proxy?.port).toBeGreaterThan(0);
+            expect(state.modules.cliProxy).toMatchObject({
+                state: 'stopped',
+                enabled: false,
+                baseUrl: 'http://127.0.0.1:8317',
+                apiKeyCount: 0,
+            });
+            expect(state.modules.cliProxy?.pid).toBeUndefined();
+            // Give a hypothetical (buggy) child enough time to touch the marker.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(existsSync(marker)).toBe(false);
+            expect(JSON.parse(readFileSync(statePath, 'utf8')).modules.cliProxy?.state).toBe('stopped');
+
+            child.kill('SIGTERM');
+            const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+            expect(exitCode).toBe(0);
+            expect(existsSync(marker)).toBe(false);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
     it('keeps other modules alive when one module fails to start', async () => {
         const home = mkdtempSync(join(tmpdir(), 'happy-services-isolation-'));
         mkdirSync(join(home, 'bridge'), { recursive: true });

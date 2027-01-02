@@ -149,6 +149,37 @@ describe('ProviderUsageProbeCache', () => {
         expect(calls).toBe(1);
     });
 
+    it('seeds a shared reading with its own age: known, not fresh, kept through a failed probe', async () => {
+        let now = 10_000;
+        const cache = new ProviderUsageProbeCache({
+            ttlMs: 50,
+            failureRetryMs: 20,
+            staleMaxAgeMs: 1_000,
+            now: () => now,
+        });
+        // Checked 300ms ago elsewhere: past the TTL, inside the stale window.
+        cache.seed('k', entry(9_700), 9_700);
+        expect(cache.peekByProfileId('profile')).toMatchObject({ refreshedAt: 9_700 });
+        let calls = 0;
+        const failing = async () => {
+            calls += 1;
+            throw new Error('socket hang up');
+        };
+        // Not fresh: the read still probes, and the failure keeps the seeded reading.
+        await expect(cache.read('k', failing)).resolves.toMatchObject({ refreshedAt: 9_700 });
+        expect(calls).toBe(1);
+
+        // A reading already past stale is ignored.
+        cache.seed('old', { ...entry(1), profileId: 'other' }, 1);
+        expect(cache.peekByProfileId('other')).toBeNull();
+
+        // A just-checked seed is fresh and answers without probing.
+        now = 20_000;
+        cache.seed('k2', { ...entry(19_990), profileId: 'p2' }, 19_990);
+        await expect(cache.read('k2', failing)).resolves.toMatchObject({ refreshedAt: 19_990 });
+        expect(calls).toBe(1);
+    });
+
     it('keeps the last good reading while backing off a failed refresh', async () => {
         let now = 1_000;
         const cache = new ProviderUsageProbeCache({
@@ -469,3 +500,30 @@ describe('live provider usage observations', () => {
         ]);
     });
 });
+
+describe('probe concurrency cap', () => {
+    it('runs at most four probes at once and queues the rest', async () => {
+        const { acquireProbeSlot, probeConcurrency } = __providerUsageTest;
+        expect(probeConcurrency()).toEqual({ active: 0, waiting: 0 });
+        const releases = await Promise.all([
+            acquireProbeSlot(), acquireProbeSlot(), acquireProbeSlot(), acquireProbeSlot(),
+        ]);
+        expect(probeConcurrency()).toEqual({ active: 4, waiting: 0 });
+        let granted = false;
+        const fifth = acquireProbeSlot().then((release) => {
+            granted = true;
+            return release;
+        });
+        await Promise.resolve();
+        expect(granted).toBe(false);
+        expect(probeConcurrency()).toEqual({ active: 4, waiting: 1 });
+        releases[0]!();
+        const fifthRelease = await fifth;
+        expect(granted).toBe(true);
+        expect(probeConcurrency()).toEqual({ active: 4, waiting: 0 });
+        fifthRelease();
+        for (const release of releases.slice(1)) release();
+        expect(probeConcurrency()).toEqual({ active: 0, waiting: 0 });
+    });
+});
+

@@ -111,8 +111,9 @@ export type RelayHandle = { port: number; stop: () => void; daemonCount: () => n
  * base64 body, and needs its own abort and credit window. Legacy routes never touch this type.
  */
 type PendingStream = {
-    body: ReadableStream<Uint8Array>;
-    controller: ReadableStreamDefaultController<Uint8Array> | null;
+    /** Present for `/r/<tag>` streaming responses; hub streaming writes frames instead. */
+    body?: ReadableStream<Uint8Array>;
+    controller?: ReadableStreamDefaultController<Uint8Array> | null;
     queue: Uint8Array[];
     queuedBytes: number;
     started: boolean;
@@ -125,9 +126,14 @@ type Pending = {
     timer: ReturnType<typeof setTimeout>;
     /** The `/r/<tag>/…` path answers by resolving the fetch with a Response. */
     resolve?: (res: Response) => void;
-    /** The hub path answers by sending the daemon's own response object back to its client. */
-    hub?: { client: any; clientId: number };
-    /** Streaming `/r/<tag>/agentwire/...` responses keep their body open until the daemon ends it. */
+    /**
+     * The hub path answers with frames on the client connection.
+     *
+     * `credit` is present for streaming responses: how many more bytes relay may send to this
+     * client before it returns credit. A unary `http` request leaves it undefined.
+     */
+    hub?: { client: any; clientId: number; credit?: number; onClosed?: () => void };
+    /** Streaming responses keep their body open until the daemon ends it. */
     stream?: PendingStream;
     /** What was asked, so the answer can be reported without the caller having to log anything. */
     request?: { tag: string; method: string; path: string };
@@ -410,13 +416,15 @@ type Daemon = {
 };
 
 type SocketData =
-    | { kind: 'daemon'; nonce: string; tag: string | null }
+    | { kind: 'daemon'; nonce: string; tag: string | null; lane?: DaemonLane; slot?: number }
     | { kind: 'client'; tag: string; id: number; path: string; ip: string }
     | {
           kind: 'hub';
           ip: string;
-          /** Every stream this client has open, by the id *it* chose: where its frames go. */
+          /** Every websocket stream this client has open, by the id *it* chose: where its frames go. */
           streams: Map<number, { tag: string; daemonId: number }>;
+          /** Every multiplexed HTTP stream this client has open (SSE over the hub connection). */
+          httpStreams: Map<number, { tag: string; daemonId: number }>;
           /**
            * This client reads the directory over HTTP; the hub only tells it when that changed.
            *
@@ -442,6 +450,8 @@ const TAG_RE = /^[0-9a-f]{32}$/;
 const DIRECTORY_BROADCAST_DELAY_MS = 50;
 const HOP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive']);
 const RELAY_FEATURES = ['agentwire-sse', 'agent-api-sse'] as const;
+/** What the hub `/client` connection itself can carry; advertised in its `ok` frame. */
+const HUB_FEATURES = ['hub-http', 'hub-http-stream'] as const;
 
 /** The Happy Harness-only path namespace; legacy `/lan/...` forwarding is untouched. */
 const AGENTWIRE_PATH_PREFIX = '/agentwire/';
@@ -643,7 +653,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
             }
 
             if (url.pathname === '/health') {
-                return json(200, { ok: true, daemons: daemons.size, features: [...RELAY_FEATURES] });
+                return json(200, { ok: true, daemons: daemons.size, features: [...RELAY_FEATURES, ...HUB_FEATURES] });
             }
             /**
              * The directory, as a plain resource.
@@ -1020,7 +1030,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 // never the account signing key. Accept a registered daemon's signature for the
                 // codex provider; the lease id is derived from the account's wrapped DEK, which
                 // only holders of the login document know.
-                if (!authorized && provider === 'codex') {
+                if (!authorized && (provider === 'codex' || provider === 'usage')) {
                     const daemonPub = req.headers.get('x-happy-daemon-pub');
                     const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
                     const daemonSig = req.headers.get('x-happy-daemon-sig');
@@ -1159,7 +1169,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
             if (url.pathname === '/client') {
                 if (limited(ip)) return json(429, { error: 'rate' });
                 const directory = url.searchParams.get('dir') === 'http' ? 'http' as const : undefined;
-                const ok = srv.upgrade(req, { data: { kind: 'hub', ip, streams: new Map(), directory } as SocketData });
+                const ok = srv.upgrade(req, { data: { kind: 'hub', ip, streams: new Map(), httpStreams: new Map(), directory } as SocketData });
                 return ok ? undefined : json(400, { error: 'upgrade' });
             }
             if (url.pathname === '/daemon') {
@@ -1229,7 +1239,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         cancel(reason) {
                             abortAgentWireStream(daemon, id, `client_cancel:${String(reason ?? '')}`);
                         },
-                    }, { highWaterMark: AGENTWIRE_STREAM_WINDOW_BYTES, size: (chunk) => chunk.byteLength });
+                    }, { highWaterMark: AGENTWIRE_STREAM_WINDOW_BYTES, size: (chunk) => chunk?.byteLength ?? 0 });
                     const timer = setTimeout(() => {
                         if (!daemon.pending.delete(id)) return;
                         state.closed = true;
@@ -1301,9 +1311,9 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         // The etag is the whole handshake: the client fetches the directory over
                         // HTTP and needs neither a copy here nor a reason to fetch one it already
                         // has.
-                        ws.send(JSON.stringify({ t: 'ok', etag: snapshot.etag }));
+                        ws.send(JSON.stringify({ t: 'ok', etag: snapshot.etag, features: [...HUB_FEATURES] }));
                     } else {
-                        ws.send(JSON.stringify({ t: 'ok', machines: snapshot.machines, etag: snapshot.etag }));
+                        ws.send(JSON.stringify({ t: 'ok', machines: snapshot.machines, etag: snapshot.etag, features: [...HUB_FEATURES] }));
                     }
                     return;
                 }
@@ -1407,6 +1417,24 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         : 502;
                     const headers = agentWireResponseHeaders(msg.headers);
                     state.started = true;
+                    if (p.hub && p.hub.credit !== undefined) {
+                        const send = (frame: unknown) => {
+                            try { p.hub!.client.send(JSON.stringify(frame)); return true; } catch { return false; }
+                        };
+                        if (status === 204 || status === 205 || status === 304) {
+                            state.closed = true;
+                            daemon.pending.delete(id);
+                            send({ t: 'stream-head', id: p.hub.clientId, status, headers: headersToRecord(headers) });
+                            send({ t: 'stream-end', id: p.hub.clientId });
+                            p.hub.onClosed?.();
+                            try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id, reason: 'bodyless response' })); } catch { /* gone */ }
+                            return;
+                        }
+                        if (!send({ t: 'stream-head', id: p.hub.clientId, status, headers: headersToRecord(headers) })) {
+                            abortAgentWireStream(daemon, id, 'hub client gone');
+                        }
+                        return;
+                    }
                     if (status === 204 || status === 205 || status === 304) {
                         state.closed = true;
                         daemon.pending.delete(id);
@@ -1441,6 +1469,11 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         clearTimeout(p.timer);
                         daemon.pending.delete(id);
                         state.closed = true;
+                        if (p.hub && p.hub.credit !== undefined) {
+                            hubStreamError(p.hub.client, p.hub.clientId, 502, { error: 'stream ended before headers' });
+                            p.hub.onClosed?.();
+                            return;
+                        }
                         p.resolve?.(json(502, { error: 'stream ended before headers' }));
                         try { state.controller?.close(); } catch { /* gone */ }
                         return;
@@ -1457,6 +1490,32 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     state.closed = true;
                     state.queue.length = 0;
                     state.queuedBytes = 0;
+                    if (p.hub && p.hub.credit !== undefined) {
+                        const status = Number.isInteger(Number(msg.status)) && Number(msg.status) >= 200 && Number(msg.status) <= 599
+                            ? Number(msg.status)
+                            : 502;
+                        if (!state.started) {
+                            try {
+                                p.hub.client.send(JSON.stringify({
+                                    t: 'stream-error',
+                                    id: p.hub.clientId,
+                                    status,
+                                    headers: headersToRecord(agentWireResponseHeaders(msg.headers)),
+                                    body: typeof msg.body === 'string' ? msg.body : null,
+                                }));
+                            } catch { /* client gone */ }
+                        } else {
+                            try {
+                                p.hub.client.send(JSON.stringify({
+                                    t: 'stream-error',
+                                    id: p.hub.clientId,
+                                    message: 'stream failed',
+                                }));
+                            } catch { /* client gone */ }
+                        }
+                        p.hub.onClosed?.();
+                        return;
+                    }
                     if (!state.started) {
                         const status = Number.isInteger(Number(msg.status)) && Number(msg.status) >= 200 && Number(msg.status) <= 599
                             ? Number(msg.status)
@@ -1580,6 +1639,14 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         try { daemon.ws.send(JSON.stringify({ t: 'ws-close', id: stream.daemonId })); } catch { /* gone */ }
                     }
                     data.streams.clear();
+                    // Multiplexed HTTP streams are open local fetches on the daemons. Abort each so
+                    // no daemon keeps producing into a client that is gone.
+                    for (const entry of [...data.httpStreams.values()]) {
+                        const daemon = daemons.get(entry.tag);
+                        if (!daemon) continue;
+                        abortAgentWireStream(daemon, entry.daemonId, 'hub client closed');
+                    }
+                    data.httpStreams.clear();
                     return;
                 }
                 if (data.kind === 'client') {
@@ -1672,7 +1739,15 @@ export function startRelay(options: RelayOptions): RelayHandle {
         (directoryBroadcastTimer as unknown as { unref?: () => void }).unref?.();
     }
 
-    function hubFrame(ws: any, data: { ip: string; streams: Map<number, { tag: string; daemonId: number }> }, frame: any): void {
+    function hubFrame(
+        ws: any,
+        data: {
+            ip: string;
+            streams: Map<number, { tag: string; daemonId: number }>;
+            httpStreams: Map<number, { tag: string; daemonId: number }>;
+        },
+        frame: any,
+    ): void {
         const reply = (body: unknown) => { try { ws.send(JSON.stringify(body)); } catch { /* gone */ } };
 
         if (frame.t === 'machines') {
@@ -1738,13 +1813,18 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 hub: { client: ws, clientId: frame.id },
                 request: { tag: frame.tag, method: String(frame.method ?? 'GET'), path: frame.path },
             });
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(frame.headers && typeof frame.headers === 'object' ? frame.headers as Record<string, unknown> : {})) {
+                if (!HOP_HEADERS.has(k.toLowerCase()) && typeof v === 'string') headers[k] = v;
+            }
+            headers['x-happy-forwarded-path'] = `/r/${frame.tag}${frame.path.split('?')[0]}`;
             try {
                 daemon.ws.send(JSON.stringify({
                     t: 'http',
                     id: daemonId,
                     method: String(frame.method ?? 'GET'),
                     path: frame.path,
-                    headers: frame.headers ?? {},
+                    headers,
                     ip: data.ip,
                     body: frame.body ?? null,
                 }));
@@ -1753,6 +1833,118 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 daemon.pending.delete(daemonId);
                 reply({ t: 'http-res', id: frame.id, status: 502, headers: {}, body: null });
             }
+            return;
+        }
+
+        if (frame.t === 'stream-open' && typeof frame.id === 'number' && typeof frame.tag === 'string' && typeof frame.path === 'string') {
+            const daemon = daemons.get(frame.tag);
+            if (!daemon) {
+                hubStreamError(ws, frame.id, 502, { error: 'offline' });
+                return;
+            }
+            const streamKind = agentStreamKind(frame.path);
+            if (!streamKind) {
+                hubStreamError(ws, frame.id, 400, { error: 'stream-path-unsupported' });
+                return;
+            }
+            const streamFeature = agentStreamFeature(streamKind);
+            if (!daemon.capabilities.includes(streamFeature)) {
+                hubStreamError(ws, frame.id, 501, {
+                    error: `${streamFeature}-unsupported`,
+                    requiredFeature: streamFeature,
+                });
+                return;
+            }
+            const activeStreams = [...daemon.pending.values()].filter((pending) => pending.stream && !pending.stream.closed).length;
+            if (activeStreams >= AGENTWIRE_MAX_STREAMS_PER_DAEMON) {
+                hubStreamError(ws, frame.id, 429, { error: 'too-many-streams' });
+                return;
+            }
+            const rawCredit = Number(frame.credit);
+            const initialCredit = Number.isFinite(rawCredit) && rawCredit > 0
+                ? Math.min(rawCredit, AGENTWIRE_STREAM_WINDOW_BYTES)
+                : AGENTWIRE_STREAM_WINDOW_BYTES;
+            const method = typeof frame.method === 'string' && frame.method.length > 0 ? frame.method : 'GET';
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(frame.headers && typeof frame.headers === 'object' ? frame.headers as Record<string, unknown> : {})) {
+                if (!HOP_HEADERS.has(k.toLowerCase()) && typeof v === 'string') headers[k] = v;
+            }
+            headers['x-happy-forwarded-path'] = `/r/${frame.tag}${frame.path.split('?')[0]}`;
+            const state: PendingStream = {
+                controller: null,
+                queue: [],
+                queuedBytes: 0,
+                started: false,
+                ended: false,
+                closed: false,
+            };
+            const daemonId = daemon.nextId++;
+            const timer = setTimeout(() => {
+                if (!daemon.pending.delete(daemonId)) return;
+                state.closed = true;
+                state.queue.length = 0;
+                state.queuedBytes = 0;
+                hubStreamError(ws, frame.id, 504, { error: 'timeout' });
+                try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id: daemonId, reason: 'headers timeout' })); } catch { /* gone */ }
+            }, httpTimeout);
+            daemon.pending.set(daemonId, {
+                timer,
+                stream: state,
+                hub: {
+                    client: ws,
+                    clientId: frame.id,
+                    credit: initialCredit,
+                    onClosed: () => { data.httpStreams.delete(frame.id); },
+                },
+                request: { tag: frame.tag, method, path: frame.path },
+            });
+            data.httpStreams.set(frame.id, { tag: frame.tag, daemonId });
+            try {
+                daemon.ws.send(JSON.stringify({
+                    t: 'shttp-open',
+                    id: daemonId,
+                    method,
+                    path: frame.path,
+                    headers,
+                    ip: data.ip,
+                    body: typeof frame.body === 'string' ? frame.body : null,
+                    credit: initialCredit,
+                }));
+            } catch {
+                clearTimeout(timer);
+                daemon.pending.delete(daemonId);
+                data.httpStreams.delete(frame.id);
+                state.closed = true;
+                hubStreamError(ws, frame.id, 502, { error: 'offline' });
+            }
+            return;
+        }
+
+        if (frame.t === 'stream-credit' && typeof frame.id === 'number') {
+            const entry = data.httpStreams.get(frame.id);
+            const daemon = entry ? daemons.get(entry.tag) : undefined;
+            const pending = entry && daemon ? daemon.pending.get(entry.daemonId) : undefined;
+            const hub = pending?.hub;
+            const amount = Number(frame.n);
+            if (!entry || !daemon || !pending?.stream || !hub || hub.credit === undefined) return;
+            if (!Number.isFinite(amount) || amount <= 0) return;
+            const before = hub.credit;
+            hub.credit = Math.min(hub.credit + amount, AGENTWIRE_STREAM_WINDOW_BYTES);
+            const accepted = hub.credit - before;
+            if (accepted <= 0) return;
+            try {
+                daemon.ws.send(JSON.stringify({ t: 'shttp-credit', id: entry.daemonId, n: accepted }));
+            } catch { /* gone */ }
+            flushAgentWireStream(daemon, entry.daemonId, pending);
+            return;
+        }
+
+        if (frame.t === 'stream-abort' && typeof frame.id === 'number') {
+            const entry = data.httpStreams.get(frame.id);
+            data.httpStreams.delete(frame.id);
+            const daemon = entry ? daemons.get(entry.tag) : undefined;
+            if (!entry || !daemon) return;
+            abortAgentWireStream(daemon, entry.daemonId, typeof frame.reason === 'string' ? frame.reason : 'client abort');
         }
     }
 
@@ -1908,10 +2100,32 @@ export function startRelay(options: RelayOptions): RelayHandle {
         console.log(`[egress] ${daemon.tag.slice(0, 8)} -> ${egress.target}${via} ${what} rx=${egress.received} tx=${egress.sent} ms=${Date.now() - egress.openedAt}`);
     }
 
+    function headersToRecord(headers: Headers): Record<string, string> {
+        const record: Record<string, string> = {};
+        headers.forEach((value, key) => { record[key] = value; });
+        return record;
+    }
+
+    function hubStreamError(client: any, clientId: number, status: number, body: unknown): void {
+        try {
+            client.send(JSON.stringify({
+                t: 'stream-error',
+                id: clientId,
+                status,
+                headers: { 'content-type': 'application/json' },
+                body: Buffer.from(JSON.stringify(body)).toString('base64'),
+            }));
+        } catch { /* client gone */ }
+    }
+
     /** Hands queued bytes to the HTTP body and returns credit once they leave this queue. */
     function flushAgentWireStream(daemon: Daemon, id: number, p: Pending): void {
         const state = p.stream;
         if (!state || state.closed) return;
+        if (p.hub && p.hub.credit !== undefined) {
+            flushHubHttpStream(daemon, id, p);
+            return;
+        }
         let credited = 0;
         while (state.queue.length > 0 && state.controller && (state.controller.desiredSize ?? 0) > 0) {
             const chunk = state.queue.shift()!;
@@ -1935,6 +2149,48 @@ export function startRelay(options: RelayOptions): RelayHandle {
         }
     }
 
+    /**
+     * Hands queued bytes to a hub client's multiplexed stream, bounded by the client's credit.
+     * Credit is returned to the daemon only when the hub client asks for more, so a slow App
+     * cannot make either the relay or the daemon buffer without bound.
+     */
+    function flushHubHttpStream(daemon: Daemon, id: number, p: Pending): void {
+        const state = p.stream;
+        const hub = p.hub;
+        if (!state || state.closed || !hub || hub.credit === undefined) return;
+        while (state.queue.length > 0 && hub.credit > 0) {
+            const next = state.queue[0]!;
+            const take = Math.min(next.length, hub.credit, AGENTWIRE_STREAM_MAX_CHUNK_BYTES);
+            if (take <= 0) break;
+            let chunk: Uint8Array;
+            if (take === next.length) {
+                chunk = state.queue.shift()!;
+            } else {
+                chunk = next.subarray(0, take);
+                state.queue[0] = next.subarray(take);
+            }
+            state.queuedBytes -= take;
+            hub.credit -= take;
+            try {
+                hub.client.send(JSON.stringify({
+                    t: 'stream-data',
+                    id: hub.clientId,
+                    d: Buffer.from(chunk).toString('base64'),
+                }));
+            } catch {
+                abortAgentWireStream(daemon, id, 'hub client gone');
+                return;
+            }
+        }
+        if (state.queue.length === 0 && state.ended && !state.closed) {
+            state.closed = true;
+            clearTimeout(p.timer);
+            daemon.pending.delete(id);
+            try { hub.client.send(JSON.stringify({ t: 'stream-end', id: hub.clientId })); } catch { /* gone */ }
+            hub.onClosed?.();
+        }
+    }
+
     /** Ends one streamed response and tells the daemon to stop producing for it. */
     function abortAgentWireStream(daemon: Daemon, id: number, reason: string): void {
         const p = daemon.pending.get(id);
@@ -1946,6 +2202,13 @@ export function startRelay(options: RelayOptions): RelayHandle {
         clearTimeout(p.timer);
         daemon.pending.delete(id);
         try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id, reason })); } catch { /* gone */ }
+        if (p.hub && p.hub.credit !== undefined) {
+            try {
+                p.hub.client.send(JSON.stringify({ t: 'stream-error', id: p.hub.clientId, message: reason }));
+            } catch { /* client gone */ }
+            p.hub.onClosed?.();
+            return;
+        }
         if (!state.started) {
             p.resolve?.(json(502, { error: 'stream aborted' }));
             try { state.controller?.close(); } catch { /* gone */ }
@@ -1962,6 +2225,17 @@ export function startRelay(options: RelayOptions): RelayHandle {
         state.closed = true;
         state.queue.length = 0;
         state.queuedBytes = 0;
+        if (p.hub && p.hub.credit !== undefined) {
+            if (!state.started) {
+                hubStreamError(p.hub.client, p.hub.clientId, status, { error });
+            } else {
+                try {
+                    p.hub.client.send(JSON.stringify({ t: 'stream-error', id: p.hub.clientId, message: error }));
+                } catch { /* gone */ }
+            }
+            p.hub.onClosed?.();
+            return;
+        }
         if (!state.started) {
             p.resolve?.(json(status, { error }));
             try { state.controller?.close(); } catch { /* gone */ }

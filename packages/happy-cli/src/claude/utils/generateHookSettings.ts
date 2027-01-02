@@ -10,7 +10,7 @@ import { writeFileSync, mkdirSync, unlinkSync, existsSync } from 'node:fs';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { projectPath } from '@/projectPath';
-import { hookRuntime } from './hookRuntime';
+import { hookRuntimeCommand } from './hookRuntime';
 
 /**
  * Generate a temporary settings file with SessionStart hook configuration
@@ -29,7 +29,7 @@ export function generateHookSettingsFile(port: number, jsRuntime?: 'node' | 'bun
 
     // Path to the hook forwarder script
     const forwarderScript = resolve(projectPath(), 'scripts', 'session_hook_forwarder.cjs');
-    const hookCommand = `${hookRuntime(jsRuntime)} "${forwarderScript}" ${port}`;
+    const hookCommand = `"${hookRuntimeCommand(jsRuntime)}" "${forwarderScript}" ${port}`;
 
     const settings = {
         /**

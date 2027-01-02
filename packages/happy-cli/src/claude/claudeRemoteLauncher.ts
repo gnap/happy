@@ -965,6 +965,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         const isError = result.is_error === true;
                         turnSucceeded = !isError;
                         const usage = buildClaudeTurnUsagePayload(result, lastMainThreadUsage);
+                        if (!result.is_error) session.onTurnResultModel(usage?.model_key);
                         const extras: Record<string, unknown> = {};
                         // Prefer the real provider-reported model (from assistant messages) over
                         // modelUsage's key, which is just the configured model code and can be

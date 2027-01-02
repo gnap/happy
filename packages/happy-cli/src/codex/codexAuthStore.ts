@@ -104,8 +104,10 @@ export type EnsureCodexAuthOptions = {
     refreshAuth?: (opts: {
         auth: CodexAuthDotJson;
         now: number;
-        proxyUrl?: string;
+        proxyUrl?: string | null;
     }) => Promise<{ auth: CodexAuthDotJson; response: Record<string, unknown> }>;
+    /** Explicit profile route proxy; null bypasses environment proxies (direct). */
+    proxyUrl?: string | null;
 };
 
 export type EnsureCodexAuthResult = {
@@ -227,6 +229,11 @@ function authEmailAndPlan(auth: CodexAuthDotJson): { email?: string; planType?: 
         ...(email ? { email } : {}),
         ...(planType ? { planType } : {}),
     };
+}
+
+/** Email and plan claims for tooling that materialises credential metadata elsewhere. */
+export function codexAuthEmailAndPlan(auth: CodexAuthDotJson): { email?: string; planType?: string } {
+    return authEmailAndPlan(auth);
 }
 
 type RelayContext = AccountAuthRelayContext;
@@ -515,13 +522,14 @@ async function postJson(
 }
 
 export async function refreshCodexAuth(
-    options: { auth: CodexAuthDotJson; now: number; proxyUrl?: string },
+    options: { auth: CodexAuthDotJson; now: number; proxyUrl?: string | null },
 ): Promise<{ auth: CodexAuthDotJson; response: Record<string, unknown> }> {
     const refreshToken = stringValue(options.auth.tokens?.refresh_token);
     if (!refreshToken) {
         throw new CodexAuthError('login-required', 'Codex login has no refresh token; sign in again');
     }
     const endpoint = refreshEndpointFor(options.auth);
+    const proxyForRequest = options.proxyUrl === null ? undefined : (options.proxyUrl ?? proxyForOpenAI());
     let result: { status: number; text: string };
     try {
         result = await postJson(endpoint.url, {
@@ -529,7 +537,7 @@ export async function refreshCodexAuth(
             client_id: endpoint.clientId,
             refresh_token: refreshToken,
             refresh_reason: 'proactive_expiry',
-        }, options.proxyUrl ?? proxyForOpenAI());
+        }, proxyForRequest);
     } catch (error) {
         throw new CodexAuthError('refresh-network', `Could not reach the Codex token endpoint: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -780,7 +788,7 @@ export async function ensureFreshCodexAuth(options: EnsureCodexAuthOptions): Pro
             const refreshed = await (options.refreshAuth ?? refreshCodexAuth)({
                 auth: localAuth,
                 now: nowFn(),
-                proxyUrl: proxyForOpenAI(),
+                proxyUrl: options.proxyUrl === undefined ? proxyForOpenAI() : options.proxyUrl,
             });
             const nextPayload = payloadForAuth(options.accountId, refreshed.auth, payload, nowFn());
 

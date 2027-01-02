@@ -43,6 +43,12 @@ export interface DaemonSocketMessage {
     result?: unknown;
     method?: string;
     profileId?: string;
+    /** Smart Profile selection request fields, carried on profile-request. */
+    smartProfileId?: string;
+    harness?: string;
+    tier?: string | null;
+    currentProfileId?: string | null;
+    selectionMode?: 'human' | 'auto';
     ok?: boolean;
     /** Agent API refusal reason carried with `agent-api-result` failures. */
     reason?: string;
@@ -301,6 +307,7 @@ export function startUnixSocketServer(callbacks: {
                             clearTimeout(pending.timer);
                             const reason = msg.reason === 'absent' || msg.reason === 'conflict'
                                 || msg.reason === 'forbidden' || msg.reason === 'timeout'
+                                || msg.reason === 'unsupported'
                                 || msg.reason === 'invalid' || msg.reason === 'error'
                                 ? msg.reason
                                 : 'error';

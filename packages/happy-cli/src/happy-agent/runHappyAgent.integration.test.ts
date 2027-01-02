@@ -81,6 +81,7 @@ vi.mock('@/daemon/unixSocketClient', () => ({
     }),
     listDaemonProfiles: vi.fn(async () => []),
     resolveDaemonProfile: vi.fn(async () => null),
+    selectDaemonSmartProfileDetailed: vi.fn(async () => null),
 }));
 
 vi.mock('@/claude/registerKillSessionHandler', () => ({
@@ -163,7 +164,7 @@ vi.mock('./foreignHarnesses', async (importOriginal) => {
 });
 
 import { runHappyAgent } from './runHappyAgent';
-import { forwardAgentApiEventToDaemon, listDaemonProfiles, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { forwardAgentApiEventToDaemon, listDaemonProfiles, resolveDaemonProfile, selectDaemonSmartProfileDetailed, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -389,6 +390,21 @@ async function waitForText(session: FakeSession, text: string, timeoutMs = 10_00
     throw new Error(`timed out waiting for agent text "${text}" in ${JSON.stringify(last)}`);
 }
 
+async function waitForSubagentStatus(
+    session: FakeSession,
+    description: string,
+    status: string = 'completed',
+    timeoutMs = 10_000,
+): Promise<any> {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+        const record = session.subagents.find((item) => item.description === description);
+        if (record?.status === status) return record;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for sub-agent "${description}" to be ${status}`);
+}
+
 async function approvePendingPermissions(session: FakeSession): Promise<void> {
     for (const id of Object.keys(session.state.requests ?? {})) {
         if (!session.state.requests[id]) continue;
@@ -436,6 +452,13 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     if (text.includes('reported model differs')) {
         return textEvents('PARENT:reported-diff', 'GLM-5.3-FP8');
     }
+    if (text.includes('spawn slow child')) {
+        return toolCallEvents('call-slow-child-1', 'create_agent', {
+            prompt: 'stream very slowly',
+            harness: 'happy',
+            description: 'Slow Child',
+        });
+    }
     if (text.includes('spawn profile claude child')) {
         return toolCallEvents('call-profile-claude-child-1', 'create_agent', {
             prompt: 'profile claude child thing',
@@ -470,12 +493,27 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Real Claude Child',
         });
     }
+    if (text.includes('spawn astra codex child')) {
+        return toolCallEvents('call-astra-codex-child-1', 'create_agent', {
+            prompt: 'astra child thing',
+            harness: 'codex-cli',
+            model: 'astra',
+            description: 'Astra Codex Child',
+        });
+    }
     if (text.includes('spawn invalid claude child')) {
         return toolCallEvents('call-invalid-claude-child-1', 'create_agent', {
             prompt: 'invalid child thing',
             harness: 'claude-code',
             model: 'opus-5.6',
             description: 'Invalid Model Child',
+        });
+    }
+    if (text.includes('spawn smart child')) {
+        return toolCallEvents('call-smart-child-1', 'create_agent', {
+            prompt: 'smart child thing',
+            harness: 'happy',
+            description: 'Smart Child',
         });
     }
     if (text.includes('spawn profile child')) {
@@ -504,8 +542,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     }
     if (text.includes('run background quick')) {
         return toolCallEvents('call-bg-quick-1', 'Bash', {
-            command: 'printf bg-done; exit 0',
+            command: 'printf bg-done; sleep 3.5; exit 0',
             run_in_background: true,
+        });
+    }
+    if (text.includes('run slow bash')) {
+        return toolCallEvents('call-slow-bash-1', 'Bash', {
+            command: 'sleep 30',
+            timeout: 60_000,
         });
     }
     if (text.includes('run background claude')) {
@@ -778,6 +822,8 @@ describe('runHappyAgent integration', () => {
         state.providerSessionOptions = [];
         vi.mocked(resolveDaemonProfile).mockReset();
         vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
+        vi.mocked(selectDaemonSmartProfileDetailed).mockReset();
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue(null);
         state.foreignHarnesses = [];
         session = new FakeSession();
         state.session = session;
@@ -868,7 +914,7 @@ describe('runHappyAgent integration', () => {
         rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
 
-    function startAgent(startedBy: 'daemon' | 'terminal' = 'terminal'): void {
+    function startAgent(startedBy: 'daemon' | 'terminal' = 'terminal', resumeSessionTag?: string): void {
         if (startedBy === 'daemon') process.env.HAPPY_LOCAL_FIRST = '1';
         else delete process.env.HAPPY_LOCAL_FIRST;
         runPromise = runHappyAgent({
@@ -876,6 +922,7 @@ describe('runHappyAgent integration', () => {
             startedBy,
             noSandbox: true,
             verbose: true,
+            ...(resumeSessionTag ? { resumeSessionTag } : {}),
         });
     }
 
@@ -975,6 +1022,47 @@ describe('runHappyAgent integration', () => {
         const assistantCreates = events.filter((event) =>
             event?.type === 'message.created' && event.payload?.message?.role === 'agent');
         expect(assistantCreates.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('lets mid-turn steering interrupt a slow Bash tool without waiting for it to finish', async () => {
+        startAgent();
+        await waitForReady();
+        const startedAt = Date.now();
+        session.sendUserMessage(
+            { type: 'text', text: 'run slow bash' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        const toolStarted = Date.now();
+        while (!session.envelopes.some((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'tool-call-start'
+            && envelope.ev?.name === 'Bash')) {
+            if (Date.now() - toolStarted > 5_000) throw new Error('slow Bash tool did not start');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        session.sendUserMessage(
+            { type: 'text', text: 'steer during slow bash' },
+            { permissionMode: 'bypassPermissions', steering: true },
+        );
+        await waitForText(session, 'steer during slow bash:model-a', 5_000);
+        expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
+
+    it('returns create_agent immediately and completes the child asynchronously', async () => {
+        startAgent();
+        await waitForReady();
+        const startedAt = Date.now();
+        session.sendUserMessage(
+            { type: 'text', text: 'spawn slow child' },
+            { permissionMode: 'bypassPermissions' },
+        );
+        await waitForText(session, 'PARENT:Sub-agent', 5_000);
+        expect(Date.now() - startedAt).toBeLessThan(1_000);
+        expect(session.subagents.find((item) => item.description === 'Slow Child')?.status).toBe('running');
+
+        const completed = await waitForSubagentStatus(session, 'Slow Child', 'completed', 5_000);
+        expect(completed.status).toBe('completed');
+        await waitForText(session, 'Hello', 5_000);
     });
 
     it('emits configuration changes before the reply when a message changes mode', async () => {
@@ -1255,7 +1343,7 @@ describe('runHappyAgent integration', () => {
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn profile child' }, { permissionMode: 'bypassPermissions' });
-        await waitForText(session, 'profile child thing:model-p:model-a');
+        await waitForSubagentStatus(session, 'Profile Child');
 
         expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-profile');
         expect(state.mainRequests.some((request) => request.model === 'model-p')).toBe(true);
@@ -1268,6 +1356,62 @@ describe('runHappyAgent integration', () => {
         await waitForText(session, 'CHILD:profile claude child thing:claude-code/sonnet');
         expect(state.foreignEnvCalls.some((env) => env.ANTHROPIC_MODEL === 'model-p' && env.ANTHROPIC_AUTH_TOKEN === 'token-p')).toBe(true);
         expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+    });
+
+    it('lets Smart Profile choose the create_agent profile when none is passed', async () => {
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue({
+            ok: true,
+            selection: {
+                groupId: 'happy-smart:claude',
+                harness: 'claude',
+                tier: null,
+                profile: {
+                    id: 'smart-profile',
+                    name: 'Smart Pick',
+                    environmentVariables: { ANTHROPIC_MODEL: 'model-s' },
+                },
+                reason: 'usage',
+                blocked: [],
+            },
+        });
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => id === 'smart-profile'
+            ? {
+                id: 'smart-profile',
+                name: 'Smart Pick',
+                environmentVariables: {
+                    ANTHROPIC_MODEL: 'model-s',
+                    ANTHROPIC_AUTH_TOKEN: 'token-s',
+                    ANTHROPIC_BASE_URL: 'https://smart.example.test',
+                },
+            }
+            : null);
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn smart child' }, { permissionMode: 'bypassPermissions' });
+        await waitForSubagentStatus(session, 'Smart Child');
+
+        expect(vi.mocked(selectDaemonSmartProfileDetailed)).toHaveBeenCalledWith(expect.objectContaining({
+            groupId: 'happy-smart:claude',
+            harness: 'claude',
+            mode: 'human',
+        }));
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('smart-profile');
+        expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+        expect(session.subagents.find((item) => item.description === 'Smart Child'))
+            .toMatchObject({ status: 'completed', model: 'model-s' });
+    });
+
+    it('inherits the session credentials when Smart Profile has no member for create_agent', async () => {
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue({
+            ok: false,
+            error: 'no available member',
+            blocked: [],
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn smart child' }, { permissionMode: 'bypassPermissions' });
+        await waitForSubagentStatus(session, 'Smart Child');
+        expect(vi.mocked(resolveDaemonProfile)).not.toHaveBeenCalledWith('smart-profile');
     });
 
     it('runs an Antigravity profile through create_agent without resolving the Happy harness provider', async () => {
@@ -1325,8 +1469,7 @@ describe('runHappyAgent integration', () => {
         startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn downgrade child' }, { permissionMode: 'bypassPermissions' });
-        await waitForText(session, 'PARENT:Sub-agent');
-        const record = session.subagents.find((item) => item.description === 'Downgrade Child');
+        const record = await waitForSubagentStatus(session, 'Downgrade Child');
         expect(record).toMatchObject({
             startModel: 'sonnet',
             model: 'claude-opus-4-8',
@@ -1380,6 +1523,31 @@ describe('runHappyAgent integration', () => {
         expect(process.env.ANTHROPIC_BASE_URL).toBe('https://example.test');
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
         expect(process.env.HTTPS_PROXY).toBe('http://main-proxy.example:8080');
+    });
+
+    it('resolves a Codex tier name through the harness alias to its current build', async () => {
+        const { codexCliModelAlias, codexCliModels } = await vi.importActual<typeof import('./foreignHarnesses')>('./foreignHarnesses');
+        const shipped = [{
+            providerId: 'codex-cli',
+            id: 'codex-cli/gpt-6.2-astra',
+            name: 'Codex · GPT-6.2 Astra',
+            effortLevels: ['low', 'medium', 'high'] as const,
+            defaultEffort: 'high' as const,
+        }];
+        state.foreignHarnesses.push({
+            id: 'codex-cli',
+            type: 'codex-cli',
+            label: 'Codex CLI',
+            description: 'test foreign harness',
+            models: codexCliModels(shipped as any, {}),
+            defaultModel: 'codex-cli/gpt-6.2-sol',
+            resolveModelAlias: (requested: string) => codexCliModelAlias(requested, {}),
+            createProvider: () => state.foreignProvider,
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn astra codex child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:astra child thing:codex-cli/gpt-6.3-astra');
     });
 
     it('rejects an unknown foreign-harness model alias instead of letting it silently fall back', async () => {
@@ -1496,14 +1664,8 @@ describe('runHappyAgent integration', () => {
                 { type: 'text', text: 'spawn real claude child' },
                 { permissionMode: 'bypassPermissions' },
             );
-            await waitForText(session, 'PARENT:', 20_000);
-            const mainText = session.envelopes
-                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
-                .map((envelope) => String(envelope.ev.text ?? ''))
-                .join('\n');
-            expect(mainText).toContain('REAL-CLAUDE-DONE');
-
-            const record = session.subagents.find((item) => item.description === 'Real Claude Child');
+            await waitForText(session, 'REAL-CLAUDE-DONE', 20_000);
+            const record = await waitForSubagentStatus(session, 'Real Claude Child', 'completed', 20_000);
             expect(record).toMatchObject({ agentType: 'Claude Code', startModel: 'sonnet' });
             expect(record.model).toBe('claude-sonnet-4-5-20250929');
 
@@ -1615,7 +1777,7 @@ describe('runHappyAgent integration', () => {
                 finishClaudeSseText(held.response, '-DONE');
             }
             await waitForText(session, 'AFTER-STEER', 10_000);
-            await waitForText(session, 'PARENT:', 10_000);
+            await waitForSubagentStatus(session, 'Real Steer Child', 'completed', 10_000);
             expect(mock.requests.some((request) => JSON.stringify(request.body.messages ?? []).includes('STEER-MID-TURN'))).toBe(true);
             expect(session.subagentUserMessages).toHaveLength(1);
             expect(session.subagentUserMessages[0]).toMatchObject({
@@ -1657,12 +1819,8 @@ describe('runHappyAgent integration', () => {
                 { type: 'text', text: 'spawn real claude child' },
                 { permissionMode: 'default' },
             );
-            await waitForText(session, 'PARENT:', 10_000);
-            const text = session.envelopes
-                .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
-                .map((envelope) => String(envelope.ev.text ?? ''))
-                .join('\n');
-            expect(text).toContain('REAL-PERMISSION-DONE');
+            await waitForText(session, 'REAL-PERMISSION-DONE', 10_000);
+            await waitForSubagentStatus(session, 'Real Claude Child');
             const permissionTools = session.envelopes
                 .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'permission-request')
                 .map((envelope) => envelope.ev.tool);
@@ -2065,7 +2223,7 @@ describe('runHappyAgent integration', () => {
                 const text = user ? messageText(user) : '';
                 return text.includes('Background process ')
                     && text.includes('exited with code 0')
-                    && text.includes('printf bg-done; exit 0')
+                    && text.includes('printf bg-done; sleep 3.5; exit 0')
                     && text.includes('bg-done');
             });
             if (noticeRequest) break;
@@ -2078,16 +2236,16 @@ describe('runHappyAgent integration', () => {
         let exited: any = null;
         for (let attempt = 0; attempt < 200; attempt += 1) {
             const activity = await agentApi!({ op: 'getActivity' });
-            exited = activity?.result?.processes?.find((entry: any) => entry.command === 'printf bg-done; exit 0') ?? null;
+            exited = activity?.result?.processes?.find((entry: any) => entry.command === 'printf bg-done; sleep 3.5; exit 0') ?? null;
             if (exited?.status === 'exited') break;
             await new Promise((resolve) => setTimeout(resolve, 10));
         }
         expect(exited).toMatchObject({
-            command: 'printf bg-done; exit 0',
+            command: 'printf bg-done; sleep 3.5; exit 0',
             status: 'exited',
             exitCode: 0,
         });
-    });
+    }, 10_000);
 
     it('tracks Claude Bash background tasks in Agent API activity and stops them by process id', async () => {
         startAgent();
@@ -2322,5 +2480,554 @@ describe('runHappyAgent integration', () => {
         expect(stale).toMatchObject({ ok: true, result: { draft: { value: { text: 'shared text' }, updatedAt: 120 } } });
         const bootstrap = await agentApi({ op: 'bootstrap' });
         expect(bootstrap).toMatchObject({ ok: true, result: { draft: { value: { text: 'shared text' }, updatedAt: 120 } } });
+    });
+
+    it('switches canonical providers through Agent API, keeps compatible history and hands off across families', async () => {
+        process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
+        const claudeEnv = (token: string, baseUrl = 'https://example.test') => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: baseUrl,
+        });
+        const codexEnv = {
+            OPENAI_API_KEY: 'codex-token',
+            OPENAI_BASE_URL: 'https://codex.example.test',
+            OPENAI_MODEL: 'gpt-5.5',
+        };
+        const resolvedById: Record<string, any> = {
+            'claude-a': { id: 'claude-a', name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') },
+            'claude-b': { id: 'claude-b', name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') },
+            'claude-c': { id: 'claude-c', name: 'Claude C', compatibility: { claude: true }, environmentVariables: claudeEnv('token-c', 'https://gateway.example.test') },
+            'codex-c': { id: 'codex-c', name: 'Codex C', compatibility: { codex: true }, environmentVariables: codexEnv },
+            'unavailable-d': {
+                id: 'unavailable-d',
+                name: 'Unavailable D',
+                compatibility: { 'happy-agent': true },
+                environmentVariables: { ANTHROPIC_BASE_URL: 'https://unavailable.example.test' },
+            },
+        };
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+            { id: 'claude-c', name: 'Claude C', compatibility: { claude: true } },
+            { id: 'codex-c', name: 'Codex C', compatibility: { codex: true } },
+            { id: 'unavailable-d', name: 'Unavailable D', compatibility: { 'happy-agent': true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => resolvedById[id] ?? null);
+        const baseResolve = state.resolveRuntime!;
+        state.resolveRuntime = (env: NodeJS.ProcessEnv) => {
+            if (env.OPENAI_API_KEY) {
+                const model = env.OPENAI_MODEL?.trim() || 'gpt-5.5';
+                return {
+                    kind: 'codex',
+                    provider: state.mainProvider,
+                    model,
+                    modelName: model,
+                    models: [{
+                        providerId: 'happy',
+                        id: model,
+                        name: model,
+                        effortLevels: ['medium'],
+                        defaultEffort: 'medium',
+                    }],
+                    modelOptions: [{ code: 'sol', name: 'Sol', description: null }],
+                    defaultModelCode: 'sol',
+                    resolveModel: () => model,
+                    env,
+                    defaultEffort: 'medium',
+                };
+            }
+            return baseResolve(env);
+        };
+        const mode = (providerId: string) => ({
+            providerId,
+            modelId: 'default',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        });
+
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        expect(agentApi).toBeTypeOf('function');
+
+        const sendViaApi = async (id: string, providerId: string, text: string) => {
+            const response = await agentApi({
+                op: 'send',
+                body: { id, text, delivery: 'queue', mode: mode(providerId) },
+            });
+            expect(response.ok).toBe(true);
+        };
+
+        await sendViaApi('mp-1', 'happy-profile:claude-a', 'provider one');
+        await waitForText(session, 'provider one:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:claude-a');
+
+        let config: any;
+        await vi.waitFor(async () => {
+            const answer = await agentApi({ op: 'config' });
+            expect(answer.ok).toBe(true);
+            config = answer.result.config;
+            expect(Object.keys(config.providers)).toEqual(expect.arrayContaining([
+                'happy',
+                'happy-profile:claude-a',
+                'happy-profile:claude-b',
+                'happy-profile:claude-c',
+                'happy-profile:codex-c',
+                'happy-profile:unavailable-d',
+                'happy-smart:claude',
+            ]));
+        }, { timeout: 5_000 });
+        expect(config.capabilities).toEqual(['route-switch', 'context-handoff', 'read-history']);
+        expect(config.providers['happy-profile:claude-a']).toMatchObject({
+            kind: 'profile',
+            profileId: 'claude-a',
+            availability: { available: true },
+            capabilities: ['route-switch', 'context-handoff', 'read-history'],
+        });
+        expect(config.providers['happy-profile:unavailable-d']).toMatchObject({
+            kind: 'profile',
+            profileId: 'unavailable-d',
+            availability: { available: false },
+        });
+        expect(config.providers['happy-profile:unavailable-d'].availability.reason).toContain('credential');
+        expect(config.providers['happy-smart:claude']).toMatchObject({
+            kind: 'smart_profile',
+            memberProfileIds: ['claude-a', 'claude-b', 'claude-c'],
+            compatibility: 'claude',
+        });
+        expect(JSON.stringify(config)).not.toContain('token-a');
+        expect(JSON.stringify(config)).not.toContain('token-b');
+        expect(JSON.stringify(config)).not.toContain('codex-token');
+
+        // Same-family provider switch: fresh provider session, durable history preserved.
+        const sessionsBeforeCompatible = state.providerSessionOptions.length;
+        await sendViaApi('mp-2', 'happy-profile:claude-b', 'provider two');
+        await waitForText(session, 'provider two:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
+        expect(state.providerSessionOptions.length).toBeGreaterThan(sessionsBeforeCompatible);
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:claude-b');
+        expect(session.metadata.profileId).toBe('claude-b');
+        const compatibleRequest = state.mainRequests.at(-1)!;
+        expect(compatibleRequest.context.messages.some((message: any) =>
+            message.role === 'user' && messageText(message).includes('provider one'))).toBe(true);
+        const compatibleSystemText = compatibleRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(compatibleSystemText).not.toContain('<model-switch-history-context>');
+        expect(session.envelopes.filter((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'configuration').at(-1)?.ev.changes)
+            .toEqual(expect.arrayContaining([
+                { field: 'provider', before: 'happy-profile:claude-a', after: 'happy-profile:claude-b' },
+                { field: 'profile', before: 'claude-a', after: 'claude-b' },
+            ]));
+
+        // Same-family account on another endpoint also keeps context (native transcript family),
+        // while the route still updates to the new account.
+        const sessionsBeforeEndpointMove = state.providerSessionOptions.length;
+        await sendViaApi('mp-2b', 'happy-profile:claude-c', 'provider two b');
+        await waitForText(session, 'provider two b:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-c');
+        expect(process.env.ANTHROPIC_BASE_URL).toBe('https://gateway.example.test');
+        expect(state.providerSessionOptions.length).toBeGreaterThan(sessionsBeforeEndpointMove);
+        const movedRequest = state.mainRequests.at(-1)!;
+        expect(movedRequest.context.messages.some((message: any) =>
+            message.role === 'user' && messageText(message).includes('provider two'))).toBe(true);
+        const movedSystemText = movedRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(movedSystemText).not.toContain('<model-switch-history-context>');
+
+        // Cross-family switch: durable history is cleared, handoff injected, notice emitted.
+        const sessionsBeforeReset = state.providerSessionOptions.length;
+        await sendViaApi('mp-3', 'happy-profile:codex-c', 'provider three');
+        await waitForText(session, 'provider three:gpt-5.5');
+        expect(process.env.OPENAI_API_KEY).toBe('codex-token');
+        expect(state.providerSessionOptions.length).toBeGreaterThan(sessionsBeforeReset);
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:codex-c');
+        const resetRequest = state.mainRequests.at(-1)!;
+        const resetSystemText = resetRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(resetSystemText).toContain('<model-switch-history-context>');
+        expect(resetSystemText).toContain('read_agent_history');
+        expect(resetRequest.context.messages
+            .filter((message: any) => message.role === 'user')
+            .map((message: any) => messageText(message)))
+            .toEqual(['provider three']);
+        expect(state.providerSessionOptions.at(-1)?.tools?.some((tool: any) => tool.name === 'read_agent_history'))
+            .toBe(true);
+        const resetNotice = session.envelopes.find((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'service'
+            && /Provider context was reset/.test(String(envelope.ev.text)));
+        expect(resetNotice).toBeDefined();
+        expect(resetNotice?.turn).toBeTruthy();
+        const resetTurnEnd = session.envelopes.find((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'turn-end'
+            && envelope.turn === resetNotice?.turn);
+        expect(resetTurnEnd).toBeDefined();
+        expect(session.envelopes.indexOf(resetNotice!)).toBeLessThan(session.envelopes.indexOf(resetTurnEnd!));
+
+        // An unavailable provider is rejected before the message enters the session log and
+        // leaves the active route untouched.
+        const deliverSpy = vi.spyOn(session, 'deliverApiUserMessage');
+        const requestsBeforeUnavailable = state.mainRequests.length;
+        const unavailableResponse = await agentApi({
+            op: 'send',
+            body: {
+                id: 'mp-unavailable',
+                text: 'must not be delivered',
+                delivery: 'queue',
+                mode: mode('happy-profile:unavailable-d'),
+            },
+        });
+        expect(unavailableResponse).toMatchObject({ ok: false, reason: 'invalid' });
+        expect(unavailableResponse.error).toMatch(/Provider "Unavailable D" is unavailable/);
+        expect(deliverSpy).not.toHaveBeenCalled();
+        deliverSpy.mockRestore();
+        expect(state.mainRequests).toHaveLength(requestsBeforeUnavailable);
+        expect(session.metadata.currentModelProviderId).toBe('happy-profile:codex-c');
+        expect(await agentApi({ op: 'getMode' })).toMatchObject({
+            ok: true,
+            result: { mode: { providerId: 'happy-profile:codex-c' } },
+        });
+    });
+
+    it('rejects a Smart Profile with no available member before delivery', async () => {
+        process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        delete process.env.HAPPY_PROFILE_ENV_KEYS;
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-missing-a', name: 'Claude Missing A', compatibility: { claude: true } },
+            { id: 'claude-missing-b', name: 'Claude Missing B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => ({
+            id,
+            name: id === 'claude-missing-a' ? 'Claude Missing A' : 'Claude Missing B',
+            compatibility: { claude: true },
+            environmentVariables: { ANTHROPIC_BASE_URL: 'https://missing.example.test' },
+        }));
+
+        startAgent();
+        await waitForReady();
+        // One successful legacy turn builds the provider catalog from the vault above.
+        session.sendUserMessage(
+            { type: 'text', text: 'warm smart catalog' },
+            { permissionMode: 'full_access' },
+        );
+        await waitForText(session, 'warm smart catalog:model-a');
+
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+        let config: any;
+        await vi.waitFor(async () => {
+            const answer = await agentApi!({ op: 'config' });
+            expect(answer.ok).toBe(true);
+            config = answer.result.config;
+            expect(config.providers['happy-smart:claude']?.availability?.available).toBe(false);
+        }, { timeout: 5_000 });
+        expect(config.providers['happy-smart:claude'].availability.reason)
+            .toBe('No available profile in this Smart Profile.');
+
+        const deliverSpy = vi.spyOn(session, 'deliverApiUserMessage');
+        const requestsBefore = state.mainRequests.length;
+        const modeBefore = await agentApi!({ op: 'getMode' });
+        const rejected = await agentApi!({
+            op: 'send',
+            body: {
+                id: 'smart-unavailable-1',
+                text: 'must not be delivered',
+                delivery: 'queue',
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                    effort: 'medium',
+                    serviceTier: null,
+                    permissionMode: 'full_access',
+                },
+            },
+        });
+        expect(rejected).toMatchObject({ ok: false, reason: 'invalid' });
+        expect(rejected.error).toContain('No available profile in this Smart Profile.');
+        expect(deliverSpy).not.toHaveBeenCalled();
+        deliverSpy.mockRestore();
+        expect(state.mainRequests).toHaveLength(requestsBefore);
+        expect(await agentApi!({ op: 'getMode' })).toEqual(modeBefore);
+    });
+
+    it('switches provider on a failed turn through Agent API and ignores duplicate mutations', async () => {
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => id === 'claude-a'
+            ? { id, name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') }
+            : id === 'claude-b'
+                ? { id, name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') }
+                : null);
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        const mode = {
+            providerId: 'happy-profile:claude-a',
+            modelId: 'default',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        await agentApi({
+            op: 'send',
+            body: { id: 'fail-switch-1', text: 'fail once', delivery: 'queue', mode },
+        });
+        const started = Date.now();
+        while (!session.envelopes.some((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'service' && envelope.ev.text.includes('provider refused'))) {
+            if (Date.now() - started > 5_000) throw new Error('failure service event did not arrive');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const previousRequests = state.mainRequests.length;
+        const switched = await agentApi({
+            op: 'switchAndContinue',
+            messageId: 'failure-switch-api-1',
+            body: {
+                providerId: 'happy-profile:claude-b',
+                modelId: 'default',
+                model: 'Default',
+                mutationId: 'mutation-switch-1',
+            },
+        });
+        expect(switched.ok).toBe(true);
+        await waitForText(session, 'fail once:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
+        expect(session.metadata).toMatchObject({
+            currentModelProviderId: 'happy-profile:claude-b',
+            profileId: 'claude-b',
+        });
+        expect(session.metadata.failureResolutions?.['failure-switch-api-1']).toMatchObject({
+            action: 'switched',
+            model: 'Default',
+        });
+        await vi.waitFor(() => expect(state.mainRequests.length).toBe(previousRequests + 1));
+        const duplicate = await agentApi({
+            op: 'switchAndContinue',
+            messageId: 'failure-switch-api-1',
+            body: {
+                providerId: 'happy-profile:claude-b',
+                modelId: 'default',
+                model: 'Default',
+                mutationId: 'mutation-switch-1',
+            },
+        });
+        expect(duplicate.ok).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(state.mainRequests.length).toBe(previousRequests + 1);
+    });
+
+    it('restores the selected provider and Smart Profile tier after a session restart', async () => {
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => id === 'claude-a'
+            ? { id, name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') }
+            : id === 'claude-b'
+                ? { id, name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') }
+                : null);
+        vi.mocked(selectDaemonSmartProfileDetailed).mockResolvedValue({
+            ok: true,
+            selection: {
+                groupId: 'happy-smart:claude',
+                harness: 'claude',
+                tier: 'opus',
+                profile: { id: 'claude-a', name: 'Claude A', environmentVariables: claudeEnv('token-a') },
+                reason: 'usage',
+                blocked: [],
+            },
+        });
+        const resumeTag = 'restore-mode-tag';
+        startAgent('terminal', resumeTag);
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        await agentApi({
+            op: 'send',
+            body: {
+                id: 'restore-1',
+                text: 'persist my mode',
+                delivery: 'queue',
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                    effort: 'high',
+                    serviceTier: null,
+                    permissionMode: 'full_access',
+                },
+            },
+        });
+        await waitForText(session, 'persist my mode:model-a');
+        // Locate the persisted mode under the generated session tag state directory.
+        const stateRoot = join(state.happyHome, 'happy-agent');
+        await vi.waitFor(async () => {
+            const { readdir } = await import('node:fs/promises');
+            const tags = await readdir(stateRoot);
+            const candidates = tags.filter((name) => name !== 'main-agent-id');
+            expect(candidates.length).toBeGreaterThan(0);
+            const found = await Promise.all(candidates.map(async (tag) => {
+                try {
+                    const raw = JSON.parse(await (await import('node:fs/promises')).readFile(join(stateRoot, tag, 'main-mode.json'), 'utf8'));
+                    return raw?.providerId === 'happy-smart:claude' ? raw : null;
+                } catch {
+                    return null;
+                }
+            }));
+            expect(found.some(Boolean)).toBe(true);
+        });
+        await session.kill();
+        await runPromise.catch(() => undefined);
+
+        state.mainRequests = [];
+        state.providerSessionOptions = [];
+        state.session = session = new FakeSession();
+        delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        startAgent('terminal', resumeTag);
+        await waitForReady();
+        const restartedApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        expect(await restartedApi({ op: 'getMode' })).toMatchObject({
+            ok: true,
+            result: {
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                    effort: 'high',
+                    permissionMode: 'full_access',
+                },
+            },
+        });
+        // The onConnect path resolves the restored profile runtime before projecting config.
+        const onConnect = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[5] as (() => void) | undefined;
+        onConnect?.();
+        await vi.waitFor(async () => {
+            const answer = await restartedApi({ op: 'config' });
+            expect(answer.result.config.providers['happy-profile:claude-a']).toMatchObject({
+                type: 'claude',
+                compatibility: 'claude',
+                availability: { available: true },
+            });
+            expect(answer.result.config.providers.happy).toMatchObject({ type: 'claude' });
+            expect(answer.result.config.providers['happy-profile:claude-a'].models?.[0]?.id).toBe('model-a');
+        });
+    });
+
+    it('routes Smart Profile turns per member while keeping the virtual provider active', async () => {
+        process.env.HAPPY_HARNESS_MULTI_PROVIDER = '1';
+        const claudeEnv = (token: string) => ({
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_AUTH_TOKEN: token,
+            ANTHROPIC_BASE_URL: 'https://example.test',
+        });
+        const profiles: Record<string, any> = {
+            'claude-a': { id: 'claude-a', name: 'Claude A', compatibility: { claude: true }, environmentVariables: claudeEnv('token-a') },
+            'claude-b': { id: 'claude-b', name: 'Claude B', compatibility: { claude: true }, environmentVariables: claudeEnv('token-b') },
+        };
+        vi.mocked(listDaemonProfiles).mockResolvedValue([
+            { id: 'claude-a', name: 'Claude A', compatibility: { claude: true } },
+            { id: 'claude-b', name: 'Claude B', compatibility: { claude: true } },
+        ]);
+        vi.mocked(resolveDaemonProfile).mockImplementation(async (id: string) => profiles[id] ?? null);
+        vi.mocked(selectDaemonSmartProfileDetailed).mockImplementation(async (request: any) => ({
+            ok: true,
+            selection: {
+                groupId: 'happy-smart:claude',
+                harness: 'claude',
+                tier: request.tier ?? null,
+                profile: {
+                    id: request.currentProfileId === 'claude-b' ? 'claude-a' : 'claude-b',
+                    name: request.currentProfileId === 'claude-b' ? 'Claude A' : 'Claude B',
+                    environmentVariables: claudeEnv(
+                        request.currentProfileId === 'claude-b' ? 'token-a' : 'token-b',
+                    ),
+                },
+                reason: 'usage',
+                blocked: [],
+            },
+        }));
+        const mode = {
+            providerId: 'happy-smart:claude',
+            modelId: 'opus',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+
+        await agentApi({
+            op: 'send',
+            body: { id: 'sp-1', text: 'smart one', delivery: 'queue', mode },
+        });
+        await waitForText(session, 'smart one:model-a');
+        expect(vi.mocked(selectDaemonSmartProfileDetailed)).toHaveBeenCalledWith(expect.objectContaining({
+            groupId: 'happy-smart:claude',
+            harness: 'claude',
+            tier: 'opus',
+            mode: 'human',
+        }));
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b');
+        expect(session.metadata).toMatchObject({
+            currentModelProviderId: 'happy-smart:claude',
+            currentModelCode: 'opus',
+            currentSmartProfileId: 'happy-smart:claude',
+            profileId: 'claude-b',
+        });
+        expect(await agentApi({ op: 'getMode' })).toMatchObject({
+            ok: true,
+            result: {
+                mode: {
+                    providerId: 'happy-smart:claude',
+                    modelId: 'opus',
+                },
+            },
+        });
+
+        await agentApi({
+            op: 'send',
+            body: { id: 'sp-2', text: 'smart two', delivery: 'queue', mode },
+        });
+        await waitForText(session, 'smart two:model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        expect(session.metadata).toMatchObject({
+            currentModelProviderId: 'happy-smart:claude',
+            currentModelCode: 'opus',
+            currentSmartProfileId: 'happy-smart:claude',
+            profileId: 'claude-a',
+        });
+        const secondRequest = state.mainRequests.at(-1)!;
+        expect(secondRequest.context.messages.some((message: any) =>
+            message.role === 'user' && messageText(message).includes('smart one'))).toBe(true);
+        const secondSystemText = secondRequest.context.messages
+            .filter((message: any) => message.role === 'system')
+            .flatMap((message: any) => message.content.map((block: any) => block.text ?? ''))
+            .join('\n');
+        expect(secondSystemText).not.toContain('<model-switch-history-context>');
     });
 });

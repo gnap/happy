@@ -30,8 +30,10 @@ import type { AgentApiRequest, AgentApiResponse } from './agentApiTypes';
 import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
+import type { MachineCapabilitySnapshot, SessionCapabilityView, SessionRequirement } from './machineCapabilities';
+import type { CliProxyControlSurface } from '@/services/cliProxyService';
 import { legacyLifecycleEnabled } from './legacySurface';
-import { parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
+import { filterLanSessionSummaries, parseLanSnapshotKnown, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { emptyHappyHarnessDaemonConfig } from '@/happy-agent/daemonConfig';
 import {
   handleMemoryV0Assertion,
@@ -58,6 +60,11 @@ const MAX_SESSION_ATTEMPTS_PER_WINDOW = 10;
 
 /** Bodies here are a nonce and a proof; anything larger is abuse. */
 const BODY_LIMIT_BYTES = 4096;
+/**
+ * The session roster's version map: a few hundred sessions with their lineage aliases. It is
+ * bounded by `parseLanSnapshotKnown` (5,000 keys), so this is about size, not trust.
+ */
+const SESSIONS_KNOWN_BODY_LIMIT_BYTES = 1024 * 1024;
 
 /**
  * The control route's body is a permission answer, and one of those is a form the App echoes back
@@ -171,6 +178,12 @@ export type LanSessionSummary = {
    * session that will never start.
    */
   desktop?: { required: boolean; available: boolean };
+  /**
+   * The session's declared capability requirements compared with machine availability and the
+   * process's activation evidence. Additive; absent for sessions with no requirements, so
+   * existing behavior and readers are unchanged.
+   */
+  capabilities?: SessionCapabilityView;
   /**
    * When this daemon began restarting the session, if it is restarting it.
    *
@@ -330,6 +343,16 @@ export type LanServerOptions = {
    */
   getMachine?: () => LanMachineInfo | null;
   getSessions: () => LanSessionSummary[];
+  /**
+   * The machine's live capability snapshot (providers and availability). Additive to the roster
+   * answer and served on its own route; absent on older daemons.
+   */
+  getCapabilities?: () => MachineCapabilitySnapshot;
+  /**
+   * The daemon-managed CLIProxyAPI machine service (a `machine-service` capability, managed
+   * directly by the App, never a session requirement).
+   */
+  cliProxyService?: CliProxyControlSurface;
   /** Sessions this machine has archived, so a reader can apply deletions from the same state. */
   getTombstones?: () => Array<{ sessionId: string; tag?: string; at: number }>;
   /**
@@ -477,6 +500,14 @@ export type LanServerOptions = {
     mode?: 'wait' | 'accept',
     profile?: import('./types').RestartProfileAsk,
   ) => Promise<import('./types').RestartSessionResult>;
+  /**
+   * Change a session's declared capability requirements without restarting it. The daemon writes
+   * the requirement to its records and reports whether the process must be restarted to satisfy it.
+   */
+  updateSessionRequirements?: (
+    sessionId: string,
+    requirements: SessionRequirement[],
+  ) => Promise<import('./types').UpdateSessionRequirementsResult> | import('./types').UpdateSessionRequirementsResult;
   /**
    * A control call the *session* acts on, forwarded to its process: abort the turn in flight, or
    * answer a permission request it is waiting on.
@@ -1184,7 +1215,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   };
 
   const sendAgentApiFailure = (reply: any, answer: Extract<AgentApiResponse, { ok: false }>) => {
-    const status = answer.error === 'agent-api-unsupported'
+    const status = answer.error === 'agent-api-unsupported' || answer.reason === 'unsupported'
       ? 501
       : answer.reason === 'forbidden'
         ? 403
@@ -2130,17 +2161,135 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     return reply.send({ v: LAN_PROTOCOL_VERSION, revision: opts.lifecycle.revision(), entries });
   });
 
+  const sessionRosterAnswer = (known?: LanSnapshotKnownVersions) => ({
+    sessions: filterLanSessionSummaries(opts.getSessions(), known),
+    // Additive: an older reader ignores these and keeps using `sessions`. A newer one knows it
+    // can send its held versions with POST from here on, and reconciles deletions against the
+    // same snapshot with a revision alongside its cursor.
+    revision: opts.lifecycle?.revision() ?? 0,
+    tombstones: opts.getTombstones?.() ?? [],
+    knownVersions: true,
+    ...(opts.getCapabilities ? { capabilities: opts.getCapabilities() } : {}),
+  });
+
+  /**
+   * What this machine can do right now, independent of any session.
+   *
+   * Machine-service capabilities (e.g. a managed local proxy) are listed here for the App to
+   * manage, but never become session requirements. The roster answer carries the same snapshot
+   * for readers that already fetch sessions; this route lets a caller ask for it alone.
+   */
+  app.get('/lan/capabilities', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.getCapabilities) {
+      return reply.code(404).send({ error: 'this daemon does not describe its capabilities' });
+    }
+    return reply.send({
+      v: LAN_PROTOCOL_VERSION,
+      ...opts.getCapabilities(),
+    });
+  });
+
+  /**
+   * CLIProxyAPI machine-service management.
+   *
+   * The service is a machine capability, not a session requirement: none of these operations
+   * touches a session or its channel. Reads need the machine token; mutations also need the
+   * account's proof, like every other action that changes this machine.
+   */
+  const requireCliProxyProof = (request: { headers: Record<string, unknown>; method?: string; url?: string }): boolean =>
+    requireAccountProof(request, { operation: 'cli-proxy', target: 'cli-proxy' });
+
+  app.get('/lan/services/cli-proxy', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    // The status carries the client keys the App shows/copies, so it gets the same account-proof
+    // requirement as every other read that returns credentials.
+    if (!requireCliProxyProof(request)) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.cliProxyService) {
+      return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    }
+    return reply.send({ v: LAN_PROTOCOL_VERSION, service: await opts.cliProxyService.status() });
+  });
+
+  app.post('/lan/services/cli-proxy/start', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.start()) });
+  });
+
+  app.post('/lan/services/cli-proxy/stop', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.stop()) });
+  });
+
+  app.post('/lan/services/cli-proxy/restart', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.restart()) });
+  });
+
+  app.post('/lan/services/cli-proxy/config', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    const body = request.body as { port?: unknown; host?: unknown } | null;
+    const result = await opts.cliProxyService.updateConfig({
+      ...(body?.port !== undefined ? { port: body.port } : {}),
+      ...(body?.host !== undefined ? { host: body.host } : {}),
+    });
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...result });
+  });
+
+  app.post('/lan/services/cli-proxy/keys', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    const body = request.body as { label?: unknown } | null;
+    const label = typeof body?.label === 'string' ? body.label : undefined;
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.createKey(label)) });
+  });
+
+  app.post('/lan/services/cli-proxy/keys/:keyId/revoke', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!requireCliProxyProof(request)) return reply.code(403).send({ error: 'account proof required' });
+    if (!opts.cliProxyService) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+    const { keyId } = request.params as { keyId: string };
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.cliProxyService.revokeKey(keyId)) });
+  });
+
   app.get('/lan/sessions', async (request, reply) => {
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
-    return reply.send({
-      sessions: opts.getSessions(),
-      // Additive: an older reader ignores both and keeps using `sessions`. A newer one can
-      // reconcile deletions from the same snapshot and hold a revision alongside its cursor.
-      revision: opts.lifecycle?.revision() ?? 0,
-      tombstones: opts.getTombstones?.() ?? [],
-    });
+    return reply.send(sessionRosterAnswer());
+  });
+
+  /**
+   * The same roster for a reader that already holds some session state.
+   *
+   * GET remains the full snapshot for older readers. A reader that knows which
+   * metadata/agentState versions it has sends them in the body and gets the same complete list of
+   * session rows, with only the fields whose version moved. The list itself stays complete so
+   * additions, liveness, phase and deletions are reconciled exactly as before; this removes the
+   * repeated encrypted payloads that made `/lan/sessions` the largest traffic source.
+   */
+  app.post('/lan/sessions', { bodyLimit: SESSIONS_KNOWN_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const body = request.body as { known?: unknown } | null | undefined;
+    const known = parseLanSnapshotKnown(body?.known);
+    return reply.send(sessionRosterAnswer(known));
   });
 
   /**
@@ -2276,6 +2425,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       expect?: unknown;
       generation?: unknown;
       profileId?: unknown;
+      smartProfileId?: unknown;
+      smartProfileTier?: unknown;
       profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
@@ -2290,6 +2441,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       : undefined;
     const profileId = typeof body?.profileId === 'string' || body?.profileId === null
       ? body.profileId as string | null
+      : undefined;
+    const smartProfileId = typeof body?.smartProfileId === 'string' || body?.smartProfileId === null
+      ? body.smartProfileId as string | null
+      : undefined;
+    const smartProfileTier = typeof body?.smartProfileTier === 'string' || body?.smartProfileTier === null
+      ? body.smartProfileTier as string | null
       : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
@@ -2306,9 +2463,11 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       requested,
       generation,
       expectAccepted ? 'accept' : 'wait',
-      profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+      profileId !== undefined || smartProfileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
         ? {
             ...(profileId !== undefined ? { profileId } : {}),
+            ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+            ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
             ...(environmentVariables !== undefined ? { environmentVariables } : {}),
             ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
             ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
@@ -2316,6 +2475,52 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         : undefined,
     );
     logger.debug(`[lan] restart ${sessionId} success=${result.success} accepted=${result.accepted} stage=${result.stage}${result.error ? ` error=${result.error}` : ''}`);
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...result });
+  });
+
+  /**
+   * Declare or withdraw a session's capability requirements.
+   *
+   * This changes what the conversation requires, not where its current process runs: no process
+   * is stopped or spawned here. A newly added requirement the running process does not satisfy is
+   * reported as `needs_restart`, and the single restart route is what satisfies it through the
+   * capability provider. Requires the account's proof like every other session mutation.
+   */
+  app.post('/lan/sessions/:sessionId/requirements', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    if (!requireAccountProof(request, { operation: 'requirements', target: sessionId })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.updateSessionRequirements) {
+      return reply.code(404).send({ error: 'this daemon does not update session requirements' });
+    }
+    const body = request.body as { requirements?: unknown } | null;
+    if (!Array.isArray(body?.requirements)) {
+      return reply.code(400).send({ error: 'requirements must be an array' });
+    }
+    const requirements: SessionRequirement[] = [];
+    for (const raw of body.requirements) {
+      if (!raw || typeof raw !== 'object' || typeof (raw as { capability?: unknown }).capability !== 'string') {
+        return reply.code(400).send({ error: 'each requirement needs a capability id' });
+      }
+      const capability = (raw as { capability: string }).capability;
+      const version = (raw as { version?: unknown }).version;
+      if (version !== undefined && (typeof version !== 'number' || !Number.isInteger(version) || version < 1)) {
+        return reply.code(400).send({ error: 'requirement version must be a positive integer' });
+      }
+      const options = (raw as { options?: unknown }).options;
+      requirements.push({
+        capability,
+        ...(typeof version === 'number' ? { version } : {}),
+        ...(options && typeof options === 'object' && !Array.isArray(options)
+          ? { options: options as Record<string, unknown> }
+          : {}),
+      });
+    }
+    const result = await opts.updateSessionRequirements(sessionId, requirements);
     return reply.send({ v: LAN_PROTOCOL_VERSION, ...result });
   });
 
@@ -2339,6 +2544,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       token?: unknown;
       agent?: unknown;
       profileId?: unknown;
+      smartProfileId?: unknown;
+      smartProfileTier?: unknown;
       profileEnvFallback?: unknown;
       environmentVariables?: unknown;
       proxyViaRelay?: unknown;
@@ -2367,6 +2574,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     const profileId = typeof body?.profileId === 'string' || body?.profileId === null
       ? body.profileId as string | null
       : undefined;
+    const smartProfileId = typeof body?.smartProfileId === 'string' || body?.smartProfileId === null
+      ? body.smartProfileId as string | null
+      : undefined;
+    const smartProfileTier = typeof body?.smartProfileTier === 'string' || body?.smartProfileTier === null
+      ? body.smartProfileTier as string | null
+      : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
       ? Object.fromEntries(
           Object.entries(body.environmentVariables as Record<string, unknown>)
@@ -2384,6 +2597,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ...(typeof body?.token === 'string' ? { token: body.token } : {}),
       ...(agent ? { agent } : {}),
       ...(profileId !== undefined ? { profileId } : {}),
+      ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+      ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
       ...(body?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
       ...(environmentVariables ? { environmentVariables: environmentVariables as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['environmentVariables']> } : {}),
       ...(typeof body?.proxyViaRelay === 'boolean' ? { proxyViaRelay: body.proxyViaRelay } : {}),
@@ -2423,7 +2638,12 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       case 'requestToApproveDirectoryCreation':
         return reply.send({ type: 'requestToApproveDirectoryCreation', directory: result.directory });
       case 'error':
-        return reply.code(500).send({ error: result.errorMessage, type: 'error', errorMessage: result.errorMessage });
+        return reply.code(500).send({
+          error: result.errorMessage,
+          type: 'error',
+          errorMessage: result.errorMessage,
+          ...(result.capabilityError !== undefined ? { capabilityError: result.capabilityError } : {}),
+        });
     }
   });
 

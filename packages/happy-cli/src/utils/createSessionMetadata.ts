@@ -17,7 +17,7 @@ import { resolveSessionUid } from '@/api/sessionUid';
 import { configuration } from '@/configuration';
 import { projectPath } from '@/projectPath';
 import type { SandboxConfig } from '@/persistence';
-import { initialProfileIdFromEnv } from '@/utils/profileEnv';
+import { initialProfileIdFromEnv, initialSmartProfileIdFromEnv } from '@/utils/profileEnv';
 import { BUILD_VERSION } from '../version';
 
 /**
@@ -140,6 +140,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
     const worktree = detectWorktree(cwd);
 
     const initialProfileId = initialProfileIdFromEnv();
+    const initialSmartProfileId = initialSmartProfileIdFromEnv();
     const metadata: Metadata = {
         path: cwd,
         host: os.hostname(),
@@ -163,6 +164,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
         dangerouslySkipPermissions: opts.dangerouslySkipPermissions ?? null,
         requiresDesktop: opts.requiresDesktop ?? requiresDesktopFromEnv(),
         ...(initialProfileId ? { profileId: initialProfileId } : {}),
+        ...(initialSmartProfileId ? { currentSmartProfileId: initialSmartProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
             branchName: worktree.branchName,

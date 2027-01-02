@@ -3,7 +3,7 @@ import { Settings, settingsDefaults, settingsParse, SettingsSchema } from './set
 import { LocalSettings, localSettingsDefaults, localSettingsParse } from './localSettings';
 import { Purchases, purchasesDefaults, purchasesParse } from './purchases';
 import { Profile, profileDefaults, profileParse } from './profile';
-import type { RelayEndpoint } from './lan/types';
+import type { MachineCapabilitySnapshot, RelayEndpoint } from './lan/types';
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { RelayKvSnapshot } from './relayKv';
 
@@ -291,6 +291,48 @@ export function loadRelayEndpoints(): Record<string, RelayEndpoint> {
 
 export function saveRelayEndpoints(endpoints: Record<string, RelayEndpoint>) {
     mmkv.set('relay-endpoints', JSON.stringify(endpoints));
+}
+
+/**
+ * What each machine's daemon last said it can do.
+ *
+ * Outlives the process on purpose: the capability a daemon advertises (like the Happy Harness
+ * Agent API) is a durable fact about the machine, and the App has to know it at a cold start —
+ * including one where the server is degraded and no fresh roster answer can be read yet. The
+ * snapshot is replaced whenever a roster answer carries a newer one; a machine with no stored
+ * snapshot is one whose capabilities are unknown, which reads as unsupported.
+ */
+export type PersistedMachineCapabilities = Record<string, { snapshot: MachineCapabilitySnapshot; at: number }>;
+
+export function loadMachineCapabilities(): PersistedMachineCapabilities {
+    const raw = mmkv.getString('machine-capabilities-v1');
+    if (!raw) return {};
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const result: PersistedMachineCapabilities = {};
+        for (const [machineId, value] of Object.entries(parsed as Record<string, unknown>)) {
+            if (!machineId || !value || typeof value !== 'object') continue;
+            const entry = value as { snapshot?: unknown; at?: unknown };
+            const snapshot = entry.snapshot;
+            if (!snapshot || typeof snapshot !== 'object') continue;
+            const revision = (snapshot as { revision?: unknown }).revision;
+            const capabilities = (snapshot as { capabilities?: unknown }).capabilities;
+            if (typeof revision !== 'number' || !Array.isArray(capabilities)) continue;
+            result[machineId] = {
+                snapshot: { revision, capabilities: capabilities as MachineCapabilitySnapshot['capabilities'] },
+                at: typeof entry.at === 'number' ? entry.at : 0,
+            };
+        }
+        return result;
+    } catch (e) {
+        console.error('Failed to parse machine capabilities', e);
+        return {};
+    }
+}
+
+export function saveMachineCapabilities(machineCapabilities: PersistedMachineCapabilities): void {
+    mmkv.set('machine-capabilities-v1', JSON.stringify(machineCapabilities));
 }
 
 /**

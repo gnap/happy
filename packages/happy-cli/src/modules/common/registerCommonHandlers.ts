@@ -8,6 +8,7 @@ import { run as runRipgrep } from '@/modules/ripgrep/index';
 import { run as runDifftastic } from '@/modules/difftastic/index';
 import { RpcHandlerManager } from '../../api/rpc/RpcHandlerManager';
 import { validatePath } from './pathSecurity';
+import type { CapabilityError } from '@/daemon/machineCapabilities';
 
 const execAsync = promisify(exec);
 
@@ -136,6 +137,10 @@ export interface SpawnSessionOptions {
      * `environmentVariables` below is only the fallback for a vault that cannot answer.
      */
     profileId?: string | null;
+    /** Smart Profile group selected at spawn; the daemon resolves one concrete member. */
+    smartProfileId?: string | null;
+    /** Semantic model tier requested with the Smart Profile group. */
+    smartProfileTier?: string | null;
     /** True when `environmentVariables` carries the caller's deliberate profile fallback. */
     profileEnvFallback?: boolean;
     environmentVariables?: {
@@ -221,7 +226,7 @@ export type SpawnSessionResult =
         dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
-    | { type: 'error'; errorMessage: string };
+    | { type: 'error'; errorMessage: string; capabilityError?: CapabilityError };
 
 /**
  * Register all RPC handlers with the session

@@ -16,6 +16,7 @@ import { sendA2aMessage } from './sendA2aMessage';
 import { legacyLifecycleEnabled } from './legacySurface';
 import type { MemoryScopeInput } from '@/memory/scope';
 import type { MemorySource } from '@/memory/model';
+import type { CliProxyControlSurface } from '@/services/cliProxyService';
 import {
   MEMORY_V0_UNAVAILABLE as memoryUnavailable,
   handleMemoryV0Assertion,
@@ -41,6 +42,7 @@ export function startDaemonControlServer({
   onSessionEnding,
   onProxyConfig,
   memory,
+  cliProxy,
 }: {
   getChildren: () => TrackedSession[];
   getRecentlyExited: () => TrackedSession[];
@@ -92,6 +94,8 @@ export function startDaemonControlServer({
       source?: MemorySource;
     }) => Promise<Record<string, unknown>>;
   };
+  /** CLI proxy machine-service operations; absent on daemons built without the service. */
+  cliProxy?: Pick<CliProxyControlSurface, 'status' | 'start' | 'stop' | 'restart' | 'createKey' | 'revokeKey'>;
 }): Promise<{ port: number; stop: () => Promise<void> }> {
   return new Promise((resolve) => {
     const app = fastify({
@@ -320,6 +324,78 @@ export function startDaemonControlServer({
       }
     });
 
+    // Local CLIProxyAPI machine-service control. The LAN and server RPC surfaces expose the same
+    // service to the App/remote clients; these loopback routes are for the `happy cli-proxy` CLI.
+    app.get('/cli-proxy/status', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send({ service: await cliProxy.status() });
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/start', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send(await cliProxy.start());
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/stop', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send(await cliProxy.stop());
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/restart', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        return reply.send(await cliProxy.restart());
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.get('/cli-proxy/keys', async (_request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        const snapshot = await cliProxy.status();
+        return reply.send({
+          keys: snapshot.apiKeys.map(({ id, label, createdAt }) => ({ id, label, createdAt })),
+        });
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/keys', async (request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        const body = request.body as { label?: unknown } | null | undefined;
+        const label = typeof body?.label === 'string' ? body.label : undefined;
+        return reply.send(await cliProxy.createKey(label));
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    app.post('/cli-proxy/keys/:keyId/revoke', async (request, reply) => {
+      if (!cliProxy) return reply.code(404).send({ error: 'this daemon does not manage the CLI proxy service' });
+      try {
+        const { keyId } = request.params as { keyId: string };
+        return reply.send(await cliProxy.revokeKey(keyId));
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+
     // List all tracked sessions (active + stopped-but-not-archived)
     typed.post('/list', {
       schema: {
@@ -397,6 +473,8 @@ export function startDaemonControlServer({
           sessionId: z.string().optional(),
           agent: z.enum(['claude', 'codex', 'cursor', 'cursor-acp', 'gemini', 'agy', 'happy-agent']).optional(),
           profileId: z.string().nullable().optional(),
+          smartProfileId: z.string().nullable().optional(),
+          smartProfileTier: z.string().nullable().optional(),
           profileEnvFallback: z.boolean().optional(),
           environmentVariables: z.record(z.string()).optional(),
           resumeSessionTag: z.string().optional(),
@@ -452,12 +530,14 @@ export function startDaemonControlServer({
         }
       }
     }, async (request, reply) => {
-      const { directory, sessionId, agent, profileId, profileEnvFallback, environmentVariables, resumeSessionTag, sandboxConfig, expect, generation, proxyViaRelay } = request.body;
+      const { directory, sessionId, agent, profileId, smartProfileId, smartProfileTier, profileEnvFallback, environmentVariables, resumeSessionTag, sandboxConfig, expect, generation, proxyViaRelay } = request.body;
 
       logger.debug(`[CONTROL SERVER] Spawn session request: dir=${directory}, sessionId=${sessionId || 'new'}, agent=${agent ?? 'default'}, profile=${profileId ?? '(none)'}, sandbox=${sandboxConfig ? 'yes' : 'no'}, expect=${expect ?? 'blocking'}`);
       const result = await spawnSession({
         directory, sessionId, agent, environmentVariables, resumeSessionTag, sandboxConfig,
         ...(profileId !== undefined ? { profileId } : {}),
+        ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+        ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
         ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
         ...(expect === 'accepted' ? { expectAccepted: true } : {}),
         ...(generation !== undefined ? { generation } : {}),
@@ -548,6 +628,8 @@ export function startDaemonControlServer({
           generation: z.number().int().min(0).optional(),
           /** The profile the caller holds now, for a restart asked before the next message. */
           profileId: z.string().nullable().optional(),
+          smartProfileId: z.string().nullable().optional(),
+          smartProfileTier: z.string().nullable().optional(),
           profileEnvFallback: z.boolean().optional(),
           environmentVariables: z.record(z.string()).optional(),
           proxyViaRelay: z.boolean().optional(),
@@ -565,11 +647,19 @@ export function startDaemonControlServer({
             phase: z.string().optional(),
             reason: z.string().optional(),
             message: z.string().optional(),
+            capabilityError: z.object({
+              code: z.string(),
+              capability: z.string(),
+              reason: z.string(),
+              message: z.string(),
+              retryable: z.boolean(),
+              action: z.string().optional(),
+            }).optional(),
           })
         }
       }
     }, async (request) => {
-      const { sessionId, requiresDesktop, expect, generation, profileId, profileEnvFallback, environmentVariables, proxyViaRelay } = request.body;
+      const { sessionId, requiresDesktop, expect, generation, profileId, smartProfileId, smartProfileTier, profileEnvFallback, environmentVariables, proxyViaRelay } = request.body;
       logger.debug(`[CONTROL SERVER] Restart session request: ${sessionId}, expect=${expect ?? 'wait'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
       return restartSession(
         sessionId,
@@ -577,9 +667,11 @@ export function startDaemonControlServer({
         typeof requiresDesktop === 'boolean' ? requiresDesktop : undefined,
         generation,
         expect === 'accepted' ? 'accept' : 'wait',
-        profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+        profileId !== undefined || smartProfileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
           ? {
               ...(profileId !== undefined ? { profileId } : {}),
+              ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+              ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
               ...(environmentVariables !== undefined ? { environmentVariables } : {}),
               ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
               ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),

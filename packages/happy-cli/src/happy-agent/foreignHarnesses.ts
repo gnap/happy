@@ -21,6 +21,7 @@ import {
     readAgyAuthAccountToken,
 } from '@/agent/acp/agyAuthStore';
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
+import { CODEX_MODEL_TIERS, modelForTier, resolveCodexModel, type CodexModelTier } from '@/codex/modelTiers';
 
 export type ForeignPermissionAsker = (
     harnessId: string,
@@ -33,6 +34,29 @@ export type HappyForeignHarnessModel = AgentModel & {
     readonly contextWindow?: number;
 };
 
+/**
+ * Antigravity's current account/CLI model catalog, in Happy model-id form.
+ *
+ * Agy advertises effort-suffixed selector values (`gemini-4-neon-high`, …). The ACP provider's
+ * Antigravity profile already maps a Happy base id plus effort to that suffixed value; the
+ * static list it ships with predates Neon/Helium/Hydrogen and defaults to Carbon. Keep base ids
+ * here so `create_agent` can validate and pass them to the live selector, with Neon as the
+ * default (matching Agy's own default) and legacy entries retained for API-key accounts.
+ */
+const ANTIGRAVITY_MODELS: readonly HappyForeignHarnessModel[] = [
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-neon', name: 'Gemini 4 Neon', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-carbon', name: 'Gemini 4 Carbon', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-helium', name: 'Gemini Helium', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', effortLevels: ['medium'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', effortLevels: ['medium'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-4-argon', name: 'Gemini 4 Argon', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gemini-3.8-flash', name: 'Gemini 3.8 Flash', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/claude-opus-5-5', name: 'Claude Opus 5.5 (Antigravity)', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (Antigravity)', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+    { providerId: 'antigravity', id: 'antigravity/gpt-oss-120b', name: 'GPT-OSS 120B (Antigravity)', effortLevels: ['medium'], defaultEffort: 'medium', contextWindow: 1_000_000 },
+];
+
 export interface HappyForeignHarness {
     readonly id: string;
     readonly type: ForeignAgentType;
@@ -40,6 +64,8 @@ export interface HappyForeignHarness {
     readonly description: string;
     readonly models: readonly HappyForeignHarnessModel[];
     readonly defaultModel: string;
+    /** Maps a harness-level alias (for example a Codex tier name) to one of `models`' ids. */
+    resolveModelAlias?(requested: string): string | undefined;
     /** Build a provider with the latest session env; called when a child agent needs it. */
     createProvider(env: NodeJS.ProcessEnv): BaseProvider | Promise<BaseProvider>;
 }
@@ -69,6 +95,65 @@ export function claudeCodeChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     const next: NodeJS.ProcessEnv = { ...env };
     for (const key of CLAUDE_CODE_MODEL_ENV_KEYS) next[key] = undefined;
     return next;
+}
+
+const CODEX_TIER_LABELS: Record<CodexModelTier, string> = {
+    sol: 'Sol',
+    astra: 'Astra',
+    terra: 'Terra',
+    luna: 'Luna',
+};
+
+/**
+ * The Codex CLI child's model catalog. The provider package ships a fixed list of slugs, which
+ * goes stale each time a tier moves to a new build (it still stops at GPT-6.2 Astra). Build it
+ * from the same tier map the Codex session uses instead: each tier's current build, as
+ * `CODEX_MODEL_<TIER>` in the profile or the default in `codex/modelTiers.ts`, comes first,
+ * the session default (`CODEX_MODEL`, else Sol) leading; the shipped slugs stay selectable after
+ * them.
+ */
+export function codexCliModels(
+    shipped: readonly HappyForeignHarnessModel[],
+    env: NodeJS.ProcessEnv,
+): HappyForeignHarnessModel[] {
+    type Effort = HappyForeignHarnessModel['defaultEffort'];
+    const defaultEffortFor = (tier: CodexModelTier, id: string): Effort | undefined =>
+        shipped.find((model) => model.id === id)?.defaultEffort
+        ?? shipped.find((model) => model.id.endsWith(`-${tier}`))?.defaultEffort;
+    const effortLevels: HappyForeignHarnessModel['effortLevels'] = shipped[0]?.effortLevels ?? ['low', 'medium', 'high'];
+    const tierModels = CODEX_MODEL_TIERS.map((tier): HappyForeignHarnessModel => {
+        const slug = modelForTier(tier, env);
+        const id = `codex-cli/${slug}`;
+        const known = shipped.find((model) => model.id === id);
+        if (known) return known;
+        return {
+            providerId: 'codex-cli',
+            id,
+            name: `Codex · ${CODEX_TIER_LABELS[tier]} (${slug})`,
+            effortLevels,
+            defaultEffort: defaultEffortFor(tier, id) ?? 'medium',
+            contextWindow: 272_000,
+        };
+    });
+    const defaultId = `codex-cli/${resolveCodexModel(undefined, env)}`;
+    const ordered = [
+        ...tierModels.filter((model) => model.id === defaultId),
+        ...tierModels.filter((model) => model.id !== defaultId),
+        ...shipped,
+    ];
+    const seen = new Set<string>();
+    return ordered.filter((model) => {
+        if (seen.has(model.id)) return false;
+        seen.add(model.id);
+        return true;
+    });
+}
+
+/** A Codex tier name (`astra`) names that tier's current build in this env. */
+export function codexCliModelAlias(requested: string, env: NodeJS.ProcessEnv): string | undefined {
+    const tier = requested.trim().toLowerCase();
+    if (!(CODEX_MODEL_TIERS as readonly string[]).includes(tier)) return undefined;
+    return `codex-cli/${modelForTier(tier as CodexModelTier, env)}`;
 }
 
 function hasEnvFamily(env: NodeJS.ProcessEnv, prefixes: readonly string[]): boolean {
@@ -113,7 +198,7 @@ export function createForeignHarnesses(
         const agent = foreignAgent(type, type);
         const stateDirectory = join(stateRoot, type);
         mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
-        const models: HappyForeignHarnessModel[] = agent.models.map((model) => ({
+        const listed: HappyForeignHarnessModel[] = (type === 'antigravity' ? ANTIGRAVITY_MODELS : agent.models).map((model) => ({
             providerId: type,
             id: model.id,
             name: model.name,
@@ -123,6 +208,7 @@ export function createForeignHarnesses(
                 ? { contextWindow: model.contextWindow }
                 : {}),
         }));
+        const models = type === 'codex-cli' ? codexCliModels(listed, initialEnv) : listed;
         harnesses.push({
             id: type,
             type,
@@ -130,6 +216,9 @@ export function createForeignHarnesses(
             description: `${agent.label} sub-agent (own loop and tools)`,
             models,
             defaultModel: models[0]?.id ?? '',
+            ...(type === 'codex-cli'
+                ? { resolveModelAlias: (requested: string) => codexCliModelAlias(requested, initialEnv) }
+                : {}),
             createProvider: (env) => {
                 if (type === 'antigravity') {
                     // Antigravity's Google login is a unified token file oriented around a Gemini

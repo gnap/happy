@@ -1,9 +1,11 @@
 /**
- * The merged local services process: bridge + memory in one OS service unit.
+ * The merged local services process: bridge, memory, session/route proxy, SSH agent, and CLI
+ * proxy in one independent OS service unit.
  *
- * It owns its lock, state, sockets and listeners; daemon restart never affects it. Both modules
- * are designed to be restarted without terminating sessions: bridge adapters re-register and
- * memory clients retry against the journal/pending spool.
+ * It owns its lock, state, sockets and listeners; daemon restart never affects it. Modules are
+ * designed to be restarted without terminating sessions: bridge adapters re-register, memory
+ * clients retry against the journal/pending spool, and sessions reconnect to the stable proxy
+ * listeners. The CLI proxy module is supervised here, not by the daemon.
  */
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,9 +29,27 @@ import { startMemoryServiceServer } from '@/memory/serviceServer';
 import { memoryPendingFile, memoryServiceDir } from '@/memory/servicePaths';
 import { startServicesControlServer, type ServicesControlServerHandle } from './controlServer';
 import { ServicesProxyRuntime } from './proxyRuntime';
+import { CliProxyService, type CliProxyServiceSnapshot } from './cliProxyService';
 import { acquirePidLock } from './lock';
 import { servicesControlSocketPath, servicesDir, servicesLockFile, servicesStateFile } from './paths';
-import { SERVICES_PROTOCOL_VERSION, type HappyServicesState } from './types';
+import {
+    SERVICES_PROTOCOL_VERSION,
+    type HappyServicesCliProxyModule,
+    type HappyServicesState,
+} from './types';
+
+function summarizeCliProxy(snapshot: CliProxyServiceSnapshot): HappyServicesCliProxyModule {
+    return {
+        state: snapshot.state,
+        enabled: snapshot.enabled,
+        ...(snapshot.version ? { version: snapshot.version } : {}),
+        baseUrl: snapshot.baseUrl,
+        listen: snapshot.listen,
+        apiKeyCount: snapshot.apiKeys.length,
+        ...(snapshot.pid !== undefined ? { pid: snapshot.pid } : {}),
+        ...(snapshot.lastError ? { lastError: snapshot.lastError } : {}),
+    };
+}
 
 function removeIfExists(path: string): void {
     try {
@@ -51,11 +71,14 @@ export async function runHappyServices(): Promise<void> {
     let machineSshAgent: MachineSshAgentHandle | null = null;
     let memoryService: MemoryService | null = null;
     let proxyRuntime: ServicesProxyRuntime | null = null;
+    let cliProxyService: CliProxyService | null = null;
     let servicesControlServer: ServicesControlServerHandle | null = null;
     let publishedState: HappyServicesState | null = null;
 
     let memoryInfo: HappyServicesState['modules']['memory'];
     let bridgeInfo: HappyServicesState['modules']['bridge'];
+    let cliProxyInfo: HappyServicesState['modules']['cliProxy'];
+    let cliProxyInfoJson = '';
     const moduleErrors: NonNullable<HappyServicesState['moduleErrors']> = {};
     const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
     const updatePublishedNamedRoutes = (names: string[]): void => {
@@ -65,6 +88,22 @@ export async function runHappyServices(): Promise<void> {
             modules: {
                 ...publishedState.modules,
                 proxy: { ...publishedState.modules.proxy, namedRoutes: names },
+            },
+        };
+        writeFileAtomic(servicesStateFile(), JSON.stringify(publishedState, null, 2));
+    };
+    const publishCliProxySnapshot = (snapshot: CliProxyServiceSnapshot): void => {
+        const next = summarizeCliProxy(snapshot);
+        const nextJson = JSON.stringify(next);
+        if (nextJson === cliProxyInfoJson) return;
+        cliProxyInfoJson = nextJson;
+        cliProxyInfo = next;
+        if (!publishedState) return;
+        publishedState = {
+            ...publishedState,
+            modules: {
+                ...publishedState.modules,
+                cliProxy: next,
             },
         };
         writeFileAtomic(servicesStateFile(), JSON.stringify(publishedState, null, 2));
@@ -216,6 +255,28 @@ export async function runHappyServices(): Promise<void> {
         let proxyInfo: HappyServicesState['modules']['proxy'];
         if (proxyRuntime) {
             proxyInfo = { port: proxyRuntime.port, namedRoutes: proxyRuntime.names };
+        }
+
+        // CLIProxyAPI is another module of this independent services process. Its binary is
+        // installed by the operator CLI, while profile OAuth projection arrives from the daemon
+        // over the control socket; daemon restarts never stop this process or the proxy.
+        try {
+            cliProxyService = new CliProxyService({
+                log: (message) => logger.debug(`[services][cli-proxy] ${message}`),
+                onStateChange: publishCliProxySnapshot,
+            });
+            await cliProxyService.initialize();
+            publishCliProxySnapshot(await cliProxyService.status());
+        } catch (error) {
+            logger.warn('[services][cli-proxy] failed to start:', error);
+            moduleErrors.cliProxy = errorMessage(error);
+            await cliProxyService?.shutdown().catch(() => undefined);
+            cliProxyService = null;
+            cliProxyInfo = undefined;
+        }
+
+        if (proxyRuntime || cliProxyService) {
+            const cliProxy = cliProxyService;
             servicesControlServer = await startServicesControlServer({
                 socketPath: servicesControlSocketPath(),
                 setProxyRoute: (token, route) => proxyRuntime?.setProxyRoute(token, route),
@@ -227,6 +288,18 @@ export async function runHappyServices(): Promise<void> {
                     return names;
                 },
                 getProxyRoutes: () => proxyRuntime?.getProxyRoutes() ?? {},
+                ...(cliProxy ? {
+                    cliProxy: {
+                        status: () => cliProxy.status(),
+                        start: () => cliProxy.start(),
+                        stop: () => cliProxy.stop(),
+                        restart: () => cliProxy.restart(),
+                        updateConfig: (patch) => cliProxy.updateConfig(patch),
+                        createKey: (label) => cliProxy.createKey(label),
+                        revokeKey: (keyId) => cliProxy.revokeKey(keyId),
+                        applyProjectedCodexAuths: (request) => cliProxy.applyProjectedCodexAuths(request),
+                    },
+                } : {}),
             });
         }
 
@@ -240,6 +313,7 @@ export async function runHappyServices(): Promise<void> {
                 ...(memoryInfo ? { memory: memoryInfo } : {}),
                 ...(sshAgentInfo ? { sshAgent: sshAgentInfo } : {}),
                 ...(proxyInfo ? { proxy: proxyInfo } : {}),
+                ...(cliProxyInfo ? { cliProxy: cliProxyInfo } : {}),
             },
             ...(Object.keys(moduleErrors).length > 0 ? { moduleErrors } : {}),
         };
@@ -251,6 +325,7 @@ export async function runHappyServices(): Promise<void> {
             + ` bridgePort=${bridgeInfo?.port ?? '-'}`
             + ` memorySocket=${memoryInfo?.socketPath ?? '-'}`
             + ` proxyPort=${proxyInfo?.port ?? '-'}`
+            + ` cliProxy=${cliProxyInfo?.state ?? '-'}`
             + ` version=${BUILD_VERSION}`,
         );
 
@@ -273,6 +348,7 @@ export async function runHappyServices(): Promise<void> {
         }
         if (bridgeServer) await bridgeServer.close().catch(() => undefined);
         if (servicesControlServer) await servicesControlServer.close().catch(() => undefined);
+        if (cliProxyService) await cliProxyService.shutdown().catch(() => undefined);
         if (proxyRuntime) await proxyRuntime.stop().catch(() => undefined);
         if (machineSshAgent) await machineSshAgent.close().catch(() => undefined);
         removeIfExists(bridgeStateFile());

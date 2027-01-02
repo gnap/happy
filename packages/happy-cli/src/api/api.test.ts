@@ -409,6 +409,14 @@ describe('Api server error handling', () => {
             expect((sanitized as Record<string, unknown>).lifecycleState).toBeUndefined();
         });
 
+        it('publishes the current Smart Profile group to the App', () => {
+            const sanitized = sanitizeSessionMetadataForApp({
+                ...testMetadata,
+                currentSmartProfileId: 'smart-group-1',
+            });
+            expect(sanitized.currentSmartProfileId).toBe('smart-group-1');
+        });
+
         it('publishes the lineage uid but never the CLI tag', () => {
             // Two names for one session, and only one of them is the App's to hold: the tag stays
             // CLI-private, the uid is the identity the App persists beside the server id.

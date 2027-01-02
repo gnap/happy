@@ -11,6 +11,7 @@ import nacl from 'tweetnacl';
 import { startLanServer, lanProofFor, LAN_PROTOCOL_VERSION, type LanHistory, type LanServerHandle, type LanSessionSummary, type LanServerOptions } from './lanServer';
 import { accountProofMessage } from './accountProof';
 import type { SessionLifecycleResult } from './types';
+import type { MachineCapabilitySnapshot, SessionCapabilityView } from './machineCapabilities';
 
 const SECRET = new Uint8Array(32).fill(3);
 const WRONG_SECRET = new Uint8Array(32).fill(4);
@@ -49,6 +50,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     const isMachine = path === '/lan/machine';
     const isMachineMetadata = path === '/lan/machine/metadata';
     const isMachineRpc = path === '/lan/rpc';
+    const isCliProxyStatus = path === '/lan/services/cli-proxy';
     const sessionId = path.split('/sessions/')[1]?.split(/[/?]/)[0] ?? '-';
     // A file's (and a diff's) target is the session and the path it names, which is what the
     // route checks; the path travels in the query string, not the URL path. A preview names its
@@ -81,6 +83,10 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                                             ? 'archive'
                                             : path.endsWith('/restart')
                                                 ? 'restart'
+                                                : path.endsWith('/requirements')
+                                                    ? 'requirements'
+                                                    : path.startsWith('/lan/services/cli-proxy')
+                                                        ? 'cli-proxy'
                                                 : isMachineMetadata
                                                     ? 'machine-metadata'
                                                     : isMachineRpc
@@ -90,7 +96,9 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                                                             : 'control';
     // A spawn has no session: the proof names the directory, which is the part of the request
     // that decides what happens on disk.
-    let target = isMachine || isMachineMetadata || isMachineRpc
+    let target = path.startsWith('/lan/services/cli-proxy')
+        ? 'cli-proxy'
+        : isMachine || isMachineMetadata || isMachineRpc
         ? 'machine-1'
         : isSpawn
             ? (init.body && typeof (init.body as { directory?: unknown }).directory === 'string'
@@ -123,7 +131,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     }
     const message = accountProofMessage({ operation, target, nonce, at, bodyDigest: '' });
     return {
-        method: isToolContent || isFile || isFolder || isListing || isDiff || isMachine ? 'GET' : 'POST',
+        method: isToolContent || isFile || isFolder || isListing || isDiff || isMachine || isCliProxyStatus ? 'GET' : 'POST',
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         headers: {
             ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
@@ -214,8 +222,22 @@ let deleted: string[] = [];
 let archived: string[] = [];
 let deleteHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
 let archiveHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
+let requirementsHandler: LanServerOptions['updateSessionRequirements'];
+let cliProxyService: LanServerOptions['cliProxyService'];
 
 let server: LanServerHandle | null = null;
+const CAPABILITY_SNAPSHOT: MachineCapabilitySnapshot = {
+    revision: 7,
+    capabilities: [{
+        id: 'gui',
+        version: 1,
+        kind: 'session-runtime',
+        state: 'available',
+        providers: [{ providerId: 'sidecar:gui:501', providerKind: 'sidecar', state: 'available' }],
+    }],
+};
+/** Capability projection wired by tests; unset by default, like an older daemon. */
+let capabilitySnapshot: MachineCapabilitySnapshot | undefined;
 /** What a socket reader should be handed on connect; mutable so one test can set it. */
 let snapshot: Array<{ event: 'update' | 'ephemeral'; payload: unknown }> = [];
 let snapshotKnownSeen: unknown;
@@ -235,6 +257,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         machineId: 'machine-1',
         accountFingerprint: 'acct-fingerprint',
         getSessions: () => SESSIONS,
+        ...(capabilitySnapshot ? { getCapabilities: () => capabilitySnapshot! } : {}),
         ...(machineInfo ? { getMachine: machineInfo } : {}),
         ...(machineMetadataHandler ? { onMachineMetadataUpdate: machineMetadataHandler } : {}),
         ...(machineRpcHandler ? { onMachineRpc: machineRpcHandler } : {}),
@@ -254,6 +277,8 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         // The fixture answers with the legacy shape; these tests pin that the route passes a
         // handler's answer through unchanged, so the adapter must not add fields. It forwards
         // every argument so the request fields can be observed.
+        ...(requirementsHandler ? { updateSessionRequirements: requirementsHandler } : {}),
+        ...(cliProxyService ? { cliProxyService } : {}),
         ...(restartHandler
             ? {
                 restartSession: ((
@@ -345,6 +370,8 @@ afterEach(async () => {
     spawnHandler = undefined;
     deleteHandler = undefined;
     archiveHandler = undefined;
+    requirementsHandler = undefined;
+    cliProxyService = undefined;
     subagentsHandler = undefined;
     lastSubagentsAddress = undefined;
     lastQuery = undefined;
@@ -359,6 +386,7 @@ afterEach(async () => {
     proofNonces = new Set();
     memoryHandler = undefined;
     machineInfo = undefined;
+    capabilitySnapshot = undefined;
     machineMetadataHandler = undefined;
     machineRpcHandler = undefined;
 });
@@ -406,6 +434,128 @@ describe('lanServer read-only API', () => {
 
         const body = (await (await fetch(url('/lan/sessions'), authorized(token))).json()) as { sessions: LanSessionSummary[] };
         expect(body.sessions).toEqual(SESSIONS);
+    });
+
+
+    it('serves the machine capability snapshot on its own route and with the roster', async () => {
+        capabilitySnapshot = CAPABILITY_SNAPSHOT;
+        await start();
+        expect((await fetch(url('/lan/capabilities'))).status).toBe(401);
+
+        const token = await getToken();
+        const res = await fetch(url('/lan/capabilities'), authorized(token));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ v: LAN_PROTOCOL_VERSION, ...CAPABILITY_SNAPSHOT });
+
+        const roster = await (await fetch(url('/lan/sessions'), authorized(token))).json() as {
+            capabilities?: MachineCapabilitySnapshot;
+        };
+        expect(roster.capabilities).toEqual(CAPABILITY_SNAPSHOT);
+    });
+
+    it('answers 404 for the capability route on a daemon that does not describe capabilities', async () => {
+        await start();
+        const token = await getToken();
+        expect((await fetch(url('/lan/capabilities'), authorized(token))).status).toBe(404);
+    });
+
+    it('carries a session capability view through the roster unchanged', async () => {
+        const view: SessionCapabilityView = {
+            requirements: [{ capability: 'gui', version: 1 }],
+            activations: [{
+                capability: 'gui',
+                providerId: 'sidecar:gui:501',
+                state: 'active',
+                evidence: 'spawn',
+            }],
+            status: 'satisfied',
+            missing: [],
+        };
+        SESSIONS[0] = { ...SESSIONS[0], capabilities: view };
+        try {
+            await start();
+            const token = await getToken();
+            const body = await (await fetch(url('/lan/sessions'), authorized(token))).json() as {
+                sessions: LanSessionSummary[];
+            };
+            expect(body.sessions[0].capabilities).toEqual(view);
+        } finally {
+            delete SESSIONS[0].capabilities;
+        }
+    });
+
+    it('accepts a known-version map on the session roster and omits only unchanged state', async () => {
+        const stateful: LanSessionSummary = {
+            happySessionId: 'sess-state',
+            tag: 'tag-state',
+            sessionUid: 'uid-state',
+            directory: '/work/state',
+            agent: 'claude',
+            startedBy: 'daemon',
+            isAlive: true,
+            metadataVersion: 3,
+            metadata: 'META',
+            agentStateVersion: 4,
+            agentState: 'AGENT',
+            dataEncryptionKey: 'KEY',
+        };
+        SESSIONS.push(stateful);
+        try {
+            await start();
+            const token = await getToken();
+
+            const partial = await fetch(url('/lan/sessions'), {
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    known: { 'uid-state': { metadataVersion: 3, agentStateVersion: 4 } },
+                }),
+            });
+            expect(partial.status).toBe(200);
+            const partialBody = await partial.json() as { sessions: LanSessionSummary[]; revision?: number; knownVersions?: boolean };
+            expect(partialBody.knownVersions).toBe(true);
+            const filtered = partialBody.sessions.find((session) => session.happySessionId === 'sess-state');
+            expect(filtered).toMatchObject({
+                happySessionId: 'sess-state',
+                metadataVersion: 3,
+                agentStateVersion: 4,
+                dataEncryptionKey: 'KEY',
+            });
+            expect(filtered).not.toHaveProperty('metadata');
+            expect(filtered).not.toHaveProperty('agentState');
+            expect(partialBody).toHaveProperty('revision');
+
+            // The plain GET stays the full snapshot for readers from before the version map.
+            const fullBody = await (await fetch(url('/lan/sessions'), authorized(token))).json() as { sessions: LanSessionSummary[]; knownVersions?: boolean };
+            expect(fullBody.knownVersions).toBe(true);
+            expect(fullBody.sessions.find((session) => session.happySessionId === 'sess-state'))
+                .toMatchObject({ metadata: 'META', agentState: 'AGENT' });
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('requires a token for the known-version roster and accepts maps beyond the global body limit', async () => {
+        await start();
+        expect((await fetch(url('/lan/sessions'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ known: {} }),
+        })).status).toBe(401);
+
+        const token = await getToken();
+        const known = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [
+            `session-${index}`,
+            { metadataVersion: index, agentStateVersion: index },
+        ]));
+        const body = JSON.stringify({ known });
+        expect(body.length).toBeGreaterThan(4096);
+        const res = await fetch(url('/lan/sessions'), {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body,
+        });
+        expect(res.status).toBe(200);
     });
 
     it('rejects a nonce whose redemption window has passed', async () => {
@@ -520,6 +670,117 @@ describe('lanServer read-only API', () => {
             const res = await fetch(url(path), { method: 'POST', ...authorized(token) });
             expect(res.status, `${path} must not exist`).toBe(404);
         }
+    });
+
+    describe('updating session requirements', () => {
+        it('requires the account proof and returns the updated capability view', async () => {
+            requirementsHandler = async (_sessionId, requirements) => ({
+                success: true,
+                requirements,
+                capability: { requirements, activations: [], status: 'needs_restart', missing: [] },
+            });
+            await start();
+            const token = await getToken();
+            const body = { requirements: [{ capability: 'gui', version: 1 }] };
+            const denied = await fetch(url('/lan/sessions/sess-1/requirements'), {
+                method: 'POST',
+                ...authorized(token),
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            expect(denied.status).toBe(403);
+
+            const res = await fetch(url('/lan/sessions/sess-1/requirements'), signed('/lan/sessions/sess-1/requirements', { token, body }));
+            expect(res.status).toBe(200);
+            expect(await res.json()).toMatchObject({
+                v: 1,
+                success: true,
+                capability: { status: 'needs_restart' },
+            });
+        });
+
+        it('answers 404 on a daemon without the requirement route', async () => {
+            await start();
+            const token = await getToken();
+            const res = await fetch(url('/lan/sessions/sess-1/requirements'), signed('/lan/sessions/sess-1/requirements', {
+                token,
+                body: { requirements: [] },
+            }));
+            expect(res.status).toBe(404);
+        });
+    });
+
+    describe('CLI proxy service management', () => {
+        const snapshot = {
+            id: 'cli-proxy' as const,
+            kind: 'machine-service' as const,
+            state: 'ready' as const,
+            enabled: true,
+            baseUrl: 'http://127.0.0.1:8317',
+            listen: { host: '127.0.0.1', port: 8317 },
+            endpoints: [
+                { id: 'anthropic' as const, baseUrl: 'http://127.0.0.1:8317' },
+                { id: 'openai' as const, baseUrl: 'http://127.0.0.1:8317/v1' },
+                { id: 'gemini' as const, baseUrl: 'http://127.0.0.1:8317' },
+            ],
+            apiKeys: [],
+            updatedAt: 1,
+        };
+        const fakeService = () => ({
+            status: async () => snapshot,
+            start: async () => ({ success: true, service: snapshot }),
+            stop: async () => ({ success: true, service: { ...snapshot, state: 'stopped' as const, enabled: false } }),
+            restart: async () => ({ success: true, service: snapshot }),
+            updateConfig: async (patch: { port?: unknown }) => ({ success: true, service: { ...snapshot, listen: { host: '127.0.0.1', port: Number(patch.port ?? 8317) } } }),
+            createKey: async () => ({ success: true, service: snapshot, key: { id: 'key_1', label: 'Test', createdAt: 1 }, secret: 'hpy_secret_once' }),
+            revokeKey: async () => ({ success: true, service: snapshot }),
+        });
+
+        it('serves status with the machine token and refuses mutations without the account proof', async () => {
+            cliProxyService = fakeService();
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/lan/services/cli-proxy'))).status).toBe(401);
+            expect((await fetch(url('/lan/services/cli-proxy'), authorized(token))).status).toBe(403);
+            const status = await fetch(url('/lan/services/cli-proxy'), signed('/lan/services/cli-proxy', { token }));
+            expect(status.status).toBe(200);
+            expect(await status.json()).toEqual({ v: 1, service: snapshot });
+            const denied = await fetch(url('/lan/services/cli-proxy/start'), {
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(denied.status).toBe(403);
+        });
+
+        it('carries management actions, config updates and one-time key secrets', async () => {
+            cliProxyService = fakeService();
+            await start();
+            const token = await getToken();
+            const started = await fetch(url('/lan/services/cli-proxy/start'), signed('/lan/services/cli-proxy/start', { token }));
+            expect(started.status).toBe(200);
+            expect(await started.json()).toMatchObject({ success: true, service: { state: 'ready' } });
+
+            const config = await fetch(url('/lan/services/cli-proxy/config'), signed('/lan/services/cli-proxy/config', {
+                token,
+                body: { port: 9317 },
+            }));
+            expect(await config.json()).toMatchObject({ success: true, service: { listen: { port: 9317 } } });
+
+            const created = await fetch(url('/lan/services/cli-proxy/keys'), signed('/lan/services/cli-proxy/keys', {
+                token,
+                body: { label: 'Claude Code' },
+            }));
+            expect(await created.json()).toMatchObject({ success: true, key: { id: 'key_1' }, secret: 'hpy_secret_once' });
+
+            const revoked = await fetch(url('/lan/services/cli-proxy/keys/key_1/revoke'), signed('/lan/services/cli-proxy/keys/key_1/revoke', { token }));
+            expect(revoked.status).toBe(200);
+        });
+
+        it('answers 404 on a daemon that does not manage the service', async () => {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/lan/services/cli-proxy'), signed('/lan/services/cli-proxy', { token }))).status).toBe(404);
+        });
     });
 
     describe('restarting a session', () => {

@@ -117,6 +117,18 @@ describe('createSessionMetadata', () => {
         }
     });
 
+    it('carries the Smart Profile group the daemon selected at spawn', () => {
+        const previous = process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+        process.env.HAPPY_INITIAL_SMART_PROFILE_ID = 'group-1';
+        try {
+            const { metadata } = createSessionMetadata({ flavor: 'claude', machineId: 'machine-smart' });
+            expect(metadata.currentSmartProfileId).toBe('group-1');
+        } finally {
+            if (previous === undefined) delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+            else process.env.HAPPY_INITIAL_SMART_PROFILE_ID = previous;
+        }
+    });
+
     it('publishes the desktop requirement from the spawn environment', () => {
         const previous = process.env.HAPPY_REQUIRES_DESKTOP;
         process.env.HAPPY_REQUIRES_DESKTOP = '1';

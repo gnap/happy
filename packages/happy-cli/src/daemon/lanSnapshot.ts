@@ -13,6 +13,8 @@
  * compatible in either direction.
  */
 
+import type { LanSessionSummary } from './lanServer';
+
 /** What a reader already holds, keyed by any address a session can have on the daemon. */
 export type LanSnapshotKnownVersions = Record<string, {
     metadataVersion?: number;
@@ -83,4 +85,53 @@ export function filterLanSnapshotState(
         ...(metadata ? { metadata } : {}),
         ...(agentState ? { agentState } : {}),
     };
+}
+
+/**
+ * The part of a session summary a reader with these versions already holds.
+ *
+ * The HTTP roster returns the same small row for every session — liveness, phase and names — so a
+ * reader can reconcile additions and deletions without fetching the whole machine. What it does
+ * not need again is the encrypted metadata/agentState it already opened at the reported versions.
+ * Those fields alone are what make the roster hundreds of kilobytes; stripping them keeps the
+ * list complete while making an unchanged machine's answer small.
+ *
+ * Each field is matched independently, and by any alias the row can have on the daemon: a
+ * local-first row is keyed by uid while its server id is an attribute, and older readers know it
+ * only by tag. A field the reader did not claim is always sent.
+ */
+export function filterLanSessionSummaries(
+    sessions: readonly LanSessionSummary[],
+    known: LanSnapshotKnownVersions | undefined,
+): LanSessionSummary[] {
+    if (!known) return [...sessions];
+    return sessions.map((summary) => {
+        let metadataVersion: number | undefined;
+        let agentStateVersion: number | undefined;
+        for (const key of [summary.happySessionId, summary.serverSessionId, summary.sessionUid, summary.tag]) {
+            if (!key) continue;
+            const entry = known[key];
+            if (!entry) continue;
+            if (entry.metadataVersion !== undefined && entry.metadataVersion > (metadataVersion ?? -1)) {
+                metadataVersion = entry.metadataVersion;
+            }
+            if (entry.agentStateVersion !== undefined && entry.agentStateVersion > (agentStateVersion ?? -1)) {
+                agentStateVersion = entry.agentStateVersion;
+            }
+        }
+        if (metadataVersion === undefined && agentStateVersion === undefined) return summary;
+        const omitMetadata = summary.metadata !== undefined
+            && summary.metadataVersion !== undefined
+            && metadataVersion !== undefined
+            && summary.metadataVersion <= metadataVersion;
+        const omitAgentState = summary.agentState !== undefined
+            && summary.agentStateVersion !== undefined
+            && agentStateVersion !== undefined
+            && summary.agentStateVersion <= agentStateVersion;
+        if (!omitMetadata && !omitAgentState) return summary;
+        const filtered = { ...summary };
+        if (omitMetadata) delete filtered.metadata;
+        if (omitAgentState) delete filtered.agentState;
+        return filtered;
+    });
 }

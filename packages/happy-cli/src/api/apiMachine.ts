@@ -17,7 +17,8 @@ import { backoff } from '@/utils/time';
 import { localRouteNames } from '@/daemon/proxy/routes';
 import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
-import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk } from '../daemon/types';
+import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk, UpdateSessionRequirementsResult } from '../daemon/types';
+import type { CliProxyActionResult, CliProxyControlSurface } from '../services/cliProxyService';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
 import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
 import type { HarnessSupportRequest, HarnessSupportResponse } from '@/harnessSupport';
@@ -189,6 +190,8 @@ type MachineRpcHandlers = {
     /** Stop a session and keep it, marked archived. */
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
+    updateSessionRequirements?: (sessionId: string, requirements: import('@/daemon/machineCapabilities').SessionRequirement[]) => UpdateSessionRequirementsResult | Promise<UpdateSessionRequirementsResult>;
+    cliProxyService?: CliProxyControlSurface;
     getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
     getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
     getHarnessSupport: (request: HarnessSupportRequest) => Promise<HarnessSupportResponse>;
@@ -222,6 +225,8 @@ export class ApiMachineClient {
         deleteSession,
         archiveSession,
         restartSession,
+        updateSessionRequirements,
+        cliProxyService,
         getProviderUsage,
         getUsageActivity,
         getHarnessSupport,
@@ -229,7 +234,7 @@ export class ApiMachineClient {
     }: MachineRpcHandlers) {
         // Register spawn session handler
         this.rpcHandlerManager.registerHandler('spawn-happy-session', async (params: any) => {
-            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, profileId, profileEnvFallback, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
+            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, profileId, smartProfileId, smartProfileTier, profileEnvFallback, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
             // Keys only: the values carry provider tokens, and a profile can name its SOCKS5 hop
             // there too — a URL with credentials this log has no business holding.
             logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} profile=${typeof profileId === 'string' ? profileId : '(none)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} envFallback=${profileEnvFallback === true} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
@@ -241,6 +246,8 @@ export class ApiMachineClient {
             const result = await spawnSession({
                 directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token,
                 ...(typeof profileId === 'string' || profileId === null ? { profileId } : {}),
+                ...(typeof smartProfileId === 'string' || smartProfileId === null ? { smartProfileId } : {}),
+                ...(typeof smartProfileTier === 'string' ? { smartProfileTier } : {}),
                 ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
                 environmentVariables, sandboxConfig,
                 ...(requiresDesktop === true ? { requiresDesktop: true } : {}),
@@ -424,16 +431,24 @@ export class ApiMachineClient {
             const profileId = typeof params?.profileId === 'string' || params?.profileId === null
                 ? params.profileId as string | null
                 : undefined;
+            const smartProfileId = typeof params?.smartProfileId === 'string' || params?.smartProfileId === null
+                ? params.smartProfileId as string | null
+                : undefined;
+            const smartProfileTier = typeof params?.smartProfileTier === 'string' || params?.smartProfileTier === null
+                ? params.smartProfileTier as string | null
+                : undefined;
             const profileEnvFallback = params?.profileEnvFallback === true;
-            const profile: RestartProfileAsk | undefined = profileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
+            const profile: RestartProfileAsk | undefined = profileId !== undefined || smartProfileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
                 ? {
                     ...(profileId !== undefined ? { profileId } : {}),
+                    ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+                    ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
                     ...(environmentVariables !== undefined ? { environmentVariables } : {}),
                     ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
                     ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
                 }
                 : undefined;
-            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
+            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : smartProfileId !== undefined ? `smart=${smartProfileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
 
             if (expect === 'accepted' || typeof generation === 'number') {
                 // The acceptance answer is synchronous work (the generation checks and recording
@@ -454,6 +469,55 @@ export class ApiMachineClient {
             });
             return { success: true, accepted: true, stage: 'scheduled', ref: sessionId, phase: 'Restarting' };
         });
+
+        // Update declared session requirements without restarting. The App uses this to turn
+        // the GUI capability requirement on/off for an existing conversation; satisfying a new
+        // requirement is still the single restart action's job.
+        this.rpcHandlerManager.registerHandler('updateSessionRequirements', async (params: any) => {
+            const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
+            const requirements = Array.isArray(params?.requirements) ? params.requirements : null;
+            if (!sessionId) {
+                throw new Error('Session ID is required');
+            }
+            if (!requirements) {
+                throw new Error('Requirements must be an array');
+            }
+            if (!updateSessionRequirements) {
+                return { success: false, reason: 'unsupported', error: 'this daemon cannot update session requirements' } satisfies UpdateSessionRequirementsResult;
+            }
+            return updateSessionRequirements(sessionId, requirements);
+        });
+
+        // CLIProxyAPI machine-service management over the server-carried machine RPC. The App
+        // reaches the same operations over LAN directly; this is the same daemon service.
+        if (cliProxyService) {
+            this.rpcHandlerManager.registerHandler('cliProxyStatus', async () => {
+                return { service: await cliProxyService.status() };
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyStart', async () => {
+                return await cliProxyService.start();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyStop', async () => {
+                return await cliProxyService.stop();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyRestart', async () => {
+                return await cliProxyService.restart();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyUpdateConfig', async (params: any) => {
+                return await cliProxyService.updateConfig({
+                    ...(params?.port !== undefined ? { port: params.port } : {}),
+                    ...(params?.host !== undefined ? { host: params.host } : {}),
+                });
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyCreateKey', async (params: any) => {
+                return await cliProxyService.createKey(typeof params?.label === 'string' ? params.label : undefined);
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyRevokeKey', async (params: any) => {
+                const keyId = typeof params?.keyId === 'string' ? params.keyId : '';
+                if (!keyId) return { success: false, service: await cliProxyService.status(), error: 'API key id is required.' } satisfies CliProxyActionResult;
+                return await cliProxyService.revokeKey(keyId);
+            });
+        }
 
         // Register provider plan-usage handler. The caller sends only authenticated harness
         // profiles; secrets stay inside the encrypted machine RPC and are never logged here.
@@ -814,6 +878,7 @@ export class ApiMachineClient {
                 // CLI does not have it, and without it Apps fall back to sending full profile
                 // env on every message instead of resolving the profile from this daemon's vault.
                 profileIdResolution: true,
+            smartProfile: true,
             }));
 
 

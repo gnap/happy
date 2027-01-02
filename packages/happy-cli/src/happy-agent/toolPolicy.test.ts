@@ -24,6 +24,8 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('TaskOutput')).toBe('read');
         expect(happyToolAccess('bash_output')).toBe('read');
         expect(happyToolAccess('TaskStop')).toBe('shell');
+        expect(happyToolAccess('BashInput')).toBe('shell');
+        expect(happyToolAccess('bash_input')).toBe('shell');
         expect(happyToolAccess('kill_bash')).toBe('shell');
         expect(happyToolAccess('write_stdin')).toBe('shell');
         expect(happyToolAccess('kill_session')).toBe('shell');

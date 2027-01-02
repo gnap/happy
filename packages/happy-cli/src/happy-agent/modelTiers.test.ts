@@ -26,6 +26,38 @@ describe('Happy Harness model tiers', () => {
         expect(claudeModelForEnv({ ANTHROPIC_MODEL: 'only-primary' }, 'opus')).toBe('only-primary');
     });
 
+    it('passes native Claude tier aliases through when the profile has no model override', () => {
+        const env: NodeJS.ProcessEnv = {
+            CLAUDE_CODE_OAUTH_TOKEN: 'oauth-token',
+            HAPPY_PROXY_ROUTE: 'Luo Yang Anthropic',
+        };
+        expect(claudeModelForEnv(env, 'default')).toBe('anthropic/sonnet-5');
+        expect(claudeModelForEnv(env, 'opus')).toBe('opus');
+        expect(claudeModelForEnv(env, 'sonnet')).toBe('sonnet');
+        expect(claudeModelForEnv(env, 'fable')).toBe('fable');
+        const runtime = {
+            kind: 'claude' as const,
+            env,
+            model: 'anthropic/sonnet-5',
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+        };
+        expect(resolveHappyHarnessModel(runtime, 'opus')).toBe('opus');
+        expect(selectHappyModelCode(runtime, 'opus', 'default')).toBe('opus');
+    });
+
+    it('keeps profile overrides authoritative even when a tier has no explicit mapping', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_BASE_URL: 'https://gateway.example/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'gateway-sonnet',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-opus',
+        };
+        expect(claudeModelForEnv(env, 'opus')).toBe('gateway-opus');
+        expect(claudeModelForEnv(env, 'fable')).toBe('gateway-sonnet');
+        expect(claudeModelForEnv({ ANTHROPIC_MODEL: 'gateway-primary' }, 'opus')).toBe('gateway-primary');
+    });
+
     it('resolves an ANTHROPIC_MODEL tier alias through the profile default model', () => {
         const env: NodeJS.ProcessEnv = {
             ANTHROPIC_MODEL: 'opus',

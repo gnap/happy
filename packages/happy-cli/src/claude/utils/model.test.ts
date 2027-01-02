@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeModelCodeForMetadata, normalizeClaudeModelForSdk } from './model';
+import { claudeModelCodeForMetadata, claudeModelForSdk, normalizeClaudeModelForSdk } from './model';
 
 describe('normalizeClaudeModelForSdk', () => {
     it('drops UI-only model selectors', () => {
@@ -28,5 +28,19 @@ describe('claudeModelCodeForMetadata', () => {
         expect(claudeModelCodeForMetadata(null)).toBe('default');
         expect(claudeModelCodeForMetadata('')).toBe('default');
         expect(claudeModelCodeForMetadata('   ')).toBe('default');
+    });
+});
+
+describe('claudeModelForSdk', () => {
+    it('pins default selectors so a resume cannot inherit another profile model', () => {
+        expect(claudeModelForSdk('adaptiveUsage', {})).toBe('default');
+        expect(claudeModelForSdk('default', { ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-flash[1m]' })).toBe('default');
+        expect(claudeModelForSdk(null, {})).toBe('default');
+    });
+
+    it('keeps explicit models and lets a literal ANTHROPIC_MODEL win', () => {
+        expect(claudeModelForSdk('opus', { ANTHROPIC_MODEL: 'foo' })).toBe('opus');
+        expect(claudeModelForSdk('adaptiveUsage', { ANTHROPIC_MODEL: 'foo' })).toBeUndefined();
+        expect(claudeModelForSdk('adaptiveUsage', { ANTHROPIC_MODEL: '  ' })).toBe('default');
     });
 });

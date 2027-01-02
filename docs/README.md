@@ -8,15 +8,16 @@ This folder documents how Happy works internally, with a focus on protocol, back
 - encryption.md: Encryption boundaries and on-wire encoding.
 - backend-architecture.md: Internal backend structure, data flow, and key subsystems.
 - deployment.md: How to deploy the backend and required infrastructure.
+- daemon-deployment.md: Installing and verifying the Happy daemon on macOS and Linux.
+- cli-proxy-deployment.md: Deploying the optional CLI proxy machine service on macOS and Linux.
 - cli-architecture.md: CLI and daemon architecture and how they interact with the server.
 - session-protocol.md: Unified encrypted chat event protocol.
 - session-protocol-claude.md: Claude-specific session-protocol flow (local vs remote launchers, dedupe/restarts).
 - permission-resolution.md: State-based permission mode resolution across app and CLI (including sandbox behavior).
 - happy-wire.md: Shared wire schemas/types package and migration notes.
-- plans/session-creation-channel-independence.md: daemon-owned session lifecycle, orthogonal channel sinks, and server catch-up.
-- plans/memory-system.md: shared cross-harness memory plan, v0 compatibility contract, and verification checklist.
-- plans/git-provider-connections.md: App-first GitHub/Bitbucket provider connections and SSH public-key management plan.
-- archive/README.md: archived research, abandoned prototypes, and superseded plans (for example P2P roadmap and native research originals).
+- p2p-roadmap.md: Progressive P2P enhancement plan (LAN-first direct connect, dual-write to server, replicated-log sync invariants, per-phase rollout).
+- plans/lan-channel-switching.md: App-side design for reading one session across the server and the CLI's LAN channel, plus what the CLI side still lacks (the App is a reader and does no double-writing).
+- plans/cli-proxy-deployment.md: Design for managed CLI proxy installation, pinned artifacts, commands, supervision, logs, and operator documentation.
 
 ## Conventions
 - Paths and field names reflect the current implementation in `packages/happy-server`.

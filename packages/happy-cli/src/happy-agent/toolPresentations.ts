@@ -478,13 +478,16 @@ function agentSpawnPresentation(input: ToolPresentationInput, args: UnknownRecor
     const modelId = requestedModel ?? modelMatch?.[2]?.trim();
     const providerId = harness;
     const modelName = modelId ?? harness;
+    const background = args?.background === true
+        || result?.background === true
+        || /started in background|still running as background/i.test(text);
     return {
         type: 'agent_spawn',
         model: modelId
             ? { providerId, modelId, name: modelName }
             : null,
         ...(agentId ? { agentId } : {}),
-        ...(args?.background === true ? { background: true } : {}),
+        ...(background ? { background: true } : {}),
     } as AgentWirePresentation;
 }
 
@@ -535,11 +538,15 @@ export function presentationForToolCall(input: ToolPresentationInput): AgentWire
             terminalId,
         } as AgentWirePresentation;
     }
-    if (lower === 'write_stdin' || lower === 'kill_session' || lower === 'send_input' || lower === 'background_terminal_interaction') {
+    if (lower === 'write_stdin' || lower === 'kill_session' || lower === 'send_input'
+        || lower === 'bashinput' || lower === 'bash_input' || lower === 'background_terminal_interaction') {
         const resultObj = result;
-        const sessionId = args?.session_id ?? resultObj?.session_id ?? args?.terminalId ?? resultObj?.terminalId;
+        const sessionId = args?.session_id ?? resultObj?.session_id
+            ?? args?.bash_id ?? resultObj?.bash_id ?? args?.task_id ?? resultObj?.task_id
+            ?? args?.terminalId ?? resultObj?.terminalId;
         const terminalId = sessionId !== undefined ? String(sessionId) : 'terminal';
-        const command = stringValue(args?.cmd) ?? stringValue(args?.command) ?? `terminal ${terminalId}`;
+        const command = stringValue(args?.cmd) ?? stringValue(args?.command)
+            ?? stringValue(resultObj?.command) ?? `terminal ${terminalId}`;
         const inputText = stringValue(args?.chars) ?? stringValue(args?.input) ?? '';
         const output = stringValue(resultObj?.output) ?? resultText(input.result);
         return {

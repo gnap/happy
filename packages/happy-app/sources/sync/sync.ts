@@ -88,6 +88,8 @@ import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConne
 import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
 import type { AgentApiSendBody } from './agentApi/client';
 import { agentApiAgentIdForSession } from './agentApi/identity';
+import { machineSupportsAgentApi, shouldUseHappyHarnessAgentApi } from './agentApi/capability';
+import { agentApiTargetsFromEndpoints, describeAgentApiNoTarget, orderedAgentApiEndpoints, type AgentApiEndpoint } from './agentApi/targets';
 import { daemonSessionIdForRow } from './lan/sessionAddress';
 import type { AgentApiSessionState } from './agentApi/store';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
@@ -1564,6 +1566,11 @@ class Sync {
                     state.daemonSessionList !== previous.daemonSessionList
                 ) {
                     this.reconcileDaemonSockets();
+                    // The Agent API and AgentWire targets follow the same address health and
+                    // relay wiring, and reconcile is a no-op when a session's ordered endpoints
+                    // did not move. Without this, a relay route that recovered after a reconnect
+                    // stayed dropped until some unrelated event happened to reconcile next.
+                    this.reconcileAgentWireStreams();
                 }
                 if (state.relayEndpoints !== previous.relayEndpoints) {
                     // A machine publishing the relay it dialled is how the App learns an isolated
@@ -1571,6 +1578,8 @@ class Sync {
                     // default it connected to while no machine had said anything.
                     this.ensureRelayHub();
                     void this.refreshRelayRoutes();
+                    // A newly learned relay address is a candidate the Agent API can be reached at.
+                    this.reconcileAgentWireStreams();
                 }
                 if (state.localSettings.channelPriority !== previous.localSettings.channelPriority) {
                     // The relay being switched on or off is the hub's lifetime, not just a filter.
@@ -1586,6 +1595,8 @@ class Sync {
                         apiSocket.setServerEnabled(serverNow);
                     }
                     this.reconcileDaemonSockets();
+                    // A new channel order reorders the Agent API endpoints too.
+                    this.reconcileAgentWireStreams();
                     // A new channel order changes where the open conversation is read from; the
                     // hidden ones read on open. Invalidating every message sync here made one
                     // setting change into a read of every session at once.
@@ -2290,12 +2301,23 @@ class Sync {
         const agentApiState = session.metadata?.flavor === 'happy-agent'
             ? this.getAgentApiSessionState(sessionId)
             : undefined;
-        // A cached Happy Harness snapshot keeps the transcript on the Agent API even while the
-        // daemon is offline. Routing such a send through the legacy outbox made it invisible in
-        // that transcript; keep the send on the Agent API path so failures render and retry.
-        const useHappyHarnessApi = session.metadata?.flavor === 'happy-agent'
-            && agentApiState?.availability !== 'unsupported'
-            && agentApiState?.bootstrap != null;
+        // Whether the owning daemon serves the Agent API is a durable property of the machine —
+        // its advertised `agent-api` capability, persisted across restarts — never whether a
+        // snapshot or a target happens to exist right now. A transient signal flipped a message
+        // onto the legacy server copy the session could not read while the server was degraded,
+        // which is the one path that must never happen for a daemon that serves `/v0`. A daemon
+        // that does not advertise the capability (an older build) keeps the legacy path, because
+        // that is the only one it has. The bootstrap-snapshot condition survives only as a
+        // compatibility fallback for such daemons when an Agent API snapshot happens to exist.
+        const machineId = session.metadata?.machineId;
+        const useHappyHarnessApi = shouldUseHappyHarnessAgentApi({
+            isHappyHarnessSession: session.metadata?.flavor === 'happy-agent',
+            daemonSupportsAgentApi: machineSupportsAgentApi(
+                machineId ? storage.getState().machineCapabilities[machineId]?.snapshot : undefined,
+            ),
+            availability: agentApiState?.availability,
+            hasBootstrap: agentApiState?.bootstrap != null,
+        });
         if (useHappyHarnessApi) {
             const localId = existingLocalId ?? randomUUID();
             try {
@@ -2497,12 +2519,12 @@ class Sync {
         extraMeta: Record<string, unknown> | undefined,
         sendOptions?: SendHappyHarnessOptions,
     ): Promise<void> {
+        // The snapshot is a cache of the conversation, not the permission to write to it: a
+        // session whose daemon serves the Agent API is sent to even before the first snapshot
+        // landed. The mode falls back to the session metadata / the CLI's defaults when absent.
         const state = controller ? controller.store.getState() : this.getAgentApiSessionState(sessionId);
-        if (!state) {
-            throw new Error('Happy Harness snapshot is not loaded');
-        }
-        const draft = state.bootstrap?.draft?.value ?? null;
-        const appliedMode = state.bootstrap?.mode ?? null;
+        const draft = state?.bootstrap?.draft?.value ?? null;
+        const appliedMode = state?.bootstrap?.mode ?? null;
         const { permissionMode, model, effort, serviceTier, maxMode, sandboxIsolation } = resolveMessageModeMeta(session);
         const profileFields = this.messageProfileFields(session);
         const mode: AgentWireMode = {
@@ -2571,8 +2593,21 @@ class Sync {
                 ...(extraMeta ?? {}),
             },
         };
+        // Fresh at send time: an address that failed or was demoted since the controller started
+        // must not be tried first, and one that recovered must be tried again.
+        const resolved = this.agentApiEndpointsFor(sessionId);
+        const sendEndpoints = resolved
+            ? agentApiTargetsFromEndpoints({
+                sessionId: resolved.sessionId,
+                agentId: resolved.agentId,
+                machineId: resolved.machineId,
+                machineKey: resolved.machineKey,
+                endpoints: resolved.endpoints,
+                onResult: this.recordAgentApiEndpointResult(resolved.machineId),
+            })?.sendEndpoints
+            : undefined;
         if (controller) {
-            await controller.send(body);
+            await controller.send(body, sendEndpoints ? { sendEndpoints } : undefined);
             return;
         }
         const target = this.agentApiTargetFor(sessionId);
@@ -2581,6 +2616,7 @@ class Sync {
             body,
             target,
             target ? undefined : this.describeAgentApiNoTarget(sessionId),
+            sendEndpoints,
         );
     }
 
@@ -12176,13 +12212,33 @@ class Sync {
         return targets;
     }
 
-    private agentWireTargetFor(sessionId: string): AgentWireTarget | null {
+    /**
+     * The daemon addresses the Happy Harness Agent API can be used at for a session, best first.
+     *
+     * One source for the live stream target, the controller target and the send walk. The
+     * channel layer's own endpoint candidates decide where, so the Agent API follows the same
+     * address health and priority order the reads do; it never asks the server, which serves no
+     * `/v0`, and it is not gated on the single channel the session-reach resolver picked for
+     * legacy reads (see `orderedAgentApiEndpoints`).
+     *
+     * Null says this session has no Agent API target at all: not a Happy Harness session, no
+     * machine id or key, an agent that never declared its LAN socket, or no daemon channel with
+     * an address to offer right now.
+     */
+    private agentApiEndpointsFor(sessionId: string): {
+        sessionId: string;
+        agentId: string;
+        machineId: string;
+        machineKey: Uint8Array;
+        endpoints: AgentApiEndpoint[];
+    } | null {
         const session = getSession(sessionId);
         if (!session || !this.isHappyAgentSession(session)) {
             return null;
         }
-        const channel = this.preferredChannel(sessionId);
-        if (channel === 'server') {
+        // A session that never declared the LAN socket is running a build that cannot serve the
+        // daemon's own channels at all; giving it an Agent API target would only produce failures.
+        if (!session.agentState?.lanSocket) {
             return null;
         }
         const machineId = session.metadata?.machineId;
@@ -12193,20 +12249,57 @@ class Sync {
         if (!machineKey) {
             return null;
         }
-        const driver = this.channelDrivers().find((candidate) => candidate.channel === channel);
-        if (!driver) {
-            return null;
-        }
-        const endpoint = driver.endpoints(machineId, Date.now()).find((candidate) => candidate.kind === 'address');
-        if (!endpoint || endpoint.kind !== 'address') {
+        // A manual channel pin is the person's explicit choice and is honoured here, not
+        // overruled: pinning a daemon channel limits the Agent API to that channel's addresses,
+        // and pinning the server leaves none (the server serves no `/v0`).
+        const endpoints = orderedAgentApiEndpoints({
+            drivers: this.channelDrivers(),
+            machineId,
+            now: Date.now(),
+            pinnedChannel: storage.getState().channelOverride[sessionId] ?? null,
+        });
+        if (endpoints.length === 0) {
             return null;
         }
         return {
             sessionId,
+            agentId: agentApiAgentIdForSession(session),
             machineId,
-            route: endpoint.route,
-            baseUrl: endpoint.baseUrl,
             machineKey,
+            endpoints,
+        };
+    }
+
+    /**
+     * A send's address verdict recorded into the address health.
+     *
+     * A silent address is demoted like any other attempt that got nothing; an address that took
+     * the message is proven. HTTP answers report nothing: the address answered, so it is not a
+     * health fact (the same rule the legacy channel carry follows).
+     */
+    private recordAgentApiEndpointResult(machineId: string): (route: DaemonRoute, baseUrl: string, ok: boolean) => void {
+        return (route, baseUrl, ok) => {
+            const state = storage.getState();
+            if (ok) {
+                state.candidateSucceeded(machineId, route, baseUrl);
+            } else {
+                state.candidateFailed(machineId, route, baseUrl);
+            }
+        };
+    }
+
+    private agentWireTargetFor(sessionId: string): AgentWireTarget | null {
+        const resolved = this.agentApiEndpointsFor(sessionId);
+        if (!resolved) {
+            return null;
+        }
+        const primary = resolved.endpoints[0]!;
+        return {
+            sessionId,
+            machineId: resolved.machineId,
+            route: primary.route,
+            baseUrl: primary.baseUrl,
+            machineKey: resolved.machineKey,
         };
     }
 
@@ -12278,16 +12371,16 @@ class Sync {
      * those are the names its `/v0/agents/:id` routes resolve, not the stale App row key.
      */
     private agentApiTargetFor(sessionId: string): AgentApiTarget | null {
-        const target = this.agentWireTargetFor(sessionId);
-        if (!target) return null;
-        return {
-            sessionId: target.sessionId,
-            agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
-            machineId: target.machineId,
-            route: target.route,
-            baseUrl: target.baseUrl,
-            machineKey: target.machineKey,
-        };
+        const resolved = this.agentApiEndpointsFor(sessionId);
+        if (!resolved) return null;
+        return agentApiTargetsFromEndpoints({
+            sessionId: resolved.sessionId,
+            agentId: resolved.agentId,
+            machineId: resolved.machineId,
+            machineKey: resolved.machineKey,
+            endpoints: resolved.endpoints,
+            onResult: this.recordAgentApiEndpointResult(resolved.machineId),
+        })?.target ?? null;
     }
 
     /**
@@ -12301,22 +12394,39 @@ class Sync {
         const machineId = session?.metadata?.machineId;
         const machineKey = machineId ? this.getMachineKey(machineId) : null;
         const pinned = storage.getState().channelOverride[sessionId];
-        const driver = this.channelDrivers().find((candidate) => candidate.channel === channel);
-        const endpoint = machineId && driver
-            ? driver.endpoints(machineId, Date.now()).find((candidate) => candidate.kind === 'address')
-            : undefined;
-        return `No connection to the session (channel=${channel}, reason=${reason}, machine=${machineId ? machineId.slice(0, 8) : 'none'}, key=${machineKey ? 'yes' : 'no'}, endpoint=${endpoint ? 'yes' : 'no'}, pinned=${pinned ?? 'no'})`;
+        const endpoints = machineId
+            ? orderedAgentApiEndpoints({
+                drivers: this.channelDrivers(),
+                machineId,
+                now: Date.now(),
+                pinnedChannel: pinned ?? null,
+            })
+            : [];
+        return describeAgentApiNoTarget({
+            channel,
+            reason,
+            ...(machineId ? { machineId } : {}),
+            hasKey: machineKey !== null,
+            lanSocket: session?.agentState?.lanSocket === true,
+            endpointCount: endpoints.length,
+            pinned: pinned ?? null,
+        });
     }
 
     private agentApiTargets(): AgentApiTarget[] {
-        return this.agentWireTargets().map((target) => ({
-            sessionId: target.sessionId,
-            agentId: agentApiAgentIdForSession(getSession(target.sessionId) ?? { id: target.sessionId }),
-            machineId: target.machineId,
-            route: target.route,
-            baseUrl: target.baseUrl,
-            machineKey: target.machineKey,
-        }));
+        const sessionIds = new Set<string>();
+        if (this.currentVisibleSessionId) {
+            sessionIds.add(this.currentVisibleSessionId);
+        }
+        for (const retained of this.agentWireRetainedSessions) {
+            sessionIds.add(retained);
+        }
+        const targets: AgentApiTarget[] = [];
+        for (const sessionId of sessionIds) {
+            const target = this.agentApiTargetFor(sessionId);
+            if (target) targets.push(target);
+        }
+        return targets;
     }
 
     /**
@@ -12336,6 +12446,7 @@ class Sync {
                 messageId,
                 target,
                 target ? undefined : this.describeAgentApiNoTarget(sessionId),
+                target?.sendEndpoints,
             );
             return true;
         } catch (error) {

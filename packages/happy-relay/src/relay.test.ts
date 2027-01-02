@@ -587,10 +587,118 @@ describe('relay', () => {
             }
         });
         const hub = await connectHub(relay.port);
+        expect(hub.reply('ok')[0].features).toContain('hub-http');
+        expect(hub.reply('ok')[0].features).toContain('hub-http-stream');
         hub.send({ t: 'http', id: 3, tag: d.tag, method: 'GET', path: '/lan/sessions' });
         await until(() => hub.reply('http-res', 3).length === 1);
         expect(hub.reply('http-res', 3)[0]).toMatchObject({ status: 200 });
         expect(JSON.parse(Buffer.from(hub.reply('http-res', 3)[0].body, 'base64').toString())).toEqual({ path: '/lan/sessions' });
+        const forwarded = d.frames.find((f) => f.t === 'http');
+        expect(forwarded.headers['x-happy-forwarded-path']).toBe(`/r/${d.tag}/lan/sessions`);
+    });
+
+    it('multiplexes a streaming response over the hub with credit and abort', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const opens: any[] = [];
+        const credits: any[] = [];
+        const aborts: any[] = [];
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                opens.push(msg);
+                if (msg.path.includes('/s1/')) {
+                    d.ws.send(JSON.stringify({
+                        t: 'shttp-head', id: msg.id, status: 200,
+                        headers: { 'content-type': 'text/event-stream' },
+                    }));
+                    d.ws.send(JSON.stringify({
+                        t: 'shttp-data', id: msg.id,
+                        d: Buffer.from('first\n').toString('base64'),
+                    }));
+                }
+            } else if (msg.t === 'shttp-credit') {
+                credits.push(msg);
+            } else if (msg.t === 'shttp-abort') {
+                aborts.push(msg);
+            }
+        });
+        const hub = await connectHub(relay.port);
+        hub.send({
+            t: 'stream-open', id: 9, tag: d.tag, method: 'GET',
+            path: '/agentwire/v1/sessions/s1/events?x=1',
+            headers: { accept: 'text/event-stream', authorization: 'Bearer tok' },
+            credit: 8,
+        });
+        await until(() => hub.reply('stream-head', 9).length === 1 && hub.reply('stream-data', 9).length === 1);
+        expect(opens[0]).toMatchObject({
+            path: '/agentwire/v1/sessions/s1/events?x=1',
+            credit: 8,
+            method: 'GET',
+        });
+        expect(opens[0].headers['x-happy-forwarded-path']).toBe(`/r/${d.tag}/agentwire/v1/sessions/s1/events`);
+        expect(opens[0].headers.authorization).toBe('Bearer tok');
+        expect(Buffer.from(hub.reply('stream-data', 9)[0].d, 'base64').toString()).toBe('first\n');
+
+        hub.send({ t: 'stream-credit', id: 9, n: 6 });
+        await until(() => credits.length === 1);
+        expect(credits[0]).toMatchObject({ id: opens[0].id, n: 6 });
+
+        d.ws.send(JSON.stringify({ t: 'shttp-end', id: opens[0].id }));
+        await until(() => hub.reply('stream-end', 9).length === 1);
+
+        hub.send({
+            t: 'stream-open', id: 10, tag: d.tag, method: 'GET',
+            path: '/agentwire/v1/sessions/s2/events',
+        });
+        await until(() => opens.length === 2);
+        hub.send({ t: 'stream-abort', id: 10, reason: 'test abort' });
+        await until(() => aborts.length === 1);
+        expect(aborts[0].id).toBe(opens[1].id);
+    });
+
+    it('rejects unsupported hub streams and aborts them when the hub disconnects', async () => {
+        relay = startRelay({ port: 0 });
+        const old = await connectDaemon(relay.port);
+        const modern = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => old.frames.some((f) => f.t === 'ok') && modern.frames.some((f) => f.t === 'ok'));
+        const hub = await connectHub(relay.port);
+
+        hub.send({ t: 'stream-open', id: 1, tag: old.tag, path: '/agentwire/v1/sessions/s1/events' });
+        await until(() => hub.reply('stream-error', 1).length === 1);
+        expect(hub.reply('stream-error', 1)[0]).toMatchObject({ status: 501 });
+
+        hub.send({ t: 'stream-open', id: 2, tag: 'f'.repeat(32), path: '/agentwire/v1/sessions/s1/events' });
+        await until(() => hub.reply('stream-error', 2).length === 1);
+        expect(hub.reply('stream-error', 2)[0]).toMatchObject({ status: 502 });
+
+        hub.send({ t: 'stream-open', id: 3, tag: modern.tag, path: '/agentwire/v1/sessions/s1/events' });
+        await until(() => modern.frames.some((f) => f.t === 'shttp-open'));
+        hub.ws.close();
+        await until(() => modern.frames.some((f) => f.t === 'shttp-abort'));
+        expect(modern.frames.find((f) => f.t === 'shttp-abort')).toMatchObject({ id: modern.frames.find((f) => f.t === 'shttp-open').id });
+    });
+
+    it('tells a hub stream when the daemon goes offline', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse', 'agent-api-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-head', id: msg.id, status: 200,
+                    headers: { 'content-type': 'text/event-stream' },
+                }));
+            }
+        });
+        const hub = await connectHub(relay.port);
+        hub.send({ t: 'stream-open', id: 4, tag: d.tag, path: '/v0/events/stream?agentId=a1' });
+        await until(() => hub.reply('stream-head', 4).length === 1);
+        d.ws.close();
+        await until(() => hub.reply('stream-error', 4).length === 1);
+        expect(hub.reply('stream-error', 4)[0]).toMatchObject({ message: 'offline' });
     });
 
     it('says a machine is offline instead of hanging the stream', async () => {

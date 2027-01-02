@@ -85,6 +85,42 @@ describe('fetchSessionProfileMeta', () => {
         });
     });
 
+    it('recovers the newest Smart Profile group and tier from message meta', async () => {
+        state.entries = [
+            entry('old', { profileId: 'profile-old', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'old' } }),
+            entry('smart', { smartProfileId: 'group-1', model: 'opus' }),
+        ];
+        expect(await fetchSessionProfileMeta('session', 'site', 'tag')).toMatchObject({
+            smartProfileId: 'group-1',
+            smartProfileTier: 'opus',
+        });
+    });
+
+    it('keeps the Smart Profile selection when refreshing the vault environment', () => {
+        const recovered = recoverProfileWithVault(
+            {
+                profileId: 'profile-1',
+                smartProfileId: 'group-1',
+                smartProfileTier: 'opus',
+                environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'old' },
+            },
+            () => ({
+                id: 'profile-1',
+                name: 'Profile One',
+                environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'new' },
+            }),
+        );
+        expect(recovered).toMatchObject({
+            profileId: 'profile-1',
+            smartProfileId: 'group-1',
+            smartProfileTier: 'opus',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'new',
+                HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+            },
+        });
+    });
+
     it('prefers the current vault profile environment when recovering a session for restart', () => {
         const lookedUp: string[] = [];
         const recovered = recoverProfileWithVault(

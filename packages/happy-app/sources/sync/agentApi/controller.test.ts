@@ -616,4 +616,98 @@ describe('AgentApiSessions', () => {
             overrideHotWindowStore(null);
         }
     });
+
+    it('sends through a target before any snapshot exists and walks its ordered addresses', async () => {
+        class MemoryStore implements HotWindowStore {
+            readonly data = new Map<string, string>();
+            getString(key: string): string | undefined { return this.data.get(key); }
+            set(key: string, value: string): void { this.data.set(key, value); }
+            delete(key: string): void { this.data.delete(key); }
+            getAllKeys(): string[] { return [...this.data.keys()]; }
+        }
+        overrideHotWindowStore(new MemoryStore());
+        clearAllAgentApiCache();
+        const LAN = 'http://10.0.0.2:55673';
+        const RELAY = 'https://relay.example/r/' + 'a'.repeat(32);
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push(String(url));
+            if (String(url).startsWith(LAN)) throw new Error('connection refused');
+            if (String(url).endsWith('/send')) {
+                const body = JSON.parse(String(init?.body)) as { id: string };
+                return new Response(JSON.stringify({
+                    message: {
+                        id: body.id,
+                        role: 'user',
+                        createdAt: 10,
+                        metadata: {},
+                        content: [{ type: 'text', text: 'hello' }],
+                        status: 'accepted',
+                        delivery: 'steer',
+                        mode,
+                        runId: 'run-1',
+                    },
+                    cursor: '2',
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }) as unknown as AgentApiFetch;
+        const sessions = new AgentApiSessions({
+            fetchImpl,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+        });
+        const results: Array<{ baseUrl: string; ok: boolean }> = [];
+        const targetWithEndpoints = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: LAN,
+            sendEndpoints: [
+                { baseUrl: LAN, route: 'lan', onResult: (ok: boolean) => results.push({ baseUrl: LAN, ok }) },
+                { baseUrl: RELAY, route: 'relay', onResult: (ok: boolean) => results.push({ baseUrl: RELAY, ok }) },
+            ],
+            machineKey: new Uint8Array(32),
+        };
+        try {
+            expect(sessions.getState('agent-1')).toBeUndefined();
+            await sessions.send('agent-1', { id: 'local-1', text: 'hello', delivery: 'steer', mode }, targetWithEndpoints);
+            expect(calls).toEqual([`${LAN}/v0/agents/agent-1/send`, `${RELAY}/v0/agents/agent-1/send`]);
+            expect(results).toEqual([{ baseUrl: LAN, ok: false }, { baseUrl: RELAY, ok: true }]);
+            expect(sessions.getState('agent-1')?.pending[0]?.localSend).toBeUndefined();
+        } finally {
+            sessions.closeAll('done');
+            clearAllAgentApiCache();
+            overrideHotWindowStore(null);
+        }
+    });
+
+    it('records a failed pending bubble without a stored snapshot when no daemon address exists', async () => {
+        class MemoryStore implements HotWindowStore {
+            readonly data = new Map<string, string>();
+            getString(key: string): string | undefined { return this.data.get(key); }
+            set(key: string, value: string): void { this.data.set(key, value); }
+            delete(key: string): void { this.data.delete(key); }
+            getAllKeys(): string[] { return [...this.data.keys()]; }
+        }
+        overrideHotWindowStore(new MemoryStore());
+        clearAllAgentApiCache();
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn(async () => new Response('{}', { status: 404 })) as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+        });
+        try {
+            await expect(sessions.send('agent-2', { id: 'local-2', text: 'hello' }, null, 'No daemon address for the Happy Harness Agent API (channel=server)'))
+                .rejects.toMatchObject({ code: 'network' });
+            expect((sessions.getState('agent-2')?.pending[0] as AgentApiPendingMessage | undefined)?.localSend).toMatchObject({
+                status: 'failed',
+                error: 'No daemon address for the Happy Harness Agent API (channel=server)',
+            });
+        } finally {
+            sessions.closeAll('done');
+            clearAllAgentApiCache();
+            overrideHotWindowStore(null);
+        }
+    });
 });

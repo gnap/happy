@@ -36,6 +36,14 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
         if (state.modules.sshAgent) {
             console.log(`  ssh-agent: ${state.modules.sshAgent.socketPath} (${state.modules.sshAgent.fingerprint})`);
         }
+        if (state.modules.cliProxy) {
+            const cliProxy = state.modules.cliProxy;
+            console.log(`  cli-proxy: ${cliProxy.state}${cliProxy.enabled ? '' : ' (disabled)'}`
+                + ` ${cliProxy.baseUrl}`
+                + `${cliProxy.pid ? ` pid ${cliProxy.pid}` : ''}`
+                + ` (${cliProxy.apiKeyCount} key${cliProxy.apiKeyCount === 1 ? '' : 's'})`
+                + `${cliProxy.lastError ? ` — ${cliProxy.lastError}` : ''}`);
+        }
         for (const [name, error] of Object.entries(state.moduleErrors ?? {})) {
             if (error) console.log(`  ${chalk.red(name)}: ${error}`);
         }
@@ -100,7 +108,7 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
     }
 
     console.log(`
-${chalk.bold('happy services')} - local bridge + memory service
+${chalk.bold('happy services')} - independent local services (bridge, memory, proxy, ssh-agent, CLI proxy)
 
 ${chalk.bold('Usage:')}
   happy services status [--json]  Show local services status

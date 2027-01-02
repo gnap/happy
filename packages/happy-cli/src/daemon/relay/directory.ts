@@ -57,6 +57,9 @@ export type DirectorySession = Pick<
   // Whether the session requires the user's desktop session, and whether one is available now.
   // Small, and what lets a directory-only reader draw the requirement instead of losing it.
   | 'desktop'
+  // The unified requirement/availability/activation comparison. Small; absent for sessions with
+  // no declared requirements.
+  | 'capabilities'
 >;
 
 /**
@@ -85,6 +88,7 @@ export function directoryRows(summaries: readonly LanSessionSummary[]): Director
       ...(summary.desiredLifecycle === undefined ? {} : { desiredLifecycle: summary.desiredLifecycle }),
       ...(summary.divergence === undefined ? {} : { divergence: summary.divergence }),
       ...(summary.desktop === undefined ? {} : { desktop: summary.desktop }),
+      ...(summary.capabilities === undefined ? {} : { capabilities: summary.capabilities }),
     });
   }
   return rows;

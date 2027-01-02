@@ -3,6 +3,16 @@
 This is the runbook. `macos-daemon-launchd.md` next to it records *why* macOS uses a LaunchDaemon
 instead of `SMAppService`; this file explains what to install, in what order, and how to check it.
 
+The optional CLI proxy machine service is a separate deployment and is not required by the daemon.
+Its operator runbook is [`cli-proxy-deployment.md`](cli-proxy-deployment.md), with the design record
+in [`plans/cli-proxy-deployment.md`](plans/cli-proxy-deployment.md).
+
+Local bridge, memory, route/session proxy, SSH agent, and CLI proxy run in the **independent local
+services process** (`happy services serve`), installed as `com.happy-cli.services` (macOS
+LaunchDaemon/Agent) or `happy-services.service` (Linux user systemd). Manage that unit with
+`happy services install/status/start/stop/restart`; daemon restarts and deployments do not stop or
+replace it.
+
 The daemon is the part of the CLI that stays running when no terminal is open. The App talks to a
 machine through it: it spawns sessions on request, serves the LAN/relay control surface, and keeps
 the machine's record on the server up to date. Sessions are child processes of the daemon, but they
@@ -51,12 +61,13 @@ kill inside the unit does not stop the daemon).
 
 ## Installing, macOS (LaunchDaemon)
 
-> **Exception: the development host.** `gnap`'s Mac deliberately keeps the daemon as a **LaunchAgent**
-> in `gui/501`, not a LaunchDaemon. It is the machine this branch is built and restarted on many times
-> a day, and an agent restarts with `launchctl kickstart -k gui/501/com.happy-cli.daemon` — or a plain
-> `kill <pid>` — with no sudo involved. Every other Mac takes the LaunchDaemon below. Running the
-> installer on the development host would move it back to the system domain; don't, unless that is
-> what is wanted.
+> **Development-host note:** this runbook previously said the development host kept the daemon as a
+> LaunchAgent in `gui/501`, but the development host now runs
+> `/Library/LaunchDaemons/com.happy-cli.daemon.plist` in the system domain. Check the actual loaded
+> job (`launchctl print system/com.happy-cli.daemon` or
+> `launchctl print gui/$(id -u)/com.happy-cli.daemon`) before restarting, and never keep both a
+> LaunchAgent and a LaunchDaemon loaded with the same label. Use the LaunchDaemon installer below
+> for machines that should persist outside a login session.
 
 ```bash
 bash packages/happy-cli/scripts/install-macos-daemon.sh --dry-run   # show the plist it would install
