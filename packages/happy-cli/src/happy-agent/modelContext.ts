@@ -1,5 +1,7 @@
 import { knownModels, type Model } from '@slopus/happy-agent-base';
 
+import { GROK_MODEL_DEFINITIONS } from './modelTiers';
+
 /** Fallback context window when neither the model nor the profile declares one. */
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
 
@@ -113,6 +115,11 @@ export function contextWindowForModel(
     if (suffixWindow !== undefined) return suffixWindow;
     const knownWindow = knownModelFor(model, options.models)?.contextWindow;
     if (knownWindow !== undefined && knownWindow > 0) return knownWindow;
+    // Grok 4.7/4.6 are absent from the base catalog but share the 500k Grok context; the
+    // curated map also keeps the base model windows in one place when the package lags.
+    const grokTail = modelBaseName(model ?? '').toLowerCase().split('/').pop();
+    const grokWindow = grokTail ? GROK_MODEL_DEFINITIONS[grokTail]?.contextWindow : undefined;
+    if (grokWindow !== undefined && grokWindow > 0) return grokWindow;
     // GLM 5.3 is published with a 1M window even when the profile names it without the
     // `[1m]` opt-in suffix (the provider reports 1M in modelUsage for both spellings).
     if (isGlm53Model(model)) return GLM_53_CONTEXT_WINDOW_TOKENS;

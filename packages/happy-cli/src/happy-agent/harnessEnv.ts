@@ -8,6 +8,7 @@ import {
     CodexProvider,
     GrokApiKeyCredential,
     GrokProvider,
+    GrokSessionCredential,
     OpenAICompatibleProvider,
     loadCodexCredential,
     resolveClaudeCodeExecutablePath,
@@ -19,9 +20,26 @@ import {
     type SessionReasoningEffort,
 } from '@slopus/happy-providers';
 import type { AgentModel } from '@slopus/happy-agent-base';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 import { ensureFreshCodexAuth } from '@/codex/codexAuthStore';
+import {
+    ensureFreshGrokAuth,
+    materializeGrokAuthForSession,
+} from '@/agent/acp/grokAuthStore';
+import {
+    GROK_OAUTH_SCOPE,
+    grokAuthFilePath,
+    profileGrokHomeDir,
+    readGrokAuthRecordFile,
+    readProfileGrokAuth,
+    readProfileGrokAuthAccountId,
+    writeGrokAuthRecordFile,
+    type GrokAuthRecord,
+} from '@/agent/acp/profileGrokAuth';
 import { isProfileManagedEnvKey } from '@/utils/profileEnv';
 import {
     CLAUDE_MODEL_OPTIONS,
@@ -33,6 +51,7 @@ import {
     codexDefaultModelCode,
     codexModelForEnv,
     codexModelOptionsForApp,
+    grokModelDefinition,
     grokModelOptions,
     type HappyModelOption,
 } from './modelTiers';
@@ -232,10 +251,98 @@ async function loadCodexProfileCredential(
     return null;
 }
 
-async function loadGrokCredential(env: NodeJS.ProcessEnv): Promise<GrokApiKeyCredential | null> {
+function hasLocalGrokLogin(env: NodeJS.ProcessEnv): boolean {
+    const grokHome = nonEmpty(env.GROK_HOME);
+    const home = nonEmpty(env.HOME) ?? homedir();
+    const path = grokHome ? join(grokHome, 'auth.json') : join(home, '.grok', 'auth.json');
+    return readGrokAuthRecordFile(path) !== null;
+}
+
+function grokAuthRuntimeOptions(
+    env: NodeJS.ProcessEnv,
+    options?: HappyHarnessRuntimeOptions,
+) {
+    return {
+        ...(options?.relayUrl !== undefined ? { relayUrl: options.relayUrl } : {}),
+        ...(options?.machineKey !== undefined ? { machineKey: options.machineKey } : {}),
+        ...(options?.accountSigningPublicKey !== undefined
+            ? { accountSigningPublicKey: options.accountSigningPublicKey }
+            : {}),
+        ...(nonEmpty(env.HAPPY_PROXY_ROUTE) ? { routeName: nonEmpty(env.HAPPY_PROXY_ROUTE) } : {}),
+    };
+}
+
+async function loadGrokCredential(
+    env: NodeJS.ProcessEnv,
+    options?: HappyHarnessRuntimeOptions,
+): Promise<GrokApiKeyCredential | GrokSessionCredential | null> {
+    const accountId = readProfileGrokAuthAccountId(env);
+    if (accountId) {
+        if (!options?.happyHomeDir || !options.sessionKey) return null;
+        let record: GrokAuthRecord | undefined;
+        try {
+            const ensured = await ensureFreshGrokAuth({
+                accountId,
+                happyHomeDir: options.happyHomeDir,
+                ...grokAuthRuntimeOptions(env, options),
+            });
+            record = ensured.record;
+        } catch (error) {
+            record = readGrokAuthRecordFile(grokAuthFilePath(options.happyHomeDir, accountId)) ?? undefined;
+            if (!record) {
+                throw new Error(
+                    `Grok account login is unavailable: ${error instanceof Error ? error.message : String(error)}. Sign in again in the profile editor.`,
+                );
+            }
+        }
+        const materialized = materializeGrokAuthForSession({
+            accountId,
+            happyHomeDir: options.happyHomeDir,
+            sessionKey: options.sessionKey,
+            record,
+            ...grokAuthRuntimeOptions(env, options),
+        });
+        const credential = await GrokSessionCredential.tryLoad({
+            env: { ...env, GROK_HOME: materialized.grokHome },
+        });
+        if (!credential) {
+            throw new Error('Grok account login could not be loaded; sign in again in the profile editor.');
+        }
+        return credential;
+    }
+
+    // Legacy inline snapshot (mixed-build rollout): materialise it into a session GROK_HOME.
+    const inline = readProfileGrokAuth(env);
+    if (inline) {
+        if (options?.happyHomeDir && options.sessionKey) {
+            try {
+                const parsed = JSON.parse(inline.authJson) as Record<string, unknown>;
+                const candidate = parsed[GROK_OAUTH_SCOPE];
+                if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+                    const record = candidate as GrokAuthRecord;
+                    const grokHome = profileGrokHomeDir(options.happyHomeDir, `${options.sessionKey}-grok-inline`);
+                    writeGrokAuthRecordFile(join(grokHome, 'auth.json'), record);
+                    const credential = await GrokSessionCredential.tryLoad({
+                        env: { ...env, GROK_HOME: grokHome },
+                    });
+                    if (credential) return credential;
+                }
+            } catch {
+                // Fall through to the API-key/local-login paths.
+            }
+        }
+    }
+
     const apiKey = nonEmpty(env.XAI_API_KEY) ?? nonEmpty(env.GROK_API_KEY);
-    if (!apiKey) return null;
-    return await GrokApiKeyCredential.tryLoad({ apiKey });
+    if (apiKey) {
+        return await GrokApiKeyCredential.tryLoad({ apiKey });
+    }
+    // No explicit API key or account reference: a manual `grok login` on this machine still works.
+    if (nonEmpty(env.GROK_HOME) || hasLocalGrokLogin(env)) {
+        const credential = await GrokSessionCredential.tryLoad({ env });
+        if (credential) return credential;
+    }
+    return null;
 }
 
 function makeModel(
@@ -255,6 +362,22 @@ function makeModel(
 function makeCatalog(models: readonly string[]): AgentModel[] {
     const unique = [...new Set(models.filter((model) => model.trim().length > 0))];
     return unique.map((model) => makeModel(model));
+}
+
+function makeGrokModel(model: string): AgentModel {
+    const definition = grokModelDefinition(model);
+    return {
+        providerId: HAPPY_AGENT_PROVIDER_ID,
+        id: model,
+        name: definition.name,
+        effortLevels: definition.effortLevels,
+        defaultEffort: definition.defaultEffort,
+    };
+}
+
+function makeGrokCatalog(defaultModel: string): AgentModel[] {
+    const unique = [...new Set([defaultModel, ...GROK_MODEL_IDS].filter((model) => model.trim().length > 0))];
+    return unique.map((model) => makeGrokModel(model));
 }
 
 function parseInputTypes(value: string | undefined): readonly ProviderModality[] {
@@ -539,7 +662,7 @@ export async function resolveHappyHarnessRuntime(
     }
 
     if (wantsGrok) {
-        const credential = await loadGrokCredential(env);
+        const credential = await loadGrokCredential(env, options);
         if (credential) {
             const model = nonEmpty(env.GROK_MODEL)
                 ?? nonEmpty(env.XAI_MODEL)
@@ -550,16 +673,17 @@ export async function resolveHappyHarnessRuntime(
                 model,
                 ...(endpoint ? { endpoint } : {}),
             });
+            const modelOptions = grokModelOptions(model);
             return {
                 kind: 'grok',
                 provider,
                 model,
                 modelName: displayModelName(model),
-                models: makeCatalog([model, ...GROK_MODEL_IDS]),
-                modelOptions: grokModelOptions(model),
+                models: makeGrokCatalog(model),
+                modelOptions,
                 defaultModelCode: model,
                 env,
-                defaultEffort: DEFAULT_EFFORT,
+                defaultEffort: grokModelDefinition(model).defaultEffort,
             };
         }
     }
@@ -688,7 +812,7 @@ export async function resolveHappyHarnessCatalogRuntime(
             model,
             modelOptions: grokModelOptions(model),
             defaultModelCode: model,
-            defaultEffort: DEFAULT_EFFORT,
+            defaultEffort: grokModelDefinition(model).defaultEffort,
             env,
         };
     }
@@ -785,10 +909,14 @@ export async function detectHappyHarnessEnvSupport(
     }
 
     if (hasEnvFamily(env, ['XAI_', 'GROK_'])) {
-        if (nonEmpty(env.XAI_API_KEY) || nonEmpty(env.GROK_API_KEY)) {
+        if (readProfileGrokAuthAccountId(env)
+            || readProfileGrokAuth(env)
+            || nonEmpty(env.XAI_API_KEY)
+            || nonEmpty(env.GROK_API_KEY)
+            || hasLocalGrokLogin(env)) {
             return { supported: true, kind: 'grok' };
         }
-        failures.push('Grok profile is missing XAI_API_KEY (or GROK_API_KEY).');
+        failures.push('Grok profile has no credential: sign in to Grok in the profile editor, or set XAI_API_KEY / GROK_API_KEY.');
     }
 
     if (nonEmpty(env.DEEPSEEK_API_KEY) || nonEmpty(env.DEEPSEEK_AUTH_TOKEN)) {

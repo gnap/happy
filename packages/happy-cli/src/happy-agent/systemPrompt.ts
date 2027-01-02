@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import type { AgentPermissionMode } from '@slopus/happy-agent-base';
-import type { ProviderModelCompatibilityType, SessionSystemMessage } from '@slopus/happy-providers';
+import { grok_4_5_system_prompt, type ProviderModelCompatibilityType, type SessionSystemMessage } from '@slopus/happy-providers';
 import type { SandboxConfig } from '@/persistence';
 
 const HAPPY_AGENT_IDENTITY = 'You are Happy Agent, built by Happy';
@@ -146,6 +146,7 @@ function leanPromptForKind(providerKind: ProviderModelCompatibilityType | undefi
     if (providerKind === 'openai_compatible') return GLM_LEAN_PROMPT;
     if (providerKind === 'claude' || providerKind === 'bedrock') return CLAUDE_PROMPT;
     if (providerKind === 'codex') return CODEX_PROMPT;
+    if (providerKind === 'grok') return grok_4_5_system_prompt;
     return SIMPLE_PROMPT;
 }
 
@@ -205,7 +206,8 @@ function sandboxSection(sandbox: SandboxConfig, workspacePath: string): string {
     return lines.join('\n');
 }
 
-function sessionSection(): string {
+function sessionSection(providerKind?: ProviderModelCompatibilityType): string {
+    const todoTool = providerKind === 'grok' ? 'todo_write' : 'TodoWrite';
     return [
         '# Happy session',
         '- The session is visible in Happy; keep your responses useful to the person following along.',
@@ -214,7 +216,7 @@ function sessionSection(): string {
         '- Use web_search for current information and web_fetch to read a public page; cite source URLs in your answer.',
         '- Use present_files to show local images, videos, audio or documents inline instead of only naming paths.',
         '- Use show_page for a live page worth opening, and gen_ui for an already-compiled genuiRender: 1 document.',
-        '- Use TodoWrite for multi-step work so the task list stays current.',
+        `- Use ${todoTool} for multi-step work so the task list stays current.`,
         '- Use create_artifact for a durable markdown report, plan or document the person should open separately.',
     ].join('\n');
 }
@@ -541,7 +543,7 @@ export async function buildHappyHarnessSystemPrompt(options: HappyHarnessSystemP
         leanPromptForKind(options.providerKind).replaceAll('{{identity}}', HAPPY_AGENT_IDENTITY),
         await environmentSection(options),
         permissionSection(options.permissionMode, options.sandbox, options.workspacePath),
-        sessionSection(),
+        sessionSection(options.providerKind),
         ...(skillCopy ? [skillCopy] : []),
         ...agentsMdSections(snapshot),
     ];

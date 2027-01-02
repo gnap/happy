@@ -142,6 +142,39 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(runtime.provider).toBeInstanceOf(GrokProvider);
         expect(runtime.model).toBe('grok-4.6');
         expect(runtime.models.map((model) => model.id)).toContain('grok-4.5');
+        expect(runtime.models.find((model) => model.id === 'grok-4.6')).toMatchObject({
+            name: 'Grok 4.6',
+            effortLevels: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'medium',
+        });
+        expect(runtime.models.find((model) => model.id === 'grok-build')).toMatchObject({
+            name: 'Grok Build',
+            effortLevels: ['high'],
+            defaultEffort: 'high',
+        });
+        expect(runtime.models.find((model) => model.id === 'grok-composer-2.5-fast')).toMatchObject({
+            name: 'Composer 2.5',
+            effortLevels: ['off'],
+            defaultEffort: 'off',
+        });
+        expect(runtime.models.find((model) => model.id === 'grok-4.5')).toMatchObject({
+            name: 'Grok 4.5',
+            effortLevels: ['low', 'medium', 'high'],
+            defaultEffort: 'high',
+        });
+        expect(runtime.defaultEffort).toBe('medium');
+        expect(runtime.modelOptions.find((option) => option.code === 'grok-4.6')).toMatchObject({
+            name: 'Grok 4.6',
+            effortLevels: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'medium',
+        });
+    });
+
+    it('uses the default Grok model metadata for its effort', async () => {
+        const runtime = await resolveHappyHarnessRuntime({ XAI_API_KEY: 'xai-key' });
+        expect(runtime.model).toBe('grok-4.5');
+        expect(runtime.defaultEffort).toBe('high');
+        expect(runtime.models[0]).toMatchObject({ id: 'grok-4.5', name: 'Grok 4.5', defaultEffort: 'high' });
     });
 
     it('builds an OpenAI-compatible provider for Together AI profile env', async () => {

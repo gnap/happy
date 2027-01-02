@@ -86,7 +86,7 @@ function isFiniteNumber(value: unknown): value is number {
 function parseProviderUsageEntry(value: unknown): ProviderUsageEntry | null {
     if (!isRecord(value)) return null;
     if (typeof value.providerId !== 'string' || value.providerId.length === 0) return null;
-    if (value.harness !== 'claude' && value.harness !== 'codex' && value.harness !== 'agy') return null;
+    if (value.harness !== 'claude' && value.harness !== 'codex' && value.harness !== 'agy' && value.harness !== 'grok') return null;
     if (!Array.isArray(value.windows) || !isFiniteNumber(value.refreshedAt)) return null;
     if (value.profileId !== undefined && typeof value.profileId !== 'string') return null;
     if (value.planName !== undefined && typeof value.planName !== 'string') return null;

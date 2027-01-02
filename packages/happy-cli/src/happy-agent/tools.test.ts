@@ -486,7 +486,55 @@ describe('Happy harness tools', () => {
         expect(happyHarnessToolSurface('claude')).toBe('claude');
         expect(happyHarnessToolSurface('openai_compatible')).toBe('claude');
         expect(happyHarnessToolSurface('codex')).toBe('codex');
-        expect(happyHarnessToolSurface('grok')).toBe('legacy');
+        expect(happyHarnessToolSurface('grok')).toBe('grok');
+    });
+
+    it('exposes the Grok-native tool surface with server search and shared executors', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools({ surface: 'grok' });
+        expect(tools.map((tool) => tool.name)).toEqual([
+            'run_terminal_command',
+            'read_file',
+            'search_replace',
+            'list_dir',
+            'grep',
+            'write',
+            'get_command_or_subagent_output',
+            'kill_command_or_subagent',
+            'web_search',
+            'x_search',
+        ]);
+        expect(toolNamed(tools, 'web_search').server).toEqual({ type: 'web_search' });
+        expect(toolNamed(tools, 'x_search').server).toEqual({ type: 'x_search' });
+
+        await run(toolNamed(tools, 'write'), ctx, { file_path: 'src/grok.ts', content: 'const value = 1;\n// needle\n' });
+        expect(await readFile(join(root, 'src/grok.ts'), 'utf8')).toContain('needle');
+        const read = await run(toolNamed(tools, 'read_file'), ctx, { target_file: 'src/grok.ts' }) as {
+            content: string;
+        };
+        expect(read.content).toContain('// needle');
+        const replaced = await run(toolNamed(tools, 'search_replace'), ctx, {
+            file_path: 'src/grok.ts',
+            old_string: 'value = 1',
+            new_string: 'value = 2',
+        }) as { replacements: number };
+        expect(replaced.replacements).toBe(1);
+        const listed = await run(toolNamed(tools, 'list_dir'), ctx, { target_directory: 'src' }) as {
+            entries: string[];
+        };
+        expect(listed.entries).toContain('grok.ts');
+        const searched = await run(toolNamed(tools, 'grep'), ctx, { pattern: 'value = \\d', path: 'src' }) as {
+            matches: string[];
+        };
+        expect(searched.matches.join('\n')).toContain('grok.ts');
+        const terminal = await run(toolNamed(tools, 'run_terminal_command'), ctx, {
+            command: 'printf grok-ok',
+            description: 'Print a marker',
+            timeout: 2000,
+        }) as { stdout: string; exit_code: number };
+        expect(terminal.exit_code).toBe(0);
+        expect(terminal.stdout).toContain('grok-ok');
     });
 
     it('exposes the Codex-native tool surface with exec sessions and patch grammar', async () => {

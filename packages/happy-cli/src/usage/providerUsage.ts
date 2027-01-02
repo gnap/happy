@@ -33,13 +33,15 @@ import {
     readAgyAuthAccountToken,
     syncAgyAuthFileToAccount,
 } from '@/agent/acp/agyAuthStore';
+import { ensureFreshGrokAuth, materializeGrokAuthForSession, syncGrokAuthFileToAccount } from '@/agent/acp/grokAuthStore';
+import { readProfileGrokAuthAccountId } from '@/agent/acp/profileGrokAuth';
 import { resolveAntigravityPath } from '@/agent/acp/acpAgentConfig';
 import { loadLocalRoutes } from '@/daemon/proxy/routes';
 import { configuration } from '@/configuration';
-import { fetchClaudeProviderUsage, type ProviderUsage as HappyProviderUsage } from '@slopus/happy-providers';
+import { fetchClaudeProviderUsage, fetchGrokProviderUsage, type ProviderUsage as HappyProviderUsage } from '@slopus/happy-providers';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
-export type ProviderHarness = 'codex' | 'agy' | 'claude';
+export type ProviderHarness = 'codex' | 'agy' | 'claude' | 'grok';
 
 export type ProviderUsageWindowKind = 'session' | 'week' | 'month' | 'other';
 
@@ -521,7 +523,7 @@ function normalizeProfileList(request: ProviderUsageRequest | null | undefined):
     for (const item of raw.slice(0, MAX_PROFILES)) {
         if (!item || typeof item !== 'object') continue;
         const record = item as Record<string, unknown>;
-        if (record.harness !== 'codex' && record.harness !== 'agy' && record.harness !== 'claude') continue;
+        if (record.harness !== 'codex' && record.harness !== 'agy' && record.harness !== 'claude' && record.harness !== 'grok') continue;
         if (typeof record.profileId !== 'string' || record.profileId.length === 0 || record.profileId.length > 128) continue;
         const rawEnv = record.environmentVariables;
         if (!rawEnv || typeof rawEnv !== 'object' || Array.isArray(rawEnv)) continue;
@@ -1378,19 +1380,52 @@ function codexLiveWindows(usage: HappyProviderUsage, refreshedAt: number): Provi
     return windows;
 }
 
+function grokWindows(usage: HappyProviderUsage, refreshedAt: number): ProviderUsageWindow[] {
+    const windows: ProviderUsageWindow[] = [];
+    const add = (
+        id: string,
+        kind: ProviderUsageWindowKind,
+        window: HappyProviderUsage['windows']['fiveHour'] | undefined,
+    ) => {
+        if (!window) return;
+        const capturedAt = typeof window.capturedAt === 'number' && Number.isFinite(window.capturedAt)
+            ? window.capturedAt
+            : refreshedAt;
+        windows.push({
+            id,
+            kind,
+            usedPercent: clampPercent(window.usedPercent),
+            ...(typeof window.resetsAt === 'number' && Number.isFinite(window.resetsAt)
+                ? { resetsAt: Math.round(window.resetsAt) }
+                : {}),
+            ...(typeof window.durationMs === 'number' && window.durationMs > 0
+                ? { windowDurationMins: Math.round(window.durationMs / 60_000) }
+                : {}),
+            capturedAt,
+        });
+    };
+    add('five-hour', 'session', usage.windows.fiveHour);
+    add('weekly', 'week', usage.windows.weekly);
+    add('monthly', 'month', usage.windows.monthly);
+    return windows;
+}
+
 function providerUsageEntryFromHappyUsage(
     profile: Pick<ProviderUsageProfile, 'profileId' | 'harness'>,
     rawUsage: unknown,
 ): ProviderUsageEntry | null {
-    if (profile.harness !== 'claude' && profile.harness !== 'codex') return null;
+    if (profile.harness !== 'claude' && profile.harness !== 'codex' && profile.harness !== 'grok') return null;
     const usage = sanitizeHappyProviderUsage(rawUsage);
     if (!usage) return null;
     if (profile.harness === 'claude' && usage.vendor !== 'claude') return null;
     if (profile.harness === 'codex' && usage.vendor !== 'codex') return null;
+    if (profile.harness === 'grok' && usage.vendor !== 'grok') return null;
     const refreshedAt = usage.capturedAt;
     const windows = profile.harness === 'claude'
         ? claudeWindows(usage, refreshedAt)
-        : codexLiveWindows(usage, refreshedAt);
+        : profile.harness === 'grok'
+            ? grokWindows(usage, refreshedAt)
+            : codexLiveWindows(usage, refreshedAt);
     if (windows.length === 0) return null;
     const credits = creditsFromHappyUsage(usage.credits);
     return {
@@ -1418,7 +1453,7 @@ export function observeProviderUsage(
     if (!observation || typeof observation !== 'object') return null;
     const profileId = typeof observation.profileId === 'string' ? observation.profileId.trim() : '';
     if (profileId.length === 0 || profileId.length > 128) return null;
-    if (observation.harness !== 'claude' && observation.harness !== 'codex') return null;
+    if (observation.harness !== 'claude' && observation.harness !== 'codex' && observation.harness !== 'grok') return null;
     const profile: ProviderUsageProfile = {
         profileId,
         harness: observation.harness,
@@ -1481,6 +1516,87 @@ async function fetchClaudeSubscriptionUsage(
     return providerUsageEntryFromHappyUsage(profile, usage);
 }
 
+async function fetchGrokSubscriptionUsage(
+    profile: ProviderUsageProfile,
+    context: ProviderUsageContext,
+): Promise<ProviderUsageEntry | null> {
+    const sourceEnv = context.env ?? process.env;
+    const expanded = expandedProfileEnv(profile.environmentVariables, sourceEnv);
+    const accountId = readProfileGrokAuthAccountId(expanded);
+    const inProductAuth = (expanded.XAI_API_KEY ?? '').trim() || (expanded.GROK_API_KEY ?? '').trim();
+    // The API-key path has no subscription plan; an explicit account reference takes precedence.
+    if (!accountId && inProductAuth) return null;
+    const childEnv = buildProviderChildEnv(expanded, baseProcessEnv(), context.happyHomeDir);
+    const routeName = (expanded.HAPPY_PROXY_ROUTE ?? '').trim();
+    if (routeName && routeName !== 'direct' && !childEnv.HTTPS_PROXY && !childEnv.https_proxy) {
+        // buildProviderChildEnv strips proxies when the named route is not served; fail closed.
+        logger.debug(`[provider-usage] grok route "${routeName}" is not served; skipping probe`);
+        return null;
+    }
+    delete childEnv.XAI_API_KEY;
+    delete childEnv.GROK_API_KEY;
+
+    if (accountId) {
+        try {
+            const ensured = await ensureFreshGrokAuth({
+                accountId,
+                happyHomeDir: context.happyHomeDir,
+                relayUrl: context.relayUrl,
+                machineKey: context.machineKey,
+                accountSigningPublicKey: context.accountSigningPublicKey,
+                ...(routeName ? { routeName } : {}),
+            });
+            const relayOptions = {
+                ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
+                ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
+                ...(context.accountSigningPublicKey !== undefined
+                    ? { accountSigningPublicKey: context.accountSigningPublicKey }
+                    : {}),
+            };
+            const materialized = materializeGrokAuthForSession({
+                accountId,
+                happyHomeDir: context.happyHomeDir,
+                sessionKey: safeSessionKey('grok', profile.profileId),
+                record: ensured.record,
+                ...relayOptions,
+            });
+            childEnv.GROK_HOME = materialized.grokHome;
+            delete childEnv.GROK_AUTH_ACCOUNT_ID;
+            delete childEnv.GROK_AUTH_JSON;
+            delete childEnv.GROK_AUTH_SAVED_AT;
+            const proxyFetch = proxyFetchForEnv(childEnv);
+            const usage = await fetchGrokProviderUsage({
+                env: childEnv as NodeJS.ProcessEnv,
+                providerId: `grok:${profile.profileId}`,
+                timeoutMs: PROBE_TIMEOUT_MS,
+                ...(proxyFetch ? { fetch: proxyFetch } : {}),
+            });
+            materialized.stop();
+            await syncGrokAuthFileToAccount({
+                accountId,
+                happyHomeDir: context.happyHomeDir,
+                sessionKey: safeSessionKey('grok', profile.profileId),
+                ...relayOptions,
+            }).catch((error) => logger.debug('[provider-usage] grok refreshed token sync failed:', error));
+            if (!usage) return null;
+            return providerUsageEntryFromHappyUsage(profile, usage);
+        } catch (error) {
+            logger.debug('[provider-usage] grok account login unavailable:', error instanceof Error ? error.message : String(error));
+            return null;
+        }
+    }
+
+    const proxyFetch = proxyFetchForEnv(childEnv);
+    const usage = await fetchGrokProviderUsage({
+        env: childEnv as NodeJS.ProcessEnv,
+        providerId: `grok:${profile.profileId}`,
+        timeoutMs: PROBE_TIMEOUT_MS,
+        ...(proxyFetch ? { fetch: proxyFetch } : {}),
+    });
+    if (!usage) return null;
+    return providerUsageEntryFromHappyUsage(profile, usage);
+}
+
 async function fetchOneProviderUsage(
     profile: ProviderUsageProfile,
     context: ProviderUsageContext,
@@ -1494,6 +1610,9 @@ async function fetchOneProviderUsage(
         }
         if (profile.harness === 'claude') {
             return await fetchClaudeSubscriptionUsage(profile, context);
+        }
+        if (profile.harness === 'grok') {
+            return await fetchGrokSubscriptionUsage(profile, context);
         }
         return null;
     } catch (error) {
@@ -1588,6 +1707,7 @@ export const __providerUsageTest = {
     codexDailyUsage,
     parseAgyUsageJson,
     agyWindows,
+    grokWindows,
     agyTokenMetadata,
     buildProviderChildEnv,
     claudeWindows,

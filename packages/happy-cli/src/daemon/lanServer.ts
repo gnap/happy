@@ -2568,7 +2568,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     }
     const agent = body?.agent === 'codex' || body?.agent === 'claude' || body?.agent === 'cursor'
       || body?.agent === 'cursor-acp' || body?.agent === 'gemini' || body?.agent === 'agy'
-      || body?.agent === 'happy-agent'
+      || body?.agent === 'grok' || body?.agent === 'happy-agent'
       ? body.agent
       : undefined;
     const profileId = typeof body?.profileId === 'string' || body?.profileId === null

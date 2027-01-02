@@ -74,7 +74,7 @@ import {
 import { HappyHarnessSessionMapper } from './sessionProtocolMapper';
 import { HappyAgentPermissionHandler } from './permissionHandler';
 import { authorizeHappyToolCall, HappyToolSessionAllowlist } from './toolPolicy';
-import { createHappyHarnessTools, happyHarnessToolSurface, type HappyHarnessToolSurface } from './tools';
+import { createGrokToolAliases, createHappyHarnessTools, happyHarnessToolSurface, type HappyHarnessToolSurface } from './tools';
 import {
     buildAgentsMdSupersedingNotice,
     buildHappyHarnessSystemPrompt,
@@ -155,6 +155,8 @@ type ChildAgentEntry = {
     modelLabel: string;
     /** Foreign harness prefix (for example `claude-code`) used to normalize follow-up model ids. */
     readonly foreignHarnessId?: string;
+    /** Actual model-id prefix, when it differs from the harness id (generic ACP grok). */
+    readonly foreignModelPrefix?: string;
     /** Context window per foreign model id, used when a follow-up switches the model. */
     readonly modelContextWindows?: Readonly<Record<string, number>>;
     /** Provider-reported serving model, once the child's response reports it. */
@@ -238,6 +240,24 @@ function autoCompactWindowForRuntimeModel(
         env: runtime.env,
         contextWindow,
     });
+}
+
+function thoughtLevelsForRuntimeModel(
+    runtime: HappyHarnessRuntimeConfig,
+    resolvedModel: string | undefined,
+): NonNullable<Metadata['thoughtLevels']> {
+    const normalize = (value: string | undefined) => (value ?? '').trim().toLowerCase().replace(/^xai\//u, '');
+    const wanted = normalize(resolvedModel);
+    const model = runtime.models.find((candidate) => {
+        const id = normalize(candidate.id);
+        return id === wanted || normalize(resolvedModel)?.endsWith(`/${id}`);
+    })
+        ?? runtime.models.find((candidate) => candidate.id === runtime.model)
+        ?? runtime.models[0];
+    return model?.effortLevels.map((effort) => ({
+        code: effort,
+        value: effortLabel(effort),
+    })) ?? [];
 }
 
 function metadataModelOptions(runtime: HappyHarnessRuntimeConfig) {
@@ -361,7 +381,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
     const forwardAccountUsage = (profileId: string | null | undefined, usage: ProviderUsage): void => {
         if (!profileId) return;
-        const harness = usage.vendor === 'claude' ? 'claude' : usage.vendor === 'codex' ? 'codex' : null;
+        const harness = usage.vendor === 'claude'
+            ? 'claude'
+            : usage.vendor === 'codex'
+                ? 'codex'
+                : usage.vendor === 'grok'
+                    ? 'grok'
+                    : null;
         if (!harness) return;
         forwardProviderUsageToDaemon({ profileId, harness, usage });
     };
@@ -403,12 +429,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         sandbox: sandboxConfig,
     });
 
-    const thoughtLevels = runtime.models[0]?.effortLevels.map((effort) => ({
-        code: effort,
-        value: effortLabel(effort),
-    })) ?? [];
     const initialModelCode = runtime.defaultModelCode;
     const initialModel = resolveHappyHarnessModel(runtime, initialModelCode);
+    const thoughtLevels = thoughtLevelsForRuntimeModel(runtime, initialModel);
     const metadata: Metadata = {
         ...baseMetadata,
         models: metadataModelOptions(runtime),
@@ -1167,6 +1190,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         legacy: createHappyHarnessTools({ sandbox: toolSandbox, processes: processRegistry }),
         claude: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'claude', processes: processRegistry }),
         codex: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'codex', processes: processRegistry }),
+        grok: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'grok', processes: processRegistry }),
     };
     // The permission mode the agent was running under before a tool call's per-call elevation
     // (auto-mode approvals run the approved call as full_access). A sub-agent spawned by that
@@ -1734,7 +1758,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             ? ` Available profiles from the daemon vault (authoritative; ignore any earlier list in this conversation): ${vaultProfileSummaries.map((profile) => `${profile.id}${profile.name && profile.name !== profile.id ? ` (${profile.name})` : ''}`).join(', ')}.`
             : '';
         return [
-            'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode).',
+            'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode, grok).',
             'The sub-agent runs independently: this call returns as soon as the task is delivered and its final output arrives later as a message. Do not wait for it; use agent_status to inspect progress or collect its result.',
             `Harnesses available with this session's credentials: ${available.join(', ')}.`,
             'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session; a profile can also unlock an external harness not listed above (for example antigravity). Without profile, Smart Profile chooses the account with the most remaining quota for that harness, falling back to this session\'s credentials.',
@@ -1823,6 +1847,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             let model: string;
             let harnessLabel: string;
             let foreignHarnessId: string | undefined;
+            let foreignModelPrefix: string | undefined;
             let childModelContextWindows: Readonly<Record<string, number>> | undefined;
             let childContextWindow: number | null = null;
             let childAutoCompactWindow: number | null = null;
@@ -1884,6 +1909,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     throw new Error(`Unknown harness "${args.harness}". Available harnesses: ${available}.`);
                 }
                 foreignHarnessId = foreign.id;
+                foreignModelPrefix = foreign.modelPrefix;
                 if (profileEnv && requestedProfileId) {
                     const signature = happyProfileSignature(profileEnv);
                     const providerIdForProfile = `${foreign.id}-profile-${profileHash}`;
@@ -1955,6 +1981,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 model: providerId,
                 modelLabel: model,
                 ...(foreignHarnessId === undefined ? {} : { foreignHarnessId }),
+                ...(foreignModelPrefix === undefined ? {} : { foreignModelPrefix }),
                 ...(childModelContextWindows === undefined ? {} : { modelContextWindows: childModelContextWindows }),
                 description,
                 taskCall,
@@ -2262,7 +2289,20 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return await permissionHandler.requestPermission(callId, toolName, input, ownerAgentId);
         },
     });
-    for (const tools of Object.values(happyToolSets)) {
+    for (const [surface, tools] of Object.entries(happyToolSets) as Array<[HappyHarnessToolSurface, AnyAgentTool[]]>) {
+        if (surface === 'grok') {
+            // Grok uses its own runtime aliases below, and its provider-owned server tools
+            // replace the local web_search client tool.
+            const grokPlatform = platformTools.filter((tool) => tool.name !== 'AskUserQuestion');
+            const grokRuntime = runtimeTools.filter((tool) => tool.name !== 'TodoWrite' && tool.name !== 'web_search');
+            tools.push(createAgentTool, agentStatusTool, readAgentHistoryTool, ...grokPlatform, ...grokRuntime, ...(mcpRuntime?.tools ?? []));
+            tools.push(...createGrokToolAliases({
+                createAgentTool,
+                runtimeTools,
+                platformTools,
+            }));
+            continue;
+        }
         tools.push(createAgentTool, agentStatusTool, readAgentHistoryTool, ...platformTools, ...runtimeTools, ...(mcpRuntime?.tools ?? []));
     }
 
@@ -2938,14 +2978,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         daemonMetadata.currentModelProviderId = currentProviderId;
         metadata.currentSmartProfileId = currentSmartProfileId;
         daemonMetadata.currentSmartProfileId = currentSmartProfileId;
-        const thoughtLevels = runtime.models[0]?.effortLevels.map((level) => ({
-            code: level,
-            value: effortLabel(level),
-        })) ?? [];
+        const thoughtLevels = thoughtLevelsForRuntimeModel(runtime, currentModel);
         const nextModels = metadataModelOptions(runtime);
         void session.updateMetadata((currentMetadata) => ({
             ...currentMetadata,
-            ...(profileIdChanged || modelOptionsChanged(currentMetadata.models, nextModels) ? {
+            ...(profileIdChanged || modelChanged || modelCodeChanged || modelOptionsChanged(currentMetadata.models, nextModels) ? {
                 models: nextModels,
                 ...(thoughtLevels.length > 0 ? { thoughtLevels } : {}),
             } : {}),
@@ -3106,9 +3143,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         const surface = happyHarnessToolSurface(runtime.kind);
         const outputHint = surface === 'claude'
             ? `Use TaskOutput(task_id="${process.id}") for the complete output.`
-            : surface === 'legacy'
-                ? `Use bash_output(task_id="${process.id}") for the complete output.`
-                : 'Use write_stdin to read any remaining output.';
+            : surface === 'grok'
+                ? `Use get_command_or_subagent_output(task_ids=["${process.id}"]) for the complete output.`
+                : surface === 'legacy'
+                    ? `Use bash_output(task_id="${process.id}") for the complete output.`
+                    : 'Use write_stdin to read any remaining output.';
         const stdout = output?.stdout?.trim() ?? '';
         const stderr = output?.stderr?.trim() ?? '';
         const combined = [
@@ -3387,9 +3426,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
         const selectedModelCode = selectHappyModelCode(runtime, message.meta?.model, currentModelCode);
         const requestedModel = resolveHappyHarnessModel(runtime, selectedModelCode);
+        const messageModelOption = runtime.models.find((candidate) => candidate.id === requestedModel)
+            ?? runtime.models.find((candidate) => candidate.id === selectedModelCode)
+            ?? runtime.models[0];
+        const messageEffortLevels = (messageModelOption?.effortLevels ?? HAPPY_AGENT_EFFORT_LEVELS).map(String);
         const requestedEffort = normalizeHappyAgentEffort(message.meta?.effort)
             ?? normalizeHappyAgentEffort(message.meta?.model)
-            ?? runtime.defaultEffort;
+            ?? (messageEffortLevels.includes(currentEffort)
+                ? currentEffort
+                : messageModelOption?.defaultEffort ?? runtime.defaultEffort);
         const permissionMode = toAgentPermissionMode(message.meta?.permissionMode);
         const configurationChanges: Array<{
             field: 'model' | 'effort' | 'permissions' | 'profile';
@@ -3447,14 +3492,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 permissionMode: currentPermissionMode ?? 'auto',
             },
         });
-        const thoughtLevels = runtime.models[0]?.effortLevels.map((effort) => ({
-            code: effort,
-            value: effortLabel(effort),
-        })) ?? [];
+        const thoughtLevels = thoughtLevelsForRuntimeModel(runtime, requestedModel);
         const nextModels = metadataModelOptions(runtime);
         void session.updateMetadata((currentMetadata) => ({
             ...currentMetadata,
-            ...(profileChanged || modelOptionsChanged(currentMetadata.models, nextModels) ? {
+            ...(profileChanged || modelChanged || modelCodeChanged || modelOptionsChanged(currentMetadata.models, nextModels) ? {
                 models: nextModels,
                 ...(thoughtLevels.length > 0 ? { thoughtLevels } : {}),
             } : {}),
@@ -3541,7 +3583,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             const requestedModel = typeof message.meta?.model === 'string' ? message.meta.model.trim() : '';
             if (requestedModel.length > 0) {
                 entry.modelLabel = entry.foreignHarnessId && !requestedModel.includes('/')
-                    ? `${entry.foreignHarnessId}/${requestedModel}`
+                    ? `${entry.foreignModelPrefix ?? entry.foreignHarnessId}/${requestedModel}`
                     : requestedModel;
             }
             const modelContextWindow = entry.modelContextWindows?.[entry.modelLabel];

@@ -121,7 +121,7 @@ export interface SpawnSessionOptions {
     directory: string;
     sessionId?: string;
     approvedNewDirectoryCreation?: boolean;
-    agent?: 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'agy' | 'happy-agent';
+    agent?: 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'agy' | 'grok' | 'happy-agent';
     /**
      * Client-minted id for one create action, repeated when the caller asks over another channel.
      *

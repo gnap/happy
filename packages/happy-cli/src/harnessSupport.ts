@@ -17,6 +17,11 @@ import {
     MIN_ANTIGRAVITY_VERSION,
     parseAntigravityVersion,
 } from '@/agent/acp/antigravityVersion';
+import {
+    grokVersionIsSupported,
+    MIN_GROK_VERSION,
+    parseGrokVersion,
+} from '@/agent/acp/grokVersion';
 import { configuration } from '@/configuration';
 import { detectHappyHarnessEnvSupport } from '@/happy-agent/harnessEnv';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
@@ -27,6 +32,7 @@ export const HARNESS_IDS = [
     'cursor',
     'gemini',
     'agy',
+    'grok',
     'happy-agent',
 ] as const;
 
@@ -99,10 +105,11 @@ const HARNESS_LABELS: Record<HarnessId, string> = {
     cursor: 'Cursor',
     gemini: 'Gemini',
     agy: 'Antigravity',
+    grok: 'Grok',
     'happy-agent': 'Happy Agent',
 };
 
-const PROFILE_AGENT_KEYS = ['claude', 'codex', 'cursor', 'gemini', 'agy'] as const;
+const PROFILE_AGENT_KEYS = ['claude', 'codex', 'cursor', 'gemini', 'agy', 'grok'] as const;
 type ProfileAgent = typeof PROFILE_AGENT_KEYS[number];
 
 const MIN_CODEX_VERSION = '0.153.0';
@@ -226,6 +233,15 @@ function findBinary(
             '/usr/local/bin/agy',
         ]) ?? findOnPath('agy', env);
     }
+    if (harness === 'grok') {
+        const explicit = nonEmpty(env.GROK_CLI_PATH);
+        if (explicit) return isExecutable(explicit) ? explicit : null;
+        return firstExecutable([
+            join(home, '.local/bin/grok'),
+            '/opt/homebrew/bin/grok',
+            '/usr/local/bin/grok',
+        ]) ?? findOnPath('grok', env);
+    }
     if (harness === 'codex') {
         return findOnPath('codex', env);
     }
@@ -301,6 +317,47 @@ async function probeCodex(
     return available({ binary, version: versionLabel });
 }
 
+async function probeGrok(
+    binary: string | null,
+    env: NodeJS.ProcessEnv,
+    runVersion: (binary: string, env: NodeJS.ProcessEnv) => Promise<VersionProbe>,
+): Promise<HarnessAvailability> {
+    const requiredVersion = MIN_GROK_VERSION.join('.');
+    if (!binary) {
+        return unavailable(
+            'missing-cli',
+            `Grok CLI not found. Install Grok CLI ${requiredVersion}+.`,
+            { requiredVersion },
+        );
+    }
+    const probe = await runVersion(binary, env);
+    if (!probe.ok) {
+        return unavailable(
+            'cli-error',
+            `Could not run Grok CLI: ${probe.error}. Install or update Grok CLI ${requiredVersion}+.`,
+            { binary, requiredVersion },
+        );
+    }
+    const output = `${probe.stdout}\n${probe.stderr}`.trim();
+    const parsed = parseGrokVersion(output);
+    if (!parsed) {
+        return unavailable(
+            'cli-error',
+            'Could not read a version from grok --version.',
+            { binary, requiredVersion },
+        );
+    }
+    const version = parsed.join('.');
+    if (!grokVersionIsSupported(output)) {
+        return unavailable(
+            'cli-outdated',
+            `Grok CLI ${version} is older than ${requiredVersion}; update it.`,
+            { binary, version, requiredVersion },
+        );
+    }
+    return available({ binary, version });
+}
+
 async function probeAntigravity(
     binary: string | null,
     env: NodeJS.ProcessEnv,
@@ -355,10 +412,12 @@ export async function detectHarnessAvailability(deps: HarnessSupportDeps = {}): 
     const cursorBinary = resolve('cursor');
     const geminiBinary = resolve('gemini');
     const agyBinary = resolve('agy');
+    const grokBinary = resolve('grok');
 
-    const [codex, agy] = await Promise.all([
+    const [codex, agy, grok] = await Promise.all([
         probeCodex(codexBinary, env, runVersion),
         probeAntigravity(agyBinary, env, runVersion),
+        probeGrok(grokBinary, env, runVersion),
     ]);
 
     const cursorAvailability: HarnessAvailability = cursorBinary
@@ -382,6 +441,7 @@ export async function detectHarnessAvailability(deps: HarnessSupportDeps = {}): 
         cursor: cursorAvailability,
         gemini: geminiAvailability,
         agy,
+        grok,
         'happy-agent': happyAgentAvailability,
     };
 }
@@ -394,6 +454,7 @@ function inferProfileAgentFromEnv(env: Record<string, string>): ProfileAgent | u
     let anthropic = 0;
     let codex = 0;
     let agy = 0;
+    let grok = 0;
     for (const [key, value] of Object.entries(env)) {
         if (typeof value !== 'string') continue;
         if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_')) {
@@ -402,9 +463,12 @@ function inferProfileAgentFromEnv(env: Record<string, string>): ProfileAgent | u
             codex += 1;
         } else if (key.startsWith('AGY_') || key.startsWith('GEMINI_') || key.startsWith('GOOGLE_GEMINI_')) {
             agy += 1;
+        } else if (key.startsWith('XAI_') || key.startsWith('GROK_')) {
+            grok += 1;
         }
     }
-    if (anthropic === 0 && codex === 0 && agy === 0) return undefined;
+    if (anthropic === 0 && codex === 0 && agy === 0 && grok === 0) return undefined;
+    if (grok > anthropic && grok > codex && grok > agy) return 'grok';
     if (agy > anthropic && agy > codex) return 'agy';
     return codex > anthropic ? 'codex' : 'claude';
 }

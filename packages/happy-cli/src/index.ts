@@ -1201,6 +1201,7 @@ ${chalk.bold('Examples:')}
                            Use a custom API endpoint (e.g., claude-code-router)
   happy acp gemini         Start Gemini via generic ACP runner
   happy acp agy            Start Antigravity via generic ACP runner
+  happy acp grok           Start Grok Build via its ACP runner
   happy acp -- opencode --acp
                            Start a custom ACP command
   happy acp opencode --verbose

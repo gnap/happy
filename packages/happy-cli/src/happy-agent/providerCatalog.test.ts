@@ -15,7 +15,7 @@ import {
     providerModelsForRuntime,
     type HappyHarnessCatalogRuntime,
 } from './providerCatalog';
-import { CLAUDE_MODEL_OPTIONS, DEFAULT_MODEL_OPTION, claudeModelForEnv } from './modelTiers';
+import { CLAUDE_MODEL_OPTIONS, DEFAULT_MODEL_OPTION, claudeModelForEnv, grokModelOptions } from './modelTiers';
 
 function claudeRuntime(env: NodeJS.ProcessEnv): HappyHarnessCatalogRuntime {
     return {
@@ -100,6 +100,37 @@ describe('provider catalog', () => {
         });
         expect(JSON.stringify(catalog.entries)).not.toContain('secret-a');
         expect(JSON.stringify(catalog.entries)).not.toContain('secret-b');
+    });
+
+    it('projects Grok model labels, per-model efforts and defaults', () => {
+        const runtime: HappyHarnessCatalogRuntime = {
+            kind: 'grok',
+            model: 'grok-4.5',
+            modelOptions: grokModelOptions('grok-4.5'),
+            defaultModelCode: 'grok-4.5',
+            defaultEffort: 'high',
+            env: { XAI_API_KEY: 'secret-grok' },
+        };
+        const models = providerModelsForRuntime(runtime);
+        expect(models.find((model) => model.id === 'grok-4.7')).toEqual({
+            id: 'grok-4.7',
+            label: 'Grok 4.7',
+            defaultEffort: 'medium',
+            supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        });
+        expect(models.find((model) => model.id === 'grok-4.5')).toEqual({
+            id: 'grok-4.5',
+            label: 'Grok 4.5',
+            defaultEffort: 'high',
+            supportedEfforts: ['low', 'medium', 'high'],
+        });
+        expect(models.find((model) => model.id === 'grok-composer-2.5-fast')).toEqual({
+            id: 'grok-composer-2.5-fast',
+            label: 'Composer 2.5',
+            defaultEffort: 'off',
+            supportedEfforts: ['off'],
+        });
+        expect(JSON.stringify(models)).not.toContain('secret-grok');
     });
 
     it('builds a reserved smart profile virtual provider shape', () => {

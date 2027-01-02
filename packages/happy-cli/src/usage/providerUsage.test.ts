@@ -392,6 +392,52 @@ describe('claudeWindows', () => {
         ]);
     });
 
+    it('maps Grok weekly/monthly windows and credits into the App usage entry', () => {
+        const windows = __providerUsageTest.grokWindows({
+            providerId: 'grok',
+            vendor: 'grok',
+            capturedAt: 1_700_000_000_000,
+            planName: 'SuperGrok',
+            exhausted: false,
+            windows: {
+                fiveHour: null,
+                weekly: { usedPercent: 42, resetsAt: 1_700_002_000_000, startsAt: null, durationMs: 7 * 24 * 60 * 60 * 1000 },
+                monthly: null,
+                fableWeekly: null,
+            },
+            credits: null,
+        }, 1_700_000_000_000);
+        expect(windows).toMatchObject([
+            { id: 'weekly', kind: 'week', usedPercent: 42, windowDurationMins: 10080 },
+        ]);
+
+        const entry = __providerUsageTest.providerUsageEntryFromHappyUsage(
+            { profileId: 'grok-profile', harness: 'grok' },
+            {
+                providerId: 'grok:grok-profile',
+                vendor: 'grok',
+                capturedAt: 1_700_000_000_000,
+                planName: 'SuperGrok',
+                exhausted: false,
+                windows: {
+                    fiveHour: null,
+                    weekly: { usedPercent: 42, resetsAt: 1_700_002_000_000, startsAt: null, durationMs: 7 * 24 * 60 * 60 * 1000 },
+                    monthly: null,
+                    fableWeekly: null,
+                },
+                credits: { available: true, remainingCents: 500, unlimited: false, usedPercent: null },
+            },
+        );
+        expect(entry).toMatchObject({
+            providerId: 'grok:grok-profile',
+            profileId: 'grok-profile',
+            harness: 'grok',
+            planName: 'SuperGrok',
+            credits: { hasCredits: true, unlimited: false, balance: '5.00' },
+        });
+        expect(entry?.windows).toHaveLength(1);
+    });
+
     it('maps Claude credits and exhaustion into the App usage entry', () => {
         const entry = __providerUsageTest.providerUsageEntryFromHappyUsage(
             { profileId: 'claude-profile', harness: 'claude' },

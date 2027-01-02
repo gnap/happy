@@ -63,6 +63,13 @@ describe('Happy Harness model context resolution', () => {
         })).toBe(900_000);
     });
 
+    it('resolves curated Grok 4.7/4.6 context windows even when the base catalog lacks them', () => {
+        expect(contextWindowForModel('grok-4.7')).toBe(500_000);
+        expect(contextWindowForModel('xai/grok-4.6')).toBe(500_000);
+        expect(autoCompactWindowForModel('grok-4.7')).toBe(375_000);
+        expect(contextWindowForModel('grok-composer-2.5-fast')).toBe(200_000);
+    });
+
     it('ignores malformed env values instead of disabling compaction', () => {
         expect(autoCompactWindowForModel('deepseek-flash[1m]', {
             env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: 'auto' },

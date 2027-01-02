@@ -45,6 +45,13 @@ describe('describeAcpError', () => {
     expect(detail).not.toContain('GEMINI_API_KEY');
   });
 
+  it('tells a Grok user what an authentication failure needs', () => {
+    const detail = describeAcpError('grok', { code: -32000, message: 'Authentication required' });
+    expect(detail).toContain('Authentication required');
+    expect(detail).toContain('grok login');
+    expect(detail).toContain('XAI_API_KEY');
+  });
+
   it('falls back to the object shape when there is no message', () => {
     expect(describeAcpError('gemini', { reason: 'boom' })).toBe('{"reason":"boom"}');
   });

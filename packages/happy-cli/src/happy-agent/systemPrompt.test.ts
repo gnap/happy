@@ -97,6 +97,26 @@ describe('buildHappyHarnessSystemPrompt', () => {
         expect(prompt).toContain('kill_session');
     });
 
+    it('uses the captured Grok Build prompt and Grok tool names', async () => {
+        const root = await makeWorkspace();
+        const prompt = await buildHappyHarnessSystemPrompt({
+            providerKind: 'grok',
+            providerId: 'happy',
+            model: 'grok-4.6',
+            permissionMode: 'auto',
+            workspacePath: root,
+            platform: 'darwin',
+            shell: '/bin/zsh',
+            osVersion: 'test-os',
+            globalAgentsMdPath: join(root, 'missing-global.md'),
+            skillRoots: [],
+        });
+        expect(prompt).toContain('You are Grok 4.5 released by xAI.');
+        expect(prompt).toContain('<user_query>');
+        expect(prompt).toContain('Use todo_write for multi-step work');
+        expect(prompt).not.toContain('You are Happy Agent, built by Happy, an interactive agent');
+    });
+
     it('delivers changed AGENTS.md content as a superseding system notice', async () => {
         const root = await makeWorkspace();
         const options = {

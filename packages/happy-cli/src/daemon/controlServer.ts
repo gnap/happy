@@ -471,7 +471,7 @@ export function startDaemonControlServer({
         body: z.object({
           directory: z.string(),
           sessionId: z.string().optional(),
-          agent: z.enum(['claude', 'codex', 'cursor', 'cursor-acp', 'gemini', 'agy', 'happy-agent']).optional(),
+          agent: z.enum(['claude', 'codex', 'cursor', 'cursor-acp', 'gemini', 'agy', 'grok', 'happy-agent']).optional(),
           profileId: z.string().nullable().optional(),
           smartProfileId: z.string().nullable().optional(),
           smartProfileTier: z.string().nullable().optional(),

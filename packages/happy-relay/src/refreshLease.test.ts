@@ -155,6 +155,23 @@ describe('relay refresh lease routes', () => {
         expect((await fetch(`${baseUrl}/oauth/refresh/lease`)).status).toBe(405);
     });
 
+    it('accepts the grok provider for account-proof leases', async () => {
+        const server = relay();
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+        const baseUrl = `http://127.0.0.1:${server.port}`;
+        const refreshId = 'grok-12345678901';
+        const leaseId = 'lease-aaaaaaaaaaaa';
+        const at = Date.now();
+        const response = await fetch(`${baseUrl}/oauth/refresh/lease`, {
+            method: 'POST',
+            headers: headers(account, acquireMessage(vaultId, 'grok', refreshId, leaseId, at), at),
+            body: JSON.stringify({ vaultId, provider: 'grok', refreshId, leaseId }),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ leaseId });
+    });
+
     it('grants a longer usage lease than the default provider ttl', async () => {
         const server = relay(40);
         const account = nacl.sign.keyPair();

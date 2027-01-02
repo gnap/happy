@@ -156,7 +156,7 @@ async function registerDaemon(port: number, pair: nacl.SignKeyPair): Promise<Web
 }
 
 describe('relay account auth documents', () => {
-    for (const namespace of ['codex', 'agy', 'usage'] as const) {
+    for (const namespace of ['codex', 'agy', 'grok', 'usage'] as const) {
         it(`publishes, versions via CAS, and reads ${namespace} documents with account or wrapped daemon proof`, async () => {
             const server = relay();
             const port = server.port;
@@ -267,29 +267,31 @@ describe('relay account auth documents', () => {
     });
 });
 
-describe('usage refresh lease from a daemon', () => {
-    it('accepts a registered daemon signature for the usage provider', async () => {
-        const server = relay();
-        const daemon = nacl.sign.keyPair();
-        const ws = await registerDaemon(server.port, daemon);
-        const account = nacl.sign.keyPair();
-        const vaultId = vaultIdOf(account.publicKey);
-        const refreshId = 'a'.repeat(64);
-        const leaseId = 'b'.repeat(32);
-        const at = Date.now();
-        const message = ['happy-refresh-lease-v1.acquire', vaultId, 'usage', refreshId, leaseId, String(at)].join('\n');
-        const sig = nacl.sign.detached(new TextEncoder().encode(message), daemon.secretKey);
-        const response = await fetch(`http://127.0.0.1:${server.port}/oauth/refresh/lease`, {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/json',
-                'x-happy-daemon-pub': Buffer.from(daemon.publicKey).toString('base64'),
-                'x-happy-daemon-at': String(at),
-                'x-happy-daemon-sig': Buffer.from(sig).toString('base64'),
-            },
-            body: JSON.stringify({ vaultId, provider: 'usage', refreshId, leaseId }),
+describe('provider refresh lease from a daemon', () => {
+    for (const provider of ['usage', 'grok'] as const) {
+        it(`accepts a registered daemon signature for the ${provider} provider`, async () => {
+            const server = relay();
+            const daemon = nacl.sign.keyPair();
+            const ws = await registerDaemon(server.port, daemon);
+            const account = nacl.sign.keyPair();
+            const vaultId = vaultIdOf(account.publicKey);
+            const refreshId = 'a'.repeat(64);
+            const leaseId = 'b'.repeat(32);
+            const at = Date.now();
+            const message = ['happy-refresh-lease-v1.acquire', vaultId, provider, refreshId, leaseId, String(at)].join('\n');
+            const sig = nacl.sign.detached(new TextEncoder().encode(message), daemon.secretKey);
+            const response = await fetch(`http://127.0.0.1:${server.port}/oauth/refresh/lease`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    'x-happy-daemon-pub': Buffer.from(daemon.publicKey).toString('base64'),
+                    'x-happy-daemon-at': String(at),
+                    'x-happy-daemon-sig': Buffer.from(sig).toString('base64'),
+                },
+                body: JSON.stringify({ vaultId, provider, refreshId, leaseId }),
+            });
+            expect(response.status).toBe(200);
+            ws.close();
         });
-        expect(response.status).toBe(200);
-        ws.close();
-    });
+    }
 });

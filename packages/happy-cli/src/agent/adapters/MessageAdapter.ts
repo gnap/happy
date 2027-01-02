@@ -281,4 +281,5 @@ export const adapters = {
   codex: new MessageAdapter({ agentType: 'codex' }),
   claude: new MessageAdapter({ agentType: 'claude' }),
   opencode: new MessageAdapter({ agentType: 'opencode' }),
+  grok: new MessageAdapter({ agentType: 'grok' }),
 } as const;

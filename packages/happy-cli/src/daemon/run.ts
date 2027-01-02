@@ -311,7 +311,7 @@ async function isPidRunningAndNotZombie(pid: number): Promise<boolean> {
 // Get environment variables for a profile, filtered for agent compatibility
 async function getProfileEnvironmentVariablesForAgent(
   profileId: string,
-  agentType: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'happy-agent'
+  agentType: 'claude' | 'codex' | 'gemini' | 'agy' | 'grok' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'happy-agent'
 ): Promise<Record<string, string>> {
   try {
     const settings = await readSettings();
@@ -2034,11 +2034,12 @@ export async function startDaemon(): Promise<void> {
           options.agent === 'codex' ||
           options.agent === 'gemini' ||
           options.agent === 'agy' ||
+          options.agent === 'grok' ||
           options.agent === 'happy-agent';
 
         // Fail-fast validation: Check that any auth variables present are fully expanded
         // Only validate variables that are actually set (different agents need different auth)
-        const potentialAuthVars = ['ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_HOME', 'AZURE_OPENAI_API_KEY', 'TOGETHER_API_KEY'];
+        const potentialAuthVars = ['ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_HOME', 'AZURE_OPENAI_API_KEY', 'GROK_AUTH_ACCOUNT_ID', 'GROK_AUTH_JSON', 'TOGETHER_API_KEY'];
         const unexpandedAuthVars = potentialAuthVars.filter(varName => {
           const value = extraEnv[varName];
           // Only fail if variable IS SET and contains unexpanded ${VAR} references
@@ -2166,6 +2167,7 @@ export async function startDaemon(): Promise<void> {
           let agent: string;
           if (options.agent === 'gemini') agent = 'gemini';
           else if (options.agent === 'agy') agent = 'acp agy';
+          else if (options.agent === 'grok') agent = 'acp grok';
           else if (options.agent === 'codex') agent = 'codex';
           else if (options.agent === 'cursor') agent = 'cursor';
           else if (options.agent === 'cursor-acp' || options.agent === 'acp-cursor') agent = 'acp cursor';
@@ -2303,6 +2305,9 @@ export async function startDaemon(): Promise<void> {
               break;
             case 'agy':
               agentArgs = ['acp', 'agy'];
+              break;
+            case 'grok':
+              agentArgs = ['acp', 'grok'];
               break;
             case 'cursor-acp':
             case 'acp-cursor':
@@ -3573,17 +3578,19 @@ export async function startDaemon(): Promise<void> {
      * probe is bounded/cached by providerUsage and failures leave the member unknown.
      */
     /** Which usage harness one vault profile represents, or null when none applies. */
-    const usageHarnessForVaultProfile = (profile: VaultProfile): 'claude' | 'codex' | 'agy' | null => {
+    const usageHarnessForVaultProfile = (profile: VaultProfile): 'claude' | 'codex' | 'agy' | 'grok' | null => {
       const env = profile.environmentVariables ?? {};
       const compat = profile.compatibility ?? {};
       const has = (key: string) => typeof env[key] === 'string' && env[key].trim().length > 0;
       const codexAuth = has('CODEX_AUTH_ACCOUNT_ID') || has('CODEX_AUTH_JSON');
       const agyAuth = has('AGY_AUTH_ACCOUNT_ID') || has('AGY_AUTH_JSON');
       const agyApi = has('GEMINI_API_KEY') || has('GOOGLE_GEMINI_BASE_URL') || has('AGY_ADC_AUTH');
+      const grokAuth = has('GROK_AUTH_ACCOUNT_ID') || has('GROK_AUTH_JSON');
+      const grokApi = has('XAI_API_KEY') || has('GROK_API_KEY');
       const claudeOauth = has('CLAUDE_CODE_OAUTH_TOKEN');
       const claudeBase = has('ANTHROPIC_BASE_URL');
       const claudeApi = has('ANTHROPIC_AUTH_TOKEN') || has('ANTHROPIC_API_KEY') || claudeBase;
-      const enabled = (['claude', 'codex', 'agy'] as const).filter((agent) => (
+      const enabled = (['claude', 'codex', 'agy', 'grok'] as const).filter((agent) => (
         agent === 'agy' ? compat.agy === true || compat.gemini === true : compat[agent] === true
       ));
       const agent = enabled.length === 1
@@ -3594,11 +3601,14 @@ export async function startDaemon(): Promise<void> {
           // profiles (LLM Center) probe as Agy accounts. Gateways have no usage source wired up
           // yet; one authorization per gateway (usage, model filtering) is a planned rework.
           : agyAuth ? 'agy'
-            : (claudeOauth && !claudeBase) || (!claudeApi && (compat.claude === true || enabled.length === 0)) ? 'claude'
-              : undefined;
+            : grokAuth ? 'grok'
+              : compat.grok === true && !grokApi ? 'grok'
+              : (claudeOauth && !claudeBase) || (!claudeApi && (compat.claude === true || enabled.length === 0)) ? 'claude'
+                : undefined;
       if (!agent) return null;
       if (agent === 'codex') return codexAuth ? 'codex' : null;
       if (agent === 'agy') return agyAuth || !agyApi ? 'agy' : null;
+      if (agent === 'grok') return grokAuth || !grokApi ? 'grok' : null;
       return (claudeOauth && !claudeBase) || !claudeApi ? 'claude' : null;
     };
 
@@ -4326,6 +4336,7 @@ export async function startDaemon(): Promise<void> {
               persistedAgent === 'cursor' ||
               persistedAgent === 'gemini' ||
               persistedAgent === 'agy' ||
+              persistedAgent === 'grok' ||
               persistedAgent === 'acp-cursor' ||
               persistedAgent === 'happy-agent'
             ) ? persistedAgent : 'cursor',
@@ -6889,7 +6900,7 @@ export async function startDaemon(): Promise<void> {
             continue;
           }
 
-          const agent = ((stoppedEntry?.agent ?? sessionEntry?.agent) as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
+          const agent = ((stoppedEntry?.agent ?? sessionEntry?.agent) as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'grok' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
           // Avoid resumeAfterSeq=0 on first poll (prevSeq=-1, seq=1): tag-respawn often loads an older session.
           const resumeAfterSeq = prevSeq >= 0 ? prevSeq : (seq > 1 ? seq - 1 : undefined);
           logger.debug(

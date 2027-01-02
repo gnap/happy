@@ -33,3 +33,17 @@ describe('validateProfileForAgent with Antigravity', () => {
     expect(validateProfileForAgent(profile, 'gemini')).toBe(false);
   });
 });
+
+describe('validateProfileForAgent with Grok', () => {
+  it('offers a Grok profile only to the Grok harness', () => {
+    const profile = AIBackendProfileSchema.parse({
+      id: randomUUID(),
+      name: 'Grok Build',
+      compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: false, grok: true },
+      environmentVariables: [{ name: 'XAI_API_KEY', value: 'xai-key' }],
+    });
+    expect(validateProfileForAgent(profile, 'grok')).toBe(true);
+    expect(validateProfileForAgent(profile, 'claude')).toBe(false);
+    expect(validateProfileForAgent(profile, 'codex')).toBe(false);
+  });
+});

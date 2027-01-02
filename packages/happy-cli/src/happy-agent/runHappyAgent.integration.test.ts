@@ -493,6 +493,14 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             description: 'Real Claude Child',
         });
     }
+    if (text.includes('spawn grok child')) {
+        return toolCallEvents('call-grok-child-1', 'create_agent', {
+            prompt: 'grok child thing',
+            harness: 'grok',
+            model: 'grok-4.5',
+            description: 'Grok Child',
+        });
+    }
     if (text.includes('spawn astra codex child')) {
         return toolCallEvents('call-astra-codex-child-1', 'create_agent', {
             prompt: 'astra child thing',
@@ -933,6 +941,53 @@ describe('runHappyAgent integration', () => {
             await new Promise((resolve) => setTimeout(resolve, 10));
         }
     }
+
+    it('runs the Grok surface with the captured prompt, native tools and server search', async () => {
+        const { grokModelOptions } = await vi.importActual<typeof import('./modelTiers')>('./modelTiers');
+        state.resolveRuntime = (env: NodeJS.ProcessEnv) => ({
+            kind: 'grok',
+            provider: state.mainProvider,
+            model: 'grok-4.6',
+            modelName: 'Grok 4.6',
+            models: [
+                { providerId: 'happy', id: 'grok-4.6', name: 'Grok 4.6', effortLevels: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+                { providerId: 'happy', id: 'grok-4.5', name: 'Grok 4.5', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'high' },
+            ],
+            modelOptions: grokModelOptions('grok-4.6'),
+            defaultModelCode: 'grok-4.6',
+            defaultEffort: 'medium',
+            env,
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'hello grok' }, { permissionMode: 'auto' });
+        await waitForText(session, 'hello grok:grok-4.6');
+
+        const options = state.providerSessionOptions.at(-1);
+        expect(options.instructions).toContain('You are Grok 4.5 released by xAI.');
+        const names = options.tools.map((tool: any) => tool.name);
+        expect(names).toEqual(expect.arrayContaining([
+            'run_terminal_command',
+            'read_file',
+            'search_replace',
+            'list_dir',
+            'grep',
+            'write',
+            'get_command_or_subagent_output',
+            'kill_command_or_subagent',
+            'web_search',
+            'x_search',
+            'spawn_subagent',
+            'todo_write',
+            'ask_user_question',
+        ]));
+        expect(names.filter((name: string) => name === 'web_search')).toHaveLength(1);
+        expect(names).not.toContain('TodoWrite');
+        expect(names).not.toContain('AskUserQuestion');
+        expect(options.tools.find((tool: any) => tool.name === 'web_search')).toMatchObject({
+            server: { type: 'web_search' },
+        });
+    });
 
     it('rebuilds the provider and metadata when a message switches profile env, and delivers image blocks', async () => {
         startAgent();
@@ -1548,6 +1603,25 @@ describe('runHappyAgent integration', () => {
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn astra codex child' }, { permissionMode: 'bypassPermissions' });
         await waitForText(session, 'CHILD:astra child thing:codex-cli/gpt-6.3-astra');
+    });
+
+    it('resolves a Grok model id through the generic ACP prefix', async () => {
+        const { grokCliModels } = await vi.importActual<typeof import('./foreignHarnesses')>('./foreignHarnesses');
+        state.foreignHarnesses.push({
+            id: 'grok',
+            type: 'acp',
+            label: 'Grok',
+            description: 'test Grok harness',
+            modelPrefix: 'acp/grok',
+            models: grokCliModels({ XAI_API_KEY: 'xai-key' }),
+            defaultModel: 'acp/grok/grok-4.5',
+            createProvider: () => state.foreignProvider,
+        });
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn grok child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:grok child thing:acp/grok/grok-4.5');
+        expect(state.childRequests.at(-1)?.model).toBe('acp/grok/grok-4.5');
     });
 
     it('rejects an unknown foreign-harness model alias instead of letting it silently fall back', async () => {

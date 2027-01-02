@@ -464,7 +464,13 @@ function routeScope(profileEnv: Record<string, string>): string[] {
     }
     const baseUrl = profileEnv.ANTHROPIC_BASE_URL ?? profileEnv.OPENAI_BASE_URL
         ?? process.env.ANTHROPIC_BASE_URL ?? process.env.OPENAI_BASE_URL
-        ?? 'https://api.anthropic.com';
+        ?? profileEnv.GROK_BASE_URL ?? profileEnv.XAI_BASE_URL
+        ?? process.env.GROK_BASE_URL ?? process.env.XAI_BASE_URL
+        ?? ((profileEnv.GROK_AUTH_ACCOUNT_ID ?? process.env.GROK_AUTH_ACCOUNT_ID
+            ?? profileEnv.XAI_API_KEY ?? profileEnv.GROK_API_KEY
+            ?? process.env.XAI_API_KEY ?? process.env.GROK_API_KEY)
+            ? 'https://cli-chat-proxy.grok.com/v1'
+            : 'https://api.anthropic.com');
     try {
         return [new URL(baseUrl).hostname];
     } catch {

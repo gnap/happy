@@ -26,6 +26,14 @@ describe('presentationForToolCall', () => {
       type: 'exploration',
       operations: [{ kind: 'search', command: 'rg reviewer', path: 'src', query: 'reviewer' }],
     });
+    expect(valid({ name: 'list_dir', args: { target_directory: 'src' }, result: { entries: ['a.ts'] } })).toMatchObject({
+      type: 'exploration',
+      operations: [{ kind: 'list', target: 'src' }],
+    });
+    expect(valid({ name: 'read_file', args: { target_file: 'src/a.ts' }, result: { total_lines: 2 } })).toMatchObject({
+      type: 'exploration',
+      operations: [{ kind: 'read', name: 'src/a.ts' }],
+    });
   });
 
   it('maps shell and background terminal tools', () => {
@@ -39,6 +47,14 @@ describe('presentationForToolCall', () => {
       command: 'pnpm test',
       output: '4 tests passed',
       terminalId: null,
+    });
+    expect(valid({
+      name: 'run_terminal_command',
+      args: { command: 'pnpm test', description: 'Run tests' },
+      result: { stdout: 'ok', stderr: '' },
+    })).toMatchObject({
+      type: 'exec_command',
+      command: 'pnpm test',
     });
     expect(valid({
       name: 'exec_command',

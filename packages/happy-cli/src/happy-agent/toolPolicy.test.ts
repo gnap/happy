@@ -46,6 +46,15 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('complete_goal')).toBe('read');
         expect(happyToolAccess('clear_goal')).toBe('read');
         expect(happyToolAccess('TodoWrite')).toBe('read');
+        expect(happyToolAccess('read_file')).toBe('read');
+        expect(happyToolAccess('list_dir')).toBe('read');
+        expect(happyToolAccess('grep')).toBe('read');
+        expect(happyToolAccess('get_command_or_subagent_output')).toBe('read');
+        expect(happyToolAccess('todo_write')).toBe('read');
+        expect(happyToolAccess('search_replace')).toBe('write');
+        expect(happyToolAccess('write')).toBe('write');
+        expect(happyToolAccess('run_terminal_command')).toBe('shell');
+        expect(happyToolPermissionKey('run_terminal_command', { command: 'echo grok' })).toBe('run_terminal_command(echo grok)');
         expect(happyToolAccess('create_artifact')).toBe('write');
         expect(happyToolAccess('mcp__echo__echo')).toBe('shell');
     });

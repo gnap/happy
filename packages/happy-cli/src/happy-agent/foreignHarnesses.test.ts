@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -137,6 +137,35 @@ describe('createForeignHarnesses', () => {
         expect(harnesses.map((harness) => harness.id)).toEqual(['antigravity']);
         expect(harnesses[0].defaultModel).toBe('antigravity/gemini-4-neon');
         expect(harnesses[0].models.map((model) => model.id)).toContain('antigravity/gemini-4-neon');
+    });
+
+    it('offers Grok when XAI/GROK env or a local grok login is present', async () => {
+        const dir = await root();
+        const env = { XAI_API_KEY: 'xai-key', PATH: '/bin' };
+        const harnesses = createForeignHarnesses(dir, env);
+        const grok = harnesses.find((harness) => harness.id === 'grok');
+        expect(grok).toBeDefined();
+        expect(grok).toMatchObject({
+            id: 'grok',
+            type: 'acp',
+            label: 'Grok',
+            defaultModel: 'acp/grok/grok-4.5',
+            modelPrefix: 'acp/grok',
+        });
+        expect(grok!.models.map((model) => model.id)).toEqual([
+            'acp/grok/grok-4.5',
+            'acp/grok/grok-4.7',
+            'acp/grok/grok-4.6',
+            'acp/grok/grok-build',
+            'acp/grok/grok-composer-2.5-fast',
+        ]);
+        expect(grok!.createProvider({ ...env, GROK_CLI_PATH: '/opt/grok' })).toBeInstanceOf(AcpProvider);
+
+        const home = await root();
+        mkdirSync(join(home, '.grok'), { recursive: true });
+        writeFileSync(join(home, '.grok', 'auth.json'), '{}');
+        const local = createForeignHarnesses(await root(), { HOME: home, PATH: '/bin' });
+        expect(local.map((harness) => harness.id)).toEqual(['grok']);
     });
 
     it('offers nothing without provider env', async () => {

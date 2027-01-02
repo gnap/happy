@@ -1000,7 +1000,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 const leaseId = typeof body?.leaseId === 'string' ? body.leaseId : '';
                 if (
                     !KV_VAULT_RE.test(vaultId)
-                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex' && provider !== 'usage')
+                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex' && provider !== 'grok' && provider !== 'usage')
                     || !REFRESH_ID_RE.test(refreshId)
                     || !REFRESH_ID_RE.test(leaseId)
                 ) {
@@ -1030,7 +1030,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 // never the account signing key. Accept a registered daemon's signature for the
                 // codex provider; the lease id is derived from the account's wrapped DEK, which
                 // only holders of the login document know.
-                if (!authorized && (provider === 'codex' || provider === 'usage')) {
+                if (!authorized && (provider === 'codex' || provider === 'grok' || provider === 'usage')) {
                     const daemonPub = req.headers.get('x-happy-daemon-pub');
                     const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
                     const daemonSig = req.headers.get('x-happy-daemon-sig');

@@ -11,7 +11,7 @@ import nacl from 'tweetnacl';
 import { deriveRelayIdentity, type RelayIdentity } from '@/daemon/relay/identity';
 import { loadOrCreateVaultKeyPair, type VaultKeyPair } from '@/daemon/profileVault';
 
-export const ACCOUNT_AUTH_NAMESPACES = ['codex', 'agy', 'usage'] as const;
+export const ACCOUNT_AUTH_NAMESPACES = ['codex', 'agy', 'grok', 'usage'] as const;
 export type AccountAuthNamespace = (typeof ACCOUNT_AUTH_NAMESPACES)[number];
 
 const ACCOUNT_AUTH_CONFIG: Record<AccountAuthNamespace, {
@@ -31,6 +31,12 @@ const ACCOUNT_AUTH_CONFIG: Record<AccountAuthNamespace, {
         readPrefix: 'happy-agy-auth-v1.get',
         docIdPrefix: 'happy-agy-auth-v1',
         normalizeAccountId: (value) => value.trim().toLowerCase(),
+    },
+    grok: {
+        signingPrefix: 'happy-grok-auth-v1.put',
+        readPrefix: 'happy-grok-auth-v1.get',
+        docIdPrefix: 'happy-grok-auth-v1',
+        normalizeAccountId: (value) => value.trim(),
     },
     usage: {
         signingPrefix: 'happy-usage-v1.put',

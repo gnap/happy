@@ -6,7 +6,10 @@ export type HappyToolAccess = 'read' | 'write' | 'shell';
 const READ_TOOLS = new Set([
     'read_file',
     'list_files',
+    'list_dir',
     'search_files',
+    'grep',
+    'get_command_or_subagent_output',
     'Read',
     'Glob',
     'Grep',
@@ -38,8 +41,9 @@ const READ_TOOLS = new Set([
     'complete_goal',
     'clear_goal',
     'TodoWrite',
+    'todo_write',
 ]);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract', 'Write', 'Edit', 'apply_patch', 'create_artifact']);
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract', 'Write', 'Edit', 'apply_patch', 'create_artifact', 'search_replace', 'write']);
 
 export function happyToolAccess(toolName: string): HappyToolAccess {
     if (READ_TOOLS.has(toolName)) return 'read';
@@ -58,7 +62,7 @@ export type RequestToolPermission = (
  * command, matching the App's `Bash(command)` form; other tools are granted by tool name.
  */
 export function happyToolPermissionKey(toolName: string, input: unknown): string {
-    if (toolName === 'bash' || toolName === 'Bash' || toolName === 'exec_command') {
+    if (toolName === 'bash' || toolName === 'Bash' || toolName === 'exec_command' || toolName === 'run_terminal_command') {
         const args = input as { command?: unknown; cmd?: unknown } | null | undefined;
         const command = toolName === 'exec_command' ? args?.cmd : args?.command;
         if (typeof command === 'string' && command.length > 0) {
@@ -110,7 +114,7 @@ export async function authorizeHappyToolCall(
     requestPermission: RequestToolPermission,
     sessionAllowlist?: HappyToolSessionAllowlist,
 ): Promise<AgentBaseToolCallDecision | undefined> {
-    if (toolName === 'AskUserQuestion') {
+    if (toolName === 'AskUserQuestion' || toolName === 'ask_user_question') {
         // The tool raises its own human-interaction permission request, even in Full access.
         return undefined;
     }

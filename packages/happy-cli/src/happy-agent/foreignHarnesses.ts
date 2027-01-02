@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -12,7 +12,7 @@ import {
 } from '@slopus/happy-providers';
 import { agentEnvironment, agentPermissionMode, type AgentModel } from '@slopus/happy-agent-base';
 
-import { resolveAntigravityPath } from '@/agent/acp/acpAgentConfig';
+import { resolveAntigravityPath, resolveGrokPath } from '@/agent/acp/acpAgentConfig';
 import { checkAntigravityVersion } from '@/agent/acp/antigravityVersion';
 import { readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
 import {
@@ -20,8 +20,20 @@ import {
     materializeAgyAuthForSession,
     readAgyAuthAccountToken,
 } from '@/agent/acp/agyAuthStore';
+import { ensureFreshGrokAuth, materializeGrokAuthForSession } from '@/agent/acp/grokAuthStore';
+import {
+    GROK_OAUTH_SCOPE,
+    grokAuthFilePath,
+    profileGrokHomeDir,
+    readGrokAuthRecordFile,
+    readProfileGrokAuth,
+    readProfileGrokAuthAccountId,
+    writeGrokAuthRecordFile,
+    type GrokAuthRecord,
+} from '@/agent/acp/profileGrokAuth';
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 import { CODEX_MODEL_TIERS, modelForTier, resolveCodexModel, type CodexModelTier } from '@/codex/modelTiers';
+import { DEFAULT_GROK_MODEL, GROK_MODEL_IDS } from './modelTiers';
 
 export type ForeignPermissionAsker = (
     harnessId: string,
@@ -64,6 +76,8 @@ export interface HappyForeignHarness {
     readonly description: string;
     readonly models: readonly HappyForeignHarnessModel[];
     readonly defaultModel: string;
+    /** Model-id prefix the foreign agent expects, when it differs from the harness id. */
+    readonly modelPrefix?: string;
     /** Maps a harness-level alias (for example a Codex tier name) to one of `models`' ids. */
     resolveModelAlias?(requested: string): string | undefined;
     /** Build a provider with the latest session env; called when a child agent needs it. */
@@ -160,6 +174,47 @@ function hasEnvFamily(env: NodeJS.ProcessEnv, prefixes: readonly string[]): bool
     return Object.keys(env).some((key) => env[key] !== undefined && prefixes.some((prefix) => key.startsWith(prefix)));
 }
 
+function nonEmpty(value: string | undefined): string | undefined {
+    const trimmed = value?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * The Grok CLI child reads its own local login or an explicit API key. The auth file lets a
+ * machine that ran `grok login` launch the harness without copying the token into a profile.
+ */
+function hasGrokCredentials(env: NodeJS.ProcessEnv): boolean {
+    if (readProfileGrokAuthAccountId(env) || readProfileGrokAuth(env)) return true;
+    if (nonEmpty(env.XAI_API_KEY) || nonEmpty(env.GROK_API_KEY)) return true;
+    const grokHome = nonEmpty(env.GROK_HOME)
+        ?? (nonEmpty(env.HOME) ? join(nonEmpty(env.HOME)!, '.grok') : undefined);
+    return grokHome !== undefined && existsSync(join(grokHome, 'auth.json'));
+}
+
+const GROK_CLI_MODEL_PREFIX = 'acp/grok';
+const GROK_CLI_DEFAULT_MODEL = `acp/grok/${DEFAULT_GROK_MODEL}`;
+
+/** The curated fallback models for `create_agent` until the ACP selector reports its live list. */
+export function grokCliModels(env: NodeJS.ProcessEnv): HappyForeignHarnessModel[] {
+    const configured = nonEmpty(env.GROK_MODEL) ?? nonEmpty(env.XAI_MODEL);
+    const ids = [...new Set([
+        ...(configured ? [configured] : []),
+        DEFAULT_GROK_MODEL,
+        ...GROK_MODEL_IDS,
+    ])];
+    return ids.map((id): HappyForeignHarnessModel => {
+        const isFast = id === 'grok-composer-2.5-fast';
+        return {
+            providerId: 'grok',
+            id: `${GROK_CLI_MODEL_PREFIX}/${id}`,
+            name: id,
+            effortLevels: isFast ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high'],
+            defaultEffort: isFast ? 'off' : 'high',
+            contextWindow: isFast ? 200_000 : 500_000,
+        };
+    });
+}
+
 /**
  * The foreign harnesses this session can launch as children, using the App-supplied env.
  *
@@ -193,6 +248,7 @@ export function createForeignHarnesses(
     const canOpencode = hasEnvFamily(initialEnv, ['OPENCODE_'])
         || ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'XAI_API_KEY', 'GROK_API_KEY', 'TOGETHER_API_KEY', 'AZURE_OPENAI_API_KEY']
             .some((key) => typeof initialEnv[key] === 'string' && initialEnv[key]!.trim().length > 0);
+    const canGrok = hasGrokCredentials(initialEnv);
 
     const add = (type: Extract<ForeignAgentType, 'claude-code' | 'codex-cli' | 'antigravity' | 'opencode'>) => {
         const agent = foreignAgent(type, type);
@@ -341,9 +397,110 @@ export function createForeignHarnesses(
         });
     };
 
+    const addGrok = () => {
+        const agent = foreignAgent('acp', 'grok');
+        const stateDirectory = join(stateRoot, 'grok');
+        mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+        const models = grokCliModels(initialEnv);
+        harnesses.push({
+            id: 'grok',
+            type: 'acp',
+            label: 'Grok',
+            description: 'Grok Build sub-agent (own loop and tools)',
+            modelPrefix: agent.modelPrefix,
+            models,
+            defaultModel: GROK_CLI_DEFAULT_MODEL,
+            createProvider: (env) => {
+                const buildProvider = (connectEnv: NodeJS.ProcessEnv) => new AcpProvider({
+                    connect: agent.connect({
+                        command: resolveGrokPath(connectEnv),
+                        args: ['agent', 'stdio'],
+                        env: connectEnv,
+                        ...(options?.onAccountUsage === undefined ? {} : { onAccountUsage: options.onAccountUsage }),
+                    }),
+                    stateDirectory,
+                    environment: (ctx) => ({
+                        cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
+                        permissionMode: agentPermissionMode(ctx),
+                        ...(askPermission === undefined
+                            ? {}
+                            : { askPermission: (question, signal) => askPermission('grok', question, signal) }),
+                    }),
+                    profile: agent.profile,
+                });
+                const relayOptions = {
+                    ...(options?.relayUrl !== undefined ? { relayUrl: options.relayUrl } : {}),
+                    ...(options?.machineKey !== undefined ? { machineKey: options.machineKey } : {}),
+                    ...(options?.accountSigningPublicKey !== undefined
+                        ? { accountSigningPublicKey: options.accountSigningPublicKey }
+                        : {}),
+                };
+                const accountId = readProfileGrokAuthAccountId(env);
+                if (accountId) {
+                    return (async () => {
+                        const home = options?.happyHomeDir ?? stateRoot;
+                        let record: GrokAuthRecord | undefined;
+                        try {
+                            record = (await ensureFreshGrokAuth({
+                                accountId,
+                                happyHomeDir: home,
+                                ...relayOptions,
+                                ...(nonEmpty(env.HAPPY_PROXY_ROUTE) ? { routeName: nonEmpty(env.HAPPY_PROXY_ROUTE) } : {}),
+                            })).record;
+                        } catch {
+                            record = readGrokAuthRecordFile(grokAuthFilePath(home, accountId)) ?? undefined;
+                        }
+                        if (!record) {
+                            throw new Error('Grok account login is unavailable; sign in again in the profile editor.');
+                        }
+                        const key = `${options?.sessionKey ?? 'session'}-grok`;
+                        const materialized = materializeGrokAuthForSession({
+                            accountId,
+                            happyHomeDir: home,
+                            sessionKey: key,
+                            record,
+                            ...relayOptions,
+                        });
+                        const connectEnv: NodeJS.ProcessEnv = {
+                            ...env,
+                            GROK_HOME: materialized.grokHome,
+                        };
+                        delete connectEnv.XAI_API_KEY;
+                        delete connectEnv.GROK_API_KEY;
+                        delete connectEnv.GROK_AUTH_JSON;
+                        delete connectEnv.GROK_AUTH_SAVED_AT;
+                        delete connectEnv.GROK_AUTH_ACCOUNT_ID;
+                        return buildProvider(connectEnv);
+                    })();
+                }
+                const inline = readProfileGrokAuth(env);
+                if (inline && options?.happyHomeDir && options.sessionKey) {
+                    try {
+                        const parsed = JSON.parse(inline.authJson) as Record<string, unknown>;
+                        const candidate = parsed[GROK_OAUTH_SCOPE];
+                        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+                            const grokHome = profileGrokHomeDir(options.happyHomeDir, `${options.sessionKey}-grok-inline`);
+                            writeGrokAuthRecordFile(join(grokHome, 'auth.json'), candidate as GrokAuthRecord);
+                            const connectEnv: NodeJS.ProcessEnv = { ...env, GROK_HOME: grokHome };
+                            delete connectEnv.XAI_API_KEY;
+                            delete connectEnv.GROK_API_KEY;
+                            delete connectEnv.GROK_AUTH_JSON;
+                            delete connectEnv.GROK_AUTH_SAVED_AT;
+                            return buildProvider(connectEnv);
+                        }
+                    } catch {
+                        // Fall through to env/local login.
+                    }
+                }
+                return buildProvider(env);
+            },
+        });
+    };
+
     if (canClaude) add('claude-code');
     if (canCodex) add('codex-cli');
     if (canAntigravity) add('antigravity');
     if (canOpencode) add('opencode');
+    if (canGrok) addGrok();
     return harnesses;
 }

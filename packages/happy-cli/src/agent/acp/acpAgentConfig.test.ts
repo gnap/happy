@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { KNOWN_ACP_AGENTS, resolveAcpAgentConfig } from './acpAgentConfig';
 
 describe('KNOWN_ACP_AGENTS', () => {
-  it('defines built-in Gemini, OpenCode, Antigravity and Cursor command mappings', () => {
+  it('defines built-in Gemini, OpenCode, Grok, Antigravity and Cursor command mappings', () => {
     expect(KNOWN_ACP_AGENTS.gemini).toEqual({ command: 'gemini', args: ['--experimental-acp'] });
     expect(KNOWN_ACP_AGENTS.opencode).toEqual({ command: 'opencode', args: ['acp'] });
     // The command may be an absolute path on a host with the official install.
@@ -12,7 +12,9 @@ describe('KNOWN_ACP_AGENTS', () => {
     expect(KNOWN_ACP_AGENTS.antigravity.args).toEqual(['acp']);
     expect(KNOWN_ACP_AGENTS.cursor.args).toEqual(['acp']);
     expect(typeof KNOWN_ACP_AGENTS.cursor.command).toBe('string');
-    expect(Object.keys(KNOWN_ACP_AGENTS).sort()).toEqual(['agy', 'antigravity', 'cursor', 'gemini', 'opencode']);
+    expect(KNOWN_ACP_AGENTS.grok.command.endsWith('grok')).toBe(true);
+    expect(KNOWN_ACP_AGENTS.grok.args).toEqual(['agent', 'stdio']);
+    expect(Object.keys(KNOWN_ACP_AGENTS).sort()).toEqual(['agy', 'antigravity', 'cursor', 'gemini', 'grok', 'opencode']);
   });
 });
 
@@ -51,6 +53,13 @@ describe('resolveAcpAgentConfig', () => {
       command: 'opencode',
       args: ['acp', '--foo'],
     });
+  });
+
+  it('resolves Grok to its ACP stdio server and appends extra args', () => {
+    const grok = resolveAcpAgentConfig(['grok', '--verbose']);
+    expect(grok.agentName).toBe('grok');
+    expect(grok.command.endsWith('grok')).toBe(true);
+    expect(grok.args).toEqual(['agent', 'stdio', '--verbose']);
   });
 
   it('resolves custom command form with -- separator', () => {

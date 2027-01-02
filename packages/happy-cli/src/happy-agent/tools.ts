@@ -4,6 +4,7 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 import { createId } from '@paralleldrive/cuid2';
 import { agentEnvironment, agentId, agentPermissionMode, defineAgentTool, type AnyAgentTool } from '@slopus/happy-agent-base';
+import { grok_4_5_tools, grok_server_tools, type SessionTool } from '@slopus/happy-providers';
 import { Type } from '@sinclair/typebox';
 import type { Context } from '@steve.kite/stdlib';
 import type { HappyToolSandbox } from './toolSandbox';
@@ -224,7 +225,7 @@ function grepTypeMatcher(type: string | undefined): RegExp | undefined {
     return new RegExp(`\\.(${wanted.join('|')})$`, 'i');
 }
 
-export type HappyHarnessToolSurface = 'legacy' | 'claude' | 'codex';
+export type HappyHarnessToolSurface = 'legacy' | 'claude' | 'codex' | 'grok';
 
 /** Model families get the native tool names and shapes their providers were trained on. */
 export function happyHarnessToolSurface(providerKind: string | undefined): HappyHarnessToolSurface {
@@ -232,6 +233,7 @@ export function happyHarnessToolSurface(providerKind: string | undefined): Happy
         return 'claude';
     }
     if (providerKind === 'codex') return 'codex';
+    if (providerKind === 'grok') return 'grok';
     return 'legacy';
 }
 
@@ -247,6 +249,9 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
     }
     if (options.surface === 'codex') {
         return createCodexSurfaceTools(options.sandbox, options.processes);
+    }
+    if (options.surface === 'grok') {
+        return createGrokSurfaceTools(options.sandbox, options.processes);
     }
     const sandbox = options.sandbox;
     const background = createBackgroundBashManager(options.processes);
@@ -616,7 +621,7 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
                 truncated: entries.length >= MAX_LIST_ENTRIES,
             };
         },
-        toLLM(result) {
+        toLLM(result: { path: string; entries: string[]; truncated: boolean }) {
             return [{
                 type: 'text',
                 text: `${result.path}\n${result.entries.join('\n')}${result.truncated ? '\n…[list truncated]' : ''}`,
@@ -662,6 +667,359 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
     });
 
     return [bash, readFileTool, writeFileTool, editFileTool, listFilesTool, searchFilesTool, bashOutput, bashInput, killBash];
+}
+
+function grokToolDefinition(name: string): SessionTool {
+    const definition = grok_4_5_tools.find((tool) => tool.name === name);
+    if (!definition) throw new Error(`Missing Grok tool definition: ${name}`);
+    return definition;
+}
+
+/**
+ * Reuse one Happy executor behind the Grok tool descriptor the model was trained on.
+ * The captured descriptor owns the name, description and JSON schema; execution stays in the
+ * shared sandbox/permission path.
+ */
+function adaptGrokTool(
+    source: AnyAgentTool,
+    name: string,
+    mapArgs: (args: Record<string, unknown>) => Record<string, unknown>,
+    options: {
+        toLLM?: (result: any) => readonly { type: 'text'; text: string }[];
+        isError?: (result: any) => boolean;
+        shouldReviewInAutoMode?: (args: any, ctx: Context) => boolean | Promise<boolean>;
+    } = {},
+): AnyAgentTool {
+    const definition = grokToolDefinition(name);
+    const adapted = {
+        ...source,
+        name: definition.name,
+        description: definition.description ?? source.description,
+        parameters: definition.parameters,
+        async execute(ctx: Context, args: unknown, call: unknown) {
+            return await source.execute(ctx, mapArgs((args ?? {}) as Record<string, unknown>), call as any);
+        },
+        ...(options.toLLM ? { toLLM: options.toLLM } : {}),
+        ...(options.isError ? { isError: options.isError } : {}),
+        ...(options.shouldReviewInAutoMode ? { shouldReviewInAutoMode: options.shouldReviewInAutoMode } : {}),
+    } as AnyAgentTool;
+    return defineAgentTool(adapted as any) as AnyAgentTool;
+}
+
+function createGrokServerTool(definition: SessionTool): AnyAgentTool {
+    return defineAgentTool({
+        name: definition.name,
+        ...(definition.server ? { server: definition.server } : {}),
+        description: definition.description ?? '',
+        parameters: definition.parameters ?? Type.Object({}),
+        returnType: Type.Object({}),
+        shouldReviewInAutoMode: () => false,
+        async execute() {
+            throw new Error(`${definition.name} is a provider-owned server tool and cannot execute locally.`);
+        },
+        toLLM() {
+            return [];
+        },
+    } as any) as AnyAgentTool;
+}
+
+/**
+ * Grok Build's native tool surface.
+ *
+ * The model-facing names/schemas come from the captured Grok 4.5 definitions, while each
+ * executable tool delegates to the same sandboxed Happy harness implementation as the other
+ * surfaces. Server web_search/x_search run on Grok's backend. CLI-only surfaces (scheduler,
+ * workflow, plan mode, media generation) are intentionally not exposed.
+ */
+function createGrokSurfaceTools(
+    sandbox?: HappyToolSandbox,
+    processes?: HappyHarnessBackgroundProcesses,
+): AnyAgentTool[] {
+    const claudeTools = createClaudeSurfaceTools(sandbox, processes);
+    const claudeTool = (name: string): AnyAgentTool => {
+        const tool = claudeTools.find((candidate) => candidate.name === name);
+        if (!tool) throw new Error(`Missing base tool: ${name}`);
+        return tool;
+    };
+
+    const runTerminal = adaptGrokTool(
+        claudeTool('Bash'),
+        'run_terminal_command',
+        (args) => ({
+            command: typeof args.command === 'string' ? args.command : '',
+            timeout: typeof args.timeout === 'number' ? args.timeout : undefined,
+            description: typeof args.description === 'string' ? args.description : undefined,
+            run_in_background: args.background === true,
+        }),
+        {
+            shouldReviewInAutoMode: () => true,
+            toLLM(result: any) {
+                if (result.backgroundTaskId) {
+                    const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
+                    return [{
+                        type: 'text',
+                        text: `${output ? `${truncate(output)}\n` : ''}The command is still running as background task ${result.backgroundTaskId}. Read its output with get_command_or_subagent_output(task_ids=["${result.backgroundTaskId}"]) or stop it with kill_command_or_subagent(task_id="${result.backgroundTaskId}").`,
+                    }];
+                }
+                const parts: string[] = [];
+                if (result.stdout) parts.push(result.stdout);
+                if (result.stderr) parts.push(result.stderr);
+                if (result.timed_out) parts.push('[command timed out]');
+                if (result.aborted) parts.push('[command aborted]');
+                if (result.exit_code !== null && result.exit_code !== 0) {
+                    parts.push(`The command exited with code ${String(result.exit_code)}.`);
+                }
+                return [{ type: 'text', text: parts.length > 0 ? truncate(parts.join('\n')) : '(no output)' }];
+            },
+        },
+    );
+
+    const readFile = adaptGrokTool(
+        claudeTool('Read'),
+        'read_file',
+        (args) => ({
+            file_path: typeof args.target_file === 'string' ? args.target_file : '',
+            offset: typeof args.offset === 'number' ? args.offset : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+        }),
+        {
+            shouldReviewInAutoMode: () => false,
+            toLLM(result: any) {
+                if (result.returned_lines === 0) {
+                    return [{
+                        type: 'text',
+                        text: result.total_lines === 0
+                            ? '(empty file)'
+                            : `(no lines there; the file has ${String(result.total_lines)} lines)`,
+                    }];
+                }
+                const numbered = result.content
+                    .split('\n')
+                    .map((line: string, index: number) => `${String(result.start_line + index)}→${line}`)
+                    .join('\n');
+                return [{
+                    type: 'text',
+                    text: result.truncated
+                        ? `${numbered}\n[Showing lines ${String(result.start_line)} to ${String(result.start_line + result.returned_lines - 1)} of ${String(result.total_lines)}. Read on with offset.]`
+                        : numbered,
+                }];
+            },
+        },
+    );
+
+    const searchReplace = adaptGrokTool(
+        claudeTool('Edit'),
+        'search_replace',
+        (args) => ({
+            file_path: typeof args.file_path === 'string' ? args.file_path : '',
+            old_string: typeof args.old_string === 'string' ? args.old_string : '',
+            new_string: typeof args.new_string === 'string' ? args.new_string : '',
+            replace_all: args.replace_all === true,
+        }),
+        { shouldReviewInAutoMode: () => true },
+    );
+
+    const listDirDefinition = grokToolDefinition('list_dir');
+    const listDir = defineAgentTool({
+        name: listDirDefinition.name,
+        description: listDirDefinition.description ?? 'List files and directories.',
+        parameters: listDirDefinition.parameters as any,
+        returnType: Type.Object({
+            path: Type.String(),
+            entries: Type.Array(Type.String()),
+            truncated: Type.Boolean(),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(ctx: Context, args: { target_directory?: unknown }) {
+            const target = resolveInputPath(ctx, typeof args.target_directory === 'string' ? args.target_directory : '.');
+            if (sandbox && !sandbox.allowsRead(target)) {
+                throw new Error(`Path is not readable in the sandbox: ${target}`);
+            }
+            const entries: string[] = [];
+            await listFiles(target, 1, entries, sandbox);
+            return {
+                path: displayPath(ctx, target),
+                entries,
+                truncated: entries.length >= MAX_LIST_ENTRIES,
+            };
+        },
+        toLLM(result: { path: string; entries: string[]; truncated: boolean }) {
+            return [{
+                type: 'text',
+                text: `${result.path}\n${result.entries.join('\n')}${result.truncated ? '\n…[list truncated]' : ''}`,
+            }];
+        },
+    } as any) as AnyAgentTool;
+
+    const grep = adaptGrokTool(
+        claudeTool('Grep'),
+        'grep',
+        (args) => ({
+            ...args,
+            output_mode: 'content',
+            path: typeof args.path === 'string' ? args.path : undefined,
+            glob: typeof args.glob === 'string' ? args.glob : undefined,
+            type: typeof args.type === 'string' ? args.type : undefined,
+        }),
+        { shouldReviewInAutoMode: () => false },
+    );
+
+    const write = adaptGrokTool(
+        claudeTool('Write'),
+        'write',
+        (args) => ({
+            file_path: typeof args.file_path === 'string' ? args.file_path : '',
+            content: typeof args.content === 'string' ? args.content : '',
+        }),
+        { shouldReviewInAutoMode: () => true },
+    );
+
+    const getOutput = adaptGrokTool(
+        claudeTool('TaskOutput'),
+        'get_command_or_subagent_output',
+        (args) => {
+            const ids = Array.isArray(args.task_ids)
+                ? args.task_ids.filter((value): value is string => typeof value === 'string' && value.length > 0)
+                : [];
+            const timeout = typeof args.timeout_ms === 'number' ? args.timeout_ms : 0;
+            return {
+                task_id: ids[0] ?? '',
+                block: timeout > 0,
+                timeout: Math.max(0, timeout),
+            };
+        },
+        { shouldReviewInAutoMode: () => false },
+    );
+
+    const killTask = adaptGrokTool(
+        claudeTool('TaskStop'),
+        'kill_command_or_subagent',
+        (args) => ({ task_id: typeof args.task_id === 'string' ? args.task_id : '' }),
+        { shouldReviewInAutoMode: () => true },
+    );
+
+    return [
+        runTerminal,
+        readFile,
+        searchReplace,
+        listDir,
+        grep,
+        write,
+        getOutput,
+        killTask,
+        ...grok_server_tools.map(createGrokServerTool),
+    ];
+}
+
+/**
+ * Aliases that map Happy's shared runtime/platform tools onto Grok's native names. They are
+ * added only to the Grok surface, after the runtime and platform tools exist.
+ */
+export function createGrokToolAliases(options: {
+    createAgentTool?: AnyAgentTool;
+    runtimeTools?: readonly AnyAgentTool[];
+    platformTools?: readonly AnyAgentTool[];
+}): AnyAgentTool[] {
+    const aliases: AnyAgentTool[] = [];
+    const runtimeTool = (name: string) => options.runtimeTools?.find((tool) => tool.name === name);
+    const platformTool = (name: string) => options.platformTools?.find((tool) => tool.name === name);
+
+    const todoSource = runtimeTool('TodoWrite');
+    if (todoSource) {
+        const definition = grokToolDefinition('todo_write');
+        const current = new Map<string, { id: string; content: string; status: 'pending' | 'in_progress' | 'completed'; priority: 'high' | 'medium' | 'low' }>();
+        aliases.push(defineAgentTool({
+            name: definition.name,
+            description: definition.description,
+            parameters: definition.parameters as any,
+            returnType: todoSource.returnType as any,
+            shouldReviewInAutoMode: todoSource.shouldReviewInAutoMode,
+            async execute(ctx: Context, args: { merge?: boolean; todos?: Array<{ id?: string; content?: string | null; status?: string | null }> }, call: any) {
+                const merge = args.merge !== false;
+                if (!merge) current.clear();
+                for (const item of args.todos ?? []) {
+                    const id = typeof item.id === 'string' && item.id.length > 0 ? item.id : `todo-${current.size + 1}`;
+                    const previous = current.get(id);
+                    const content = typeof item.content === 'string' && item.content.trim().length > 0
+                        ? item.content
+                        : previous?.content ?? id;
+                    const status = item.status === 'in_progress'
+                        ? 'in_progress' as const
+                        : item.status === 'completed' || item.status === 'cancelled'
+                            ? 'completed' as const
+                            : 'pending' as const;
+                    current.set(id, {
+                        id,
+                        content,
+                        status,
+                        priority: previous?.priority ?? 'medium',
+                    });
+                }
+                const result = await todoSource.execute(ctx, { todos: [...current.values()] }, call);
+                const updated = (result as any)?.data?.newTodos;
+                if (Array.isArray(updated)) {
+                    current.clear();
+                    for (const item of updated) {
+                        if (typeof item?.id === 'string') current.set(item.id, item);
+                    }
+                }
+                return result;
+            },
+            toLLM: todoSource.toLLM as any,
+            isError: todoSource.isError as any,
+        } as any) as AnyAgentTool);
+    }
+
+    const askSource = platformTool('AskUserQuestion');
+    if (askSource) {
+        aliases.push(adaptGrokTool(
+            askSource,
+            'ask_user_question',
+            (args) => {
+                const questions = Array.isArray(args.questions) ? args.questions : [];
+                return {
+                    questions: questions.flatMap((raw) => {
+                        if (!raw || typeof raw !== 'object') return [];
+                        const question = raw as Record<string, unknown>;
+                        if (typeof question.question !== 'string') return [];
+                        const options = Array.isArray(question.options)
+                            ? question.options.flatMap((rawOption) => {
+                                if (!rawOption || typeof rawOption !== 'object') return [];
+                                const option = rawOption as Record<string, unknown>;
+                                if (typeof option.label !== 'string') return [];
+                                return [{
+                                    label: option.label,
+                                    ...(typeof option.description === 'string' ? { description: option.description } : {}),
+                                }];
+                            })
+                            : [];
+                        if (options.length === 0) return [];
+                        return [{
+                            question: question.question,
+                            ...(typeof question.header === 'string' ? { header: question.header } : {}),
+                            options,
+                            ...(question.multi_select === true || question.multiSelect === true ? { multiSelect: true } : {}),
+                        }];
+                    }),
+                };
+            },
+            { shouldReviewInAutoMode: () => false },
+        ));
+    }
+
+    if (options.createAgentTool) {
+        aliases.push(adaptGrokTool(
+            options.createAgentTool,
+            'spawn_subagent',
+            (args) => ({
+                prompt: typeof args.prompt === 'string' ? args.prompt : '',
+                ...(typeof args.description === 'string' ? { description: args.description } : {}),
+            }),
+            { shouldReviewInAutoMode: () => true },
+        ));
+    }
+
+    return aliases;
 }
 
 /**

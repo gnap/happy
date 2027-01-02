@@ -498,11 +498,11 @@ export function presentationForToolCall(input: ToolPresentationInput): AgentWire
     if (explicit) return explicit;
     const name = input.name;
     const lower = name.toLowerCase();
-    if (lower === 'create_agent' || lower === 'agent_spawn' || lower === 'spawn_agent') {
+    if (lower === 'create_agent' || lower === 'agent_spawn' || lower === 'spawn_agent' || lower === 'spawn_subagent') {
         return agentSpawnPresentation(input, args);
     }
     if (lower === 'apply_patch' || lower === 'edit_file' || lower === 'edit' || lower === 'str_replace_editor'
-        || lower === 'write_file' || lower === 'write' || lower === 'multi_edit' || lower === 'multiedit') {
+        || lower === 'write_file' || lower === 'write' || lower === 'search_replace' || lower === 'multi_edit' || lower === 'multiedit') {
         const diff = fileDiffPresentation(input, args, result, name);
         if (diff) return diff;
     }
@@ -523,7 +523,7 @@ export function presentationForToolCall(input: ToolPresentationInput): AgentWire
     if (lower === 'askuserquestion' || lower === 'request_user_input' || lower === 'ask_user_question') {
         return userInputPresentation(args, input.result);
     }
-    if (lower === 'exec_command' || lower === 'bash' || lower === 'shell') {
+    if (lower === 'exec_command' || lower === 'bash' || lower === 'shell' || lower === 'run_terminal_command') {
         const command = stringValue(args?.cmd) ?? stringValue(args?.command) ?? '';
         if (!command) return undefined;
         const resultObj = result;
@@ -539,7 +539,8 @@ export function presentationForToolCall(input: ToolPresentationInput): AgentWire
         } as AgentWirePresentation;
     }
     if (lower === 'write_stdin' || lower === 'kill_session' || lower === 'send_input'
-        || lower === 'bashinput' || lower === 'bash_input' || lower === 'background_terminal_interaction') {
+        || lower === 'bashinput' || lower === 'bash_input' || lower === 'background_terminal_interaction'
+        || lower === 'get_command_or_subagent_output' || lower === 'kill_command_or_subagent') {
         const resultObj = result;
         const sessionId = args?.session_id ?? resultObj?.session_id
             ?? args?.bash_id ?? resultObj?.bash_id ?? args?.task_id ?? resultObj?.task_id
@@ -557,11 +558,11 @@ export function presentationForToolCall(input: ToolPresentationInput): AgentWire
             ...(output.length > 0 ? { output } : {}),
         } as AgentWirePresentation;
     }
-    if (lower === 'read_file' || lower === 'read' || lower === 'list_files' || lower === 'ls'
+    if (lower === 'read_file' || lower === 'read' || lower === 'list_files' || lower === 'list_dir' || lower === 'ls'
         || lower === 'search_files' || lower === 'grep' || lower === 'glob') {
-        const path = stringValue(args?.path) ?? stringValue(args?.file_path) ?? stringValue(result?.path);
-        if (lower === 'list_files' || lower === 'ls') {
-            const target = path ?? stringValue(args?.pattern) ?? '.';
+        const path = stringValue(args?.path) ?? stringValue(args?.file_path) ?? stringValue(args?.target_file) ?? stringValue(result?.path);
+        if (lower === 'list_files' || lower === 'list_dir' || lower === 'ls') {
+            const target = stringValue(args?.target_directory) ?? path ?? stringValue(args?.pattern) ?? '.';
             return {
                 type: 'exploration',
                 operations: [{ kind: 'list', target }],

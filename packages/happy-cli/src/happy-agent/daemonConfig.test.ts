@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { HappyHarnessRuntimeConfig } from './harnessEnv';
+import { resolveHappyHarnessRuntime, type HappyHarnessRuntimeConfig } from './harnessEnv';
 import { CLAUDE_MODEL_OPTIONS, claudeModelForEnv } from './modelTiers';
 import { buildHappyHarnessDaemonConfig, emptyHappyHarnessDaemonConfig, HappyHarnessConfigPatchStore } from './daemonConfig';
 
@@ -65,6 +65,35 @@ describe('Happy Harness daemon config', () => {
                 { enabled: true, id: 'deepseek-opus', name: 'deepseek-opus[1m]', defaultEffort: 'medium' },
             ],
         });
+    });
+
+    it('publishes Grok model labels, context windows and per-model efforts', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            XAI_API_KEY: 'secret-key',
+            GROK_MODEL: 'grok-4.6',
+        });
+        const { config } = buildHappyHarnessDaemonConfig(runtime);
+        expect(config.models['grok-4.6']).toEqual({
+            autoCompactWindow: 375_000,
+            contextWindow: 500_000,
+            defaultEffort: 'medium',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            name: 'Grok 4.6',
+            serviceTiers: [],
+            serviceTierOptions: [{ id: null, label: 'Regular' }],
+        });
+        expect(config.models['grok-composer-2.5-fast']).toMatchObject({
+            contextWindow: 200_000,
+            efforts: ['off'],
+            defaultEffort: 'off',
+            name: 'Composer 2.5',
+        });
+        expect(config.providers.happy?.models.find((model) => model.id === 'grok-4.6')).toMatchObject({
+            name: 'Grok 4.6',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'medium',
+        });
+        expect(JSON.stringify(config)).not.toContain('secret-key');
     });
 
     it('falls back to 200k context and 75% auto-compaction when no larger window is declared', () => {

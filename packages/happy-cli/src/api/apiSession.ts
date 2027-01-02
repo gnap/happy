@@ -89,7 +89,7 @@ export type ACPMessageData =
     // Usage/metrics
     | { type: 'token_count';[key: string]: unknown };
 
-export type ACPProvider = 'gemini' | 'codex' | 'claude' | 'opencode';
+export type ACPProvider = 'gemini' | 'codex' | 'claude' | 'opencode' | 'grok';
 
 /** Legacy Claude "output" format data shape for old App compatibility. App requires uuid or message is dropped. */
 export type OutputFormatData =

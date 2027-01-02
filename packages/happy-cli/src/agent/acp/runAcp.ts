@@ -46,6 +46,17 @@ import {
 } from '@/utils/profileEnv';
 import { readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from './profileAgyAuth';
 import { ensureFreshAgyAuth, materializeAgyAuthForSession } from './agyAuthStore';
+import {
+  GROK_OAUTH_SCOPE,
+  grokAuthFilePath,
+  profileGrokHomeDir,
+  readGrokAuthRecordFile,
+  readProfileGrokAuth,
+  readProfileGrokAuthAccountId,
+  writeGrokAuthRecordFile,
+  type GrokAuthRecord,
+} from './profileGrokAuth';
+import { ensureFreshGrokAuth, materializeGrokAuthForSession } from './grokAuthStore';
 import { readAcpSessionRef, writeAcpSessionRef } from './sessionRef';
 import { initialLegacySmartProfileId, isLegacySmartProfileAutoTurn, resolveLegacySmartProfileSelection } from '@/smartProfile/legacy';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
@@ -609,9 +620,12 @@ type PendingTurn = {
   timeout: NodeJS.Timeout;
 };
 
-function resolveSessionFlavor(agentName: string): 'gemini' | 'agy' | 'opencode' | 'acp-cursor' | 'acp' {
+function resolveSessionFlavor(agentName: string): 'gemini' | 'agy' | 'opencode' | 'grok' | 'acp-cursor' | 'acp' {
   if (agentName === 'gemini') {
     return 'gemini';
+  }
+  if (agentName === 'grok') {
+    return 'grok';
   }
   // Antigravity is the Gemini-family harness, but keeps its own flavor so the App can show the
   // Antigravity label and its `low`/`high` effort scale.
@@ -748,7 +762,75 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
     return JSON.stringify(previousArgs) !== JSON.stringify(agyBackendArgs);
   };
+  let stopGrokAuthWatch: (() => void) | null = null;
+  const configureGrokAuth = async (): Promise<boolean> => {
+    if (opts.agentName !== 'grok') return false;
+    const previousHome = process.env.GROK_HOME;
+    const accountId = readProfileGrokAuthAccountId(process.env);
+    if (accountId) {
+      let record: GrokAuthRecord | undefined;
+      try {
+        record = (await ensureFreshGrokAuth({
+          accountId,
+          ...agyAuthRuntime,
+          ...(process.env.HAPPY_PROXY_ROUTE ? { routeName: process.env.HAPPY_PROXY_ROUTE } : {}),
+        })).record;
+      } catch (error) {
+        record = readGrokAuthRecordFile(grokAuthFilePath(configuration.happyHomeDir, accountId)) ?? undefined;
+        if (!record) {
+          throw new Error(
+            `Grok account login is unavailable: ${error instanceof Error ? error.message : String(error)}. Sign in again in the profile editor.`,
+          );
+        }
+      }
+      stopGrokAuthWatch?.();
+      const materialized = materializeGrokAuthForSession({
+        accountId,
+        sessionKey: sessionTag,
+        record,
+        ...agyAuthRuntime,
+      });
+      stopGrokAuthWatch = materialized.stop;
+      process.env.GROK_HOME = materialized.grokHome;
+      delete process.env.XAI_API_KEY;
+      delete process.env.GROK_API_KEY;
+      delete process.env.GROK_AUTH_ACCOUNT_ID;
+      delete process.env.GROK_AUTH_JSON;
+      delete process.env.GROK_AUTH_SAVED_AT;
+      logger.info(`[${opts.agentName}] Grok OAuth login — GROK_HOME at ${materialized.grokHome}`);
+    } else {
+      const inline = readProfileGrokAuth(process.env);
+      if (inline) {
+        try {
+          const parsed = JSON.parse(inline.authJson) as Record<string, unknown>;
+          const candidate = parsed[GROK_OAUTH_SCOPE];
+          if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) throw new Error('missing OAuth scope');
+          stopGrokAuthWatch?.();
+          stopGrokAuthWatch = null;
+          const grokHome = profileGrokHomeDir(configuration.happyHomeDir, `${sessionTag}-grok-inline`);
+          writeGrokAuthRecordFile(join(grokHome, 'auth.json'), candidate as GrokAuthRecord);
+          process.env.GROK_HOME = grokHome;
+          delete process.env.XAI_API_KEY;
+          delete process.env.GROK_API_KEY;
+          delete process.env.GROK_AUTH_ACCOUNT_ID;
+          delete process.env.GROK_AUTH_JSON;
+          delete process.env.GROK_AUTH_SAVED_AT;
+        } catch {
+          stopGrokAuthWatch?.();
+          stopGrokAuthWatch = null;
+          delete process.env.GROK_HOME;
+          delete process.env.GROK_AUTH_JSON;
+          delete process.env.GROK_AUTH_SAVED_AT;
+        }
+      } else {
+        stopGrokAuthWatch?.();
+        stopGrokAuthWatch = null;
+      }
+    }
+    return previousHome !== process.env.GROK_HOME;
+  };
   await configureAntigravityAuth();
+  await configureGrokAuth();
 
   const api = await ApiClient.create(opts.credentials);
   const settings = await readSettings();
@@ -1850,6 +1932,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     if (needsBackendRestart) {
       try {
         await configureAntigravityAuth();
+        await configureGrokAuth();
         if (!opts.backend) {
           const reason = envChanged || viaRelayChanged ? 'profile change' : 'session start';
           logger.debug(`[${opts.agentName}] ${envChanged || viaRelayChanged ? 'Profile changed' : 'Backend start'} (${currentProfileId ?? 'none'}), restarting ACP backend`);
@@ -1882,6 +1965,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
         if (isAntigravity) {
           try { await configureAntigravityAuth(); } catch { /* best-effort credential restore */ }
+        }
+        if (opts.agentName === 'grok') {
+          try { await configureGrokAuth(); } catch { /* best-effort credential restore */ }
         }
         session.updateMetadata((currentMetadata) => ({
           ...currentMetadata,

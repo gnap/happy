@@ -607,3 +607,23 @@ index 194c656..e564231 100644
      // OpenAI's Codex models page gives the subscription windows (Astra 272k, Sol 500k, both up to
      // 1M opt-in): https://learn.chatgpt.com/docs/models. Codex's models.json has no 6.2 entry yet,
      // so the hash, Lite shape, and low default follow the GPT-6.1 Sol and GPT-6 Astra entries.
+diff --git a/node_modules/@slopus/happy-providers/dist/index.js b/node_modules/@slopus/happy-providers/dist/index.js
+--- a/node_modules/@slopus/happy-providers/dist/index.js
++++ b/node_modules/@slopus/happy-providers/dist/index.js
+@@ -61,4 +61,6 @@
+ export { acpDiscoverModels } from "./protocol/acp/acpDiscoverModels.js";
+ export { FOREIGN_AGENT_TYPES, foreignAgentModelName, isForeignAgentModel, } from "./vendors/foreignAgents/ForeignAgent.js";
+ export { FOREIGN_AGENTS, foreignAgent } from "./vendors/foreignAgents/foreignAgents.js";
++export { grok_4_5_system_prompt } from "./vendors/grok/prompts/grok_4_5_system_prompt.js";
++export { grok_4_5_tools, grok_server_tools } from "./vendors/grok/tools/index.js";
+ //# sourceMappingURL=index.js.map
+diff --git a/node_modules/@slopus/happy-providers/dist/index.d.ts b/node_modules/@slopus/happy-providers/dist/index.d.ts
+--- a/node_modules/@slopus/happy-providers/dist/index.d.ts
++++ b/node_modules/@slopus/happy-providers/dist/index.d.ts
+@@ -77,4 +77,6 @@
+ export type { AcpSelectValue } from "./protocol/acp/impl/acpConfigOptions.js";
+ export { FOREIGN_AGENT_TYPES, foreignAgentModelName, isForeignAgentModel, type ForeignAgent, type ForeignAgentCredentials, type ForeignAgentModel, type ForeignAgentStart, type ForeignAgentType, } from "./vendors/foreignAgents/ForeignAgent.js";
+ export { FOREIGN_AGENTS, foreignAgent } from "./vendors/foreignAgents/foreignAgents.js";
++export { grok_4_5_system_prompt } from "./vendors/grok/prompts/grok_4_5_system_prompt.js";
++export { grok_4_5_tools, grok_server_tools } from "./vendors/grok/tools/index.js";
+ //# sourceMappingURL=index.d.ts.map

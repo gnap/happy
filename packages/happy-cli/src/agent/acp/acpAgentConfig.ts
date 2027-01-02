@@ -49,9 +49,32 @@ export function resolveAntigravityPath(): string {
   return 'agy';
 }
 
+/**
+ * Locate the official Grok CLI. The installer writes `~/.local/bin/grok`, which a daemon started
+ * by launchd may not have on PATH, so check known locations before `which`.
+ */
+export function resolveGrokPath(env: NodeJS.ProcessEnv = process.env): string {
+  const envPath = env.GROK_CLI_PATH?.trim();
+  if (envPath) return envPath;
+  const home = env.HOME?.trim() || homedir();
+  const preferred = [
+    join(home, '.local/bin/grok'),
+    '/opt/homebrew/bin/grok',
+    '/usr/local/bin/grok',
+  ];
+  const found = preferred.find((candidate) => existsSync(candidate));
+  if (found) return found;
+  try {
+    const fromWhich = execSync('which grok', { encoding: 'utf8' }).trim();
+    if (fromWhich) return fromWhich;
+  } catch { /* not in PATH */ }
+  return 'grok';
+}
+
 export const KNOWN_ACP_AGENTS: Record<string, AcpAgentConfig> = {
   gemini: { command: 'gemini', args: ['--experimental-acp'] },
   opencode: { command: 'opencode', args: ['acp'] },
+  get grok() { return { command: resolveGrokPath(), args: ['agent', 'stdio'] }; },
   // Antigravity replaced the retired Gemini CLI as the Gemini-family harness. `antigravity`
   // is accepted as the same agent's name for callers that spell the product out.
   get agy() { return { command: resolveAntigravityPath(), args: ['acp'] }; },

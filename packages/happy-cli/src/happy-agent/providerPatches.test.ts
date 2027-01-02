@@ -7,6 +7,9 @@ import {
     AnthropicProvider,
     ClaudeApiKeyCredential,
     foreignAgent,
+    grok_4_5_system_prompt,
+    grok_4_5_tools,
+    grok_server_tools,
     type SessionEvent,
 } from '@slopus/happy-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +22,19 @@ afterEach(async () => {
 });
 
 describe('patched @slopus/happy-providers behavior', () => {
+    it('exports the captured Grok prompt, tools and server search definitions', () => {
+        expect(grok_4_5_system_prompt).toContain('You are Grok 4.5 released by xAI.');
+        expect(grok_4_5_tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
+            'run_terminal_command',
+            'read_file',
+            'search_replace',
+            'todo_write',
+            'spawn_subagent',
+            'ask_user_question',
+        ]));
+        expect(grok_server_tools.map((tool) => tool.server?.type)).toEqual(['web_search', 'x_search']);
+    });
+
     it('maps Happy auto permission mode onto Claude Code default mode', () => {
         const agent = foreignAgent('claude-code', 'claude-code');
         expect(agent.profile.permissionOptions?.('auto')).toEqual([

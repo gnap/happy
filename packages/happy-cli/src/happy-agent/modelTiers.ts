@@ -9,6 +9,8 @@
  * environment.
  */
 
+import type { SessionReasoningEffort } from '@slopus/happy-providers';
+
 import {
     CODEX_MODEL_TIERS,
     codexModelOptions,
@@ -31,7 +33,73 @@ export type HappyModelOption = {
     readonly code: string;
     readonly name: string;
     readonly description?: string | null;
+    /** Per-model reasoning efforts; omitted for families whose options share one catalog. */
+    readonly effortLevels?: readonly SessionReasoningEffort[];
+    readonly defaultEffort?: SessionReasoningEffort;
 };
+
+export type HappyGrokModelDefinition = {
+    readonly id: string;
+    readonly name: string;
+    readonly effortLevels: readonly SessionReasoningEffort[];
+    readonly defaultEffort: SessionReasoningEffort;
+    readonly contextWindow: number;
+};
+
+/**
+ * Curated Grok Build model metadata, matching upstream Happy Agent / Desktop.
+ *
+ * Grok Build does not send a reasoning effort, so it exposes the single high level; Composer is
+ * off-only. Grok 4.7 and 4.6 accept low through extra-high and default to medium.
+ */
+export const GROK_MODEL_DEFINITIONS: Readonly<Record<string, HappyGrokModelDefinition>> = {
+    'grok-4.7': {
+        id: 'grok-4.7',
+        name: 'Grok 4.7',
+        effortLevels: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'medium',
+        contextWindow: 500_000,
+    },
+    'grok-4.6': {
+        id: 'grok-4.6',
+        name: 'Grok 4.6',
+        effortLevels: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'medium',
+        contextWindow: 500_000,
+    },
+    'grok-build': {
+        id: 'grok-build',
+        name: 'Grok Build',
+        effortLevels: ['high'],
+        defaultEffort: 'high',
+        contextWindow: 500_000,
+    },
+    'grok-4.5': {
+        id: 'grok-4.5',
+        name: 'Grok 4.5',
+        effortLevels: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
+        contextWindow: 500_000,
+    },
+    'grok-composer-2.5-fast': {
+        id: 'grok-composer-2.5-fast',
+        name: 'Composer 2.5',
+        effortLevels: ['off'],
+        defaultEffort: 'off',
+        contextWindow: 200_000,
+    },
+};
+
+export function grokModelDefinition(id: string): HappyGrokModelDefinition {
+    const normalized = id.trim().toLowerCase().replace(/^xai\//u, '');
+    return GROK_MODEL_DEFINITIONS[normalized] ?? {
+        id,
+        name: id,
+        effortLevels: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+        contextWindow: 200_000,
+    };
+}
 
 export const CLAUDE_MODEL_OPTIONS: readonly HappyModelOption[] = [
     { code: 'default', name: 'Default', description: 'Use CLI settings' },
@@ -179,7 +247,16 @@ export function codexModelForEnv(env: NodeJS.ProcessEnv, requested?: string | nu
 
 export function grokModelOptions(defaultModel: string): HappyModelOption[] {
     const ids = [...new Set([defaultModel, ...GROK_MODEL_IDS].filter((id) => id.trim().length > 0))];
-    return ids.map((id) => ({ code: id, name: id, description: null }));
+    return ids.map((id) => {
+        const definition = grokModelDefinition(id);
+        return {
+            code: id,
+            name: definition.name,
+            description: null,
+            effortLevels: definition.effortLevels,
+            defaultEffort: definition.defaultEffort,
+        };
+    });
 }
 
 /** Pick the model option key for one message, preserving the session's tier when still valid. */
@@ -199,7 +276,9 @@ export function selectHappyModelCode(
     const req = nonEmpty(requested);
     if (req && matches(req)) return req;
     if (req) {
-        const wanted = req.toLowerCase();
+        const normalizedReq = runtime.kind === 'grok' ? req.replace(/^xai\//iu, '') : req;
+        if (normalizedReq !== req && matches(normalizedReq)) return normalizedReq;
+        const wanted = normalizedReq.toLowerCase();
         const caseInsensitive = runtime.modelOptions.find(
             (option) => option.code.toLowerCase() === wanted,
         );
@@ -230,7 +309,12 @@ export function resolveHappyHarnessModel(
     }
     if (runtime.kind === 'grok') {
         const code = nonEmpty(requested);
-        if (code && runtime.modelOptions.some((option) => option.code === code)) return code;
+        if (code) {
+            const bare = code.replace(/^xai\//iu, '');
+            const match = runtime.modelOptions.find((option) =>
+                option.code === code || option.code.toLowerCase() === bare.toLowerCase());
+            if (match) return match.code;
+        }
         return runtime.model;
     }
     return runtime.model;

@@ -12,13 +12,14 @@ function machineDeps(overrides: Partial<HarnessSupportDeps> = {}): HarnessSuppor
     const versions: Record<string, VersionProbe> = {
         codex: { ok: true, stdout: 'codex-cli 0.153.0\n', stderr: '' },
         agy: { ok: true, stdout: 'agy 1.5.25\n', stderr: '' },
+        grok: { ok: true, stdout: 'grok 0.2.111 (94172f2aa4e5) [stable]\n', stderr: '' },
     };
     return {
         env: { PATH: '/usr/bin', HOME: '/tmp/happy-home' },
         isExecutable: () => true,
         findOnPath: (command) => `/usr/bin/${command}`,
         runVersion: async (binary) => {
-            const key = binary.endsWith('/codex') ? 'codex' : binary.endsWith('/agy') ? 'agy' : '';
+            const key = binary.endsWith('/codex') ? 'codex' : binary.endsWith('/agy') ? 'agy' : binary.endsWith('/grok') ? 'grok' : '';
             return versions[key] ?? { ok: true, stdout: '', stderr: '' };
         },
         now: () => 1_000,
@@ -51,6 +52,8 @@ describe('daemon harness support detection', () => {
         expect(available.gemini).toMatchObject({ available: true });
         expect(available.agy).toMatchObject({ available: true, version: '1.5.25' });
         expect(available.agy.binary).toMatch(/agy$/);
+        expect(available.grok).toMatchObject({ available: true, version: '0.2.111' });
+        expect(available.grok.binary).toMatch(/grok$/);
         expect(available['happy-agent']).toMatchObject({ available: true, version: '0.14.0-test' });
 
         const missing = await detectHarnessAvailability(machineDeps({
@@ -63,13 +66,17 @@ describe('daemon harness support detection', () => {
         expect(missing.gemini).toMatchObject({ available: false, reasonCode: 'missing-cli' });
         expect(missing.gemini.reason).toContain('Gemini CLI');
         expect(missing.agy.reason).toContain('Antigravity CLI');
+        expect(missing.grok).toMatchObject({ available: false, reasonCode: 'missing-cli' });
+        expect(missing.grok.reason).toContain('Grok CLI');
     });
 
     it('rejects an outdated Codex CLI or Antigravity CLI with the required version', async () => {
         const deps = machineDeps({
             runVersion: async (binary) => binary.endsWith('/codex')
                 ? { ok: true, stdout: 'codex-cli 0.152.9\n', stderr: '' }
-                : { ok: true, stdout: 'agy 1.5.4\n', stderr: '' },
+                : binary.endsWith('/grok')
+                    ? { ok: true, stdout: 'grok 0.1.9\n', stderr: '' }
+                    : { ok: true, stdout: 'agy 1.5.4\n', stderr: '' },
         });
         const result = await detectHarnessAvailability(deps);
         expect(result.codex).toMatchObject({
@@ -86,6 +93,12 @@ describe('daemon harness support detection', () => {
             version: '1.5.4',
             requiredVersion: '1.5.5',
         });
+        expect(result.grok).toMatchObject({
+            available: false,
+            reasonCode: 'cli-outdated',
+            version: '0.1.9',
+            requiredVersion: '0.2.0',
+        });
     });
 
     it('evaluates Happy Agent profile support from provider env and suggests the right harness', async () => {
@@ -94,6 +107,12 @@ describe('daemon harness support detection', () => {
             profiles: [
                 claudeProfile,
                 antigravityProfile,
+                {
+                    profileId: 'grok-profile',
+                    name: 'Grok',
+                    compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: false, grok: true },
+                    environmentVariables: { XAI_API_KEY: 'xai-key' },
+                },
                 {
                     profileId: 'compat-missing',
                     name: 'OpenAI-compatible',
@@ -124,6 +143,13 @@ describe('daemon harness support detection', () => {
             suggestedHarness: 'agy',
         });
         expect(report.profiles['agy-profile']?.['happy-agent']?.reason).toContain('antigravity harness');
+
+        expect(report.profiles['grok-profile']?.grok).toEqual({ supported: true });
+        expect(report.profiles['grok-profile']?.claude).toMatchObject({
+            supported: false,
+            reasonCode: 'profile-incompatible',
+            suggestedHarness: 'grok',
+        });
 
         expect(report.profiles['compat-missing']?.['happy-agent']).toMatchObject({
             supported: false,

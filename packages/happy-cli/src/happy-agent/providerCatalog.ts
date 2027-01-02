@@ -269,7 +269,7 @@ export function happyRouteCompatibilityIdentity(
     return hashEntries(runtimeKind, entries);
 }
 
-const CREDENTIAL_KEY_PATTERN = /(API_KEY|AUTH_TOKEN|OAUTH_TOKEN|CODEX_AUTH|ACCESS_KEY|SECRET|PASSWORD)/i;
+const CREDENTIAL_KEY_PATTERN = /(API_KEY|AUTH_TOKEN|OAUTH_TOKEN|CODEX_AUTH|GROK_AUTH|ACCESS_KEY|SECRET|PASSWORD)/i;
 
 /** Opaque credential revision: changes when a key/token changes, never on model/endpoint edits. */
 export function happyCredentialRevision(env: NodeJS.ProcessEnv): string {
@@ -289,7 +289,7 @@ export function providerModelsForRuntime(
 ): HappyHarnessProviderModel[] {
     const models: HappyHarnessProviderModel[] = [];
     const seen = new Set<string>();
-    const supportedEfforts = HAPPY_AGENT_EFFORT_LEVELS.map(String);
+    const fallbackEfforts = HAPPY_AGENT_EFFORT_LEVELS.map(String);
     for (const option of runtime.modelOptions) {
         const resolved = resolveHappyHarnessModel(runtime, option.code);
         if (!resolved || seen.has(resolved)) continue;
@@ -297,8 +297,8 @@ export function providerModelsForRuntime(
         models.push({
             id: resolved,
             label: option.name || resolved,
-            defaultEffort: runtime.defaultEffort,
-            supportedEfforts,
+            defaultEffort: option.defaultEffort ?? runtime.defaultEffort,
+            supportedEfforts: option.effortLevels ? option.effortLevels.map(String) : fallbackEfforts,
         });
     }
     if (models.length === 0 && runtime.model) {
@@ -306,7 +306,7 @@ export function providerModelsForRuntime(
             id: runtime.model,
             label: runtime.model,
             defaultEffort: runtime.defaultEffort,
-            supportedEfforts,
+            supportedEfforts: fallbackEfforts,
         });
     }
     return models;

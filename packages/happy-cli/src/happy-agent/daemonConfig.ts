@@ -287,7 +287,7 @@ export function buildHappyHarnessDaemonConfig(
         });
         const efforts = runtimeEfforts(runtime, resolvedModel);
         const defaultEffort = runtimeDefaultEffort(runtime, resolvedModel);
-        const name = contextModel || resolvedModel;
+        const name = runtime.kind === 'grok' ? (option.name || contextModel || resolvedModel) : (contextModel || resolvedModel);
         models[resolvedModel] = {
             autoCompactWindow,
             contextWindow,

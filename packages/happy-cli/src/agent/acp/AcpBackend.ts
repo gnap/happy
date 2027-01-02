@@ -34,6 +34,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { delay } from '@/utils/time';
 import { checkAntigravityVersion } from './antigravityVersion';
+import { checkGrokVersion } from './grokVersion';
 import { parseAcpUsageUpdate } from './acpUsage';
 import packageJson from '../../../package.json';
 
@@ -135,6 +136,12 @@ export function describeAcpError(agentName: string, error: unknown): string {
     /authentication required|not authenticated|unauthenticated/i.test(detail)
   ) {
     return `${detail} — Antigravity needs GEMINI_API_KEY in its profile, or a Google login in agy`;
+  }
+  if (
+    agentName === 'grok' &&
+    /authentication required|not authenticated|unauthenticated|unauthorized/i.test(detail)
+  ) {
+    return `${detail} — Grok needs an account login in the profile editor, a local \`grok login\`, or XAI_API_KEY`;
   }
   return detail;
 }
@@ -462,6 +469,13 @@ export class AcpBackend implements AgentBackend {
           throw new Error(check.error);
         }
         logger.debug(`[AcpBackend] Antigravity CLI version ${check.version}`);
+      }
+      if (this.options.agentName === 'grok') {
+        const check = checkGrokVersion(this.options.command);
+        if (!check.ok) {
+          throw new Error(check.error);
+        }
+        logger.debug(`[AcpBackend] Grok CLI version ${check.version}`);
       }
       // Spawn the ACP agent process
       const args = this.options.args || [];

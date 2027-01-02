@@ -6,6 +6,8 @@ import {
     codexDefaultModelCode,
     codexModelForEnv,
     codexModelOptionsForApp,
+    grokModelDefinition,
+    grokModelOptions,
     resolveHappyHarnessModel,
     selectHappyModelCode,
 } from './modelTiers';
@@ -132,6 +134,36 @@ describe('Happy Harness model tiers', () => {
         expect(selectHappyModelCode(runtime, 'deepseek-flash', 'opus')).toBe('opus');
         expect(selectHappyModelCode(runtime, 'deepseek-flash[1m]', 'sonnet')).toBe('sonnet');
         expect(selectHappyModelCode(runtime, 'deepseek-flash', 'default')).toBe('default');
+    });
+
+    it('exposes per-model Grok effort metadata and accepts xai/ model spellings', () => {
+        expect(grokModelDefinition('grok-4.6')).toMatchObject({
+            name: 'Grok 4.6',
+            effortLevels: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'medium',
+            contextWindow: 500_000,
+        });
+        expect(grokModelDefinition('xai/grok-4.5')).toMatchObject({
+            name: 'Grok 4.5',
+            effortLevels: ['low', 'medium', 'high'],
+            defaultEffort: 'high',
+        });
+        expect(grokModelOptions('grok-4.5').map((option) => option.code)).toEqual([
+            'grok-4.5',
+            'grok-4.7',
+            'grok-4.6',
+            'grok-build',
+            'grok-composer-2.5-fast',
+        ]);
+        const runtime = {
+            kind: 'grok' as const,
+            env: {},
+            model: 'grok-4.5',
+            modelOptions: grokModelOptions('grok-4.5'),
+            defaultModelCode: 'grok-4.5',
+        };
+        expect(resolveHappyHarnessModel(runtime, 'xai/grok-4.6')).toBe('grok-4.6');
+        expect(selectHappyModelCode(runtime, 'xai/grok-4.7', 'grok-4.5')).toBe('grok-4.7');
     });
 
     it('resolves runtime model selection for Claude and Codex families', () => {
