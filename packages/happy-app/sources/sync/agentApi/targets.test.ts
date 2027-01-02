@@ -68,6 +68,21 @@ describe('orderedAgentApiEndpoints', () => {
             .toEqual([]);
     });
 
+    it('prefers a channel carrying the machine over an unproven published LAN address', () => {
+        const view = state({
+            lanEndpoints: { [MACHINE]: { baseUrls: [LAN] } },
+            relayEndpoints: { [MACHINE]: { baseUrl: RELAY, source: 'published' } },
+        });
+        expect(orderedAgentApiEndpoints({
+            drivers: channelDrivers(view, ['lan', 'relay', 'server']),
+            machineId: MACHINE,
+            now: 1_000,
+        })).toEqual([
+            { channel: 'relay', route: 'relay', baseUrl: RELAY },
+            { channel: 'lan', route: 'lan', baseUrl: LAN },
+        ]);
+    });
+
     it('leaves out an address whose failures demoted it, and offers it again after the backoff', () => {
         const now = 100_000;
         const demoted = state({

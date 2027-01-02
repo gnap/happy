@@ -267,6 +267,45 @@ describe('AgentApiSessions', () => {
         expect(sessions.activeSessionIds()).toEqual([]);
     });
 
+    it('passes all daemon endpoints into the controller target', async () => {
+        const captured: Array<{ sendEndpoints?: readonly unknown[] }> = [];
+        const availability: Array<[string, string]> = [];
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            onAvailability: (sessionId, state) => availability.push([sessionId, state]),
+            createController: ((input: { sendEndpoints?: readonly unknown[] }) => {
+                captured.push(input);
+                return {
+                    store: { subscribe: vi.fn(() => () => {}) },
+                    start: vi.fn(async () => 'available' as const),
+                    stop: vi.fn(),
+                };
+            }) as never,
+        });
+        const endpoints = [
+            { baseUrl: 'http://10.0.0.2:55673', route: 'lan' as const },
+            { baseUrl: 'https://relay.example/r/' + 'a'.repeat(32), route: 'relay' as const },
+        ];
+        try {
+            sessions.wantOnly([{
+                sessionId: 'agent-1',
+                machineId: 'machine-1',
+                route: 'lan',
+                baseUrl: 'http://10.0.0.2:55673',
+                sendEndpoints: endpoints,
+                machineKey: new Uint8Array(32),
+            }]);
+            await waitFor(() => availability.length === 1);
+            expect(captured[0]?.sendEndpoints).toBe(endpoints);
+        } finally {
+            sessions.closeAll('done');
+            clearAllAgentApiCache();
+            overrideHotWindowStore(null);
+        }
+    });
+
     it('passes the watchdog clock through to every active controller', async () => {
         const maintainConnection = vi.fn();
         const sessions = new AgentApiSessions({

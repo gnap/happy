@@ -281,9 +281,11 @@ describe('Happy Harness send over the daemon Agent API with the server channel u
 
             await sessions.send('agent-1', { id: 'local-1', text: 'hello from the app', delivery: 'steer', mode: MODE }, target, undefined, sendEndpoints);
 
-            // The write went through the relay and its verdict was recorded.
+            // The write went through the relay and its verdict was recorded. The snapshot reads
+            // before it also proved the same relay address.
             expect(daemon.requests).toContainEqual({ method: 'POST', path: '/v0/agents/agent-1/send' });
-            expect(health).toEqual([{ route: 'relay', baseUrl: relayBaseUrl, ok: true }]);
+            expect(health.length).toBeGreaterThan(0);
+            expect(health.every((entry) => entry.route === 'relay' && entry.baseUrl === relayBaseUrl && entry.ok)).toBe(true);
 
             // The session received the message and answered; one send created one exchange.
             const messages = daemon.messagesFor('agent-1');
@@ -318,7 +320,7 @@ describe('Happy Harness send over the daemon Agent API with the server channel u
                 sessions.send('agent-2', { id: 'local-lost', text: 'retry me', delivery: 'steer', mode: MODE }, target, undefined, sendEndpoints),
             ).rejects.toMatchObject({ code: 'network' });
 
-            expect(health).toEqual([{ route: 'relay', baseUrl: relayBaseUrl, ok: false }]);
+            expect(health[health.length - 1]).toEqual({ route: 'relay', baseUrl: relayBaseUrl, ok: false });
             const failedPending = sessions.getState('agent-2')!.pending
                 .find((message) => message.id === 'local-lost') as AgentApiPendingMessage | undefined;
             expect(failedPending?.localSend?.status).toBe('failed');

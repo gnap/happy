@@ -47,8 +47,8 @@ export function orderedAgentApiEndpoints(args: {
         return [];
     }
     const now = args.now ?? Date.now();
-    const seen = new Set<string>();
-    const endpoints: AgentApiEndpoint[] = [];
+    const candidates: Array<{ endpoint: AgentApiEndpoint; reachable: boolean; order: number }> = [];
+    let order = 0;
     for (const driver of args.drivers) {
         if (driver.channel === 'server') {
             continue;
@@ -62,18 +62,37 @@ export function orderedAgentApiEndpoints(args: {
         if (!driver.accepts('send', args.machineId, now)) {
             continue;
         }
+        // A channel can offer an address the machine published about itself without that address
+        // ever having answered this device. The relay's directory entry, or a LAN discovery, is a
+        // reachability observation; a published address alone is only a claim. Rank the channels
+        // that have something to show for themselves ahead of a claim, while keeping the device's
+        // channel priority among equals. The Agent API has no per-read endpoint fallback on the
+        // stream, so opening the controller on an untried, unreachable LAN claim made the whole
+        // session look unavailable even while its relay route was carrying it.
+        const reachable = driver.machine(args.machineId, now)?.reachable === true;
         for (const endpoint of driver.endpoints(args.machineId, now)) {
             if (endpoint.kind !== 'address') {
                 continue;
             }
-            // One entry per address: the same relay URL reached through a socket and through the
-            // published route is one place, and trying it twice would only double a timeout.
-            if (seen.has(endpoint.baseUrl)) {
-                continue;
-            }
-            seen.add(endpoint.baseUrl);
-            endpoints.push({ channel: driver.channel, route: endpoint.route, baseUrl: endpoint.baseUrl });
+            candidates.push({
+                endpoint: { channel: driver.channel, route: endpoint.route, baseUrl: endpoint.baseUrl },
+                reachable,
+                order: order++,
+            });
         }
+    }
+    // One entry per address: the same relay URL reached through a socket and through the published
+    // route is one place, and trying it twice would only double a timeout. Sorting before dedupe
+    // also lets a reachable claim win over a duplicate unreachable one.
+    candidates.sort((a, b) => Number(b.reachable) - Number(a.reachable) || a.order - b.order);
+    const seen = new Set<string>();
+    const endpoints: AgentApiEndpoint[] = [];
+    for (const candidate of candidates) {
+        if (seen.has(candidate.endpoint.baseUrl)) {
+            continue;
+        }
+        seen.add(candidate.endpoint.baseUrl);
+        endpoints.push(candidate.endpoint);
     }
     return endpoints;
 }
