@@ -9,6 +9,7 @@ export const HARNESS_IDS = [
     'cursor',
     'gemini',
     'agy',
+    'grok',
     'happy-agent',
 ] as const;
 
@@ -75,6 +76,8 @@ export function harnessIdForAgent(agent: string | null | undefined): HarnessId {
             return 'gemini';
         case 'agy':
             return 'agy';
+        case 'grok':
+            return 'grok';
         case 'happy-agent':
             return 'happy-agent';
         case 'claude':

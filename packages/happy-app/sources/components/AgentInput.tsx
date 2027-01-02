@@ -99,6 +99,7 @@ interface AgentInputProps {
             codex: boolean | null;
             cursor?: boolean | null;
             gemini?: boolean | null;
+            grok?: boolean | null;
         };
         /**
          * Background tasks the CLI is still running, so the turn is still open.
@@ -150,7 +151,7 @@ interface AgentInputProps {
     };
     alwaysShowContextSize?: boolean;
     maxContextSize?: number;
-    agentType?: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
+    agentType?: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok';
     onAgentClick?: () => void;
     machineName?: string | null;
     onMachineClick?: () => void;
@@ -1790,7 +1791,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             fontWeight: '600',
                                             ...Typography.default('semiBold'),
                                         }}>
-                                            {props.agentType === 'claude' ? t('agentInput.agent.claude') : props.agentType === 'codex' ? t('agentInput.agent.codex') : props.agentType === 'cursor' ? t('agentInput.agent.cursor') : props.agentType === 'agy' ? t('agentInput.agent.agy') : t('agentInput.agent.gemini')}
+                                            {props.agentType === 'claude' ? t('agentInput.agent.claude') : props.agentType === 'codex' ? t('agentInput.agent.codex') : props.agentType === 'cursor' ? t('agentInput.agent.cursor') : props.agentType === 'agy' ? t('agentInput.agent.agy') : props.agentType === 'grok' ? t('agentInput.agent.grok') : t('agentInput.agent.gemini')}
                                         </Text>
                                     </Pressable>
                                 )}

@@ -159,7 +159,9 @@ public final class HappyMacOSNativeModule: Module {
   private let oauthLock = NSLock()
   private var codexLoginSession: HappyMacCodexLoginSession?
   private var agyLoginSession: HappyMacAgyLoginSession?
+  private var grokLoginSession: HappyMacGrokLoginSession?
   private var codexBrowserSession: HappyMacBrowserSession?
+  private var grokBrowserSession: HappyMacBrowserSession?
 
   public func definition() -> ModuleDefinition {
     Name("HappyMacOSNative")
@@ -454,6 +456,57 @@ public final class HappyMacOSNativeModule: Module {
     AsyncFunction("codexLoginCloseWindow") { (promise: Promise) in
       DispatchQueue.global(qos: .userInitiated).async {
         self.performCodexLoginCloseWindow()
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("grokLoginPreflight") { (route: String, promise: Promise) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        promise.resolve(self.performGrokLoginPreflight(route: route))
+      }
+    }
+
+    AsyncFunction("grokLoginStart") { (route: String, promise: Promise) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          promise.resolve(try self.performGrokLoginStart(route: route))
+        } catch {
+          promise.reject("E_GROK_LOGIN", Self.oauthErrorMessage(error))
+        }
+      }
+    }
+
+    AsyncFunction("grokLoginFinish") { (promise: Promise) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          promise.resolve(try self.performGrokLoginFinish())
+        } catch {
+          promise.reject("E_GROK_LOGIN", Self.oauthErrorMessage(error))
+        }
+      }
+    }
+
+    AsyncFunction("grokLoginCancel") { (promise: Promise) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        self.performGrokLoginCancel()
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("grokLoginOpenWindow") { (url: String, proxyUrl: String, code: String, promise: Promise) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          try self.performGrokLoginOpenWindow(url: url, proxyUrl: proxyUrl, code: code)
+          promise.resolve()
+        } catch {
+          promise.reject("E_GROK_LOGIN", Self.oauthErrorMessage(error))
+        }
+      }
+    }
+
+    AsyncFunction("grokLoginCloseWindow") { (promise: Promise) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        self.performGrokLoginCloseWindow()
         promise.resolve()
       }
     }
@@ -1458,6 +1511,7 @@ private class HappyMacOAuthLoginSession {
 }
 
 private final class HappyMacCodexLoginSession: HappyMacOAuthLoginSession {}
+private final class HappyMacGrokLoginSession: HappyMacOAuthLoginSession {}
 
 private final class HappyMacAgyLoginSession: HappyMacOAuthLoginSession {
   let stdinPipe: Pipe
@@ -1597,6 +1651,40 @@ extension HappyMacOSNativeModule {
       }
     }
     throw HappyMacOAuthError("Antigravity CLI not found. Install it from https://antigravity.google/cli/install.sh or set HAPPY_AGY_BIN.")
+  }
+
+  private static func findGrokExecutable() throws -> URL {
+    let environment = ProcessInfo.processInfo.environment
+    for key in ["HAPPY_GROK_BIN", "GROK_CLI_PATH"] {
+      if let explicit = environment[key] {
+        let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+          continue
+        }
+        if isExecutableFile(trimmed) {
+          return URL(fileURLWithPath: trimmed)
+        }
+        throw HappyMacOAuthError("\(key) points at \(trimmed), which is not an executable file")
+      }
+    }
+    let home = environment["HOME"] ?? NSHomeDirectory()
+    let candidates = [
+      joinPath(home, ".local/bin/grok"),
+      "/opt/homebrew/bin/grok",
+      "/usr/local/bin/grok",
+      joinPath(home, ".bun/bin/grok"),
+      "/usr/bin/grok",
+    ]
+    for candidate in candidates where isExecutableFile(candidate) {
+      return URL(fileURLWithPath: candidate)
+    }
+    for directory in pathComponents(environment["PATH"]) {
+      let candidate = joinPath(directory, "grok")
+      if isExecutableFile(candidate) {
+        return URL(fileURLWithPath: candidate)
+      }
+    }
+    throw HappyMacOAuthError("Grok CLI not found. Install the official Grok Build CLI (installer writes ~/.local/bin/grok) or set HAPPY_GROK_BIN.")
   }
 
   private static func chromeCandidates() -> [String] {
@@ -1918,6 +2006,80 @@ extension HappyMacOSNativeModule {
     return nil
   }
 
+  private static func isGrokSignInURL(_ value: String) -> Bool {
+    guard value.hasPrefix("https://") else { return false }
+    guard let hostEnd = value.dropFirst("https://".count).firstIndex(where: { $0 == "/" || $0 == ":" }) else {
+      return false
+    }
+    let host = String(value[value.index(value.startIndex, offsetBy: "https://".count)..<hostEnd]).lowercased()
+    return host == "x.ai" || host.hasSuffix(".x.ai")
+  }
+
+  private static func withGrokUserCode(_ url: String, code: String?) -> String {
+    guard let code, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return url }
+    if queryParam(url, key: "user_code") != nil { return url }
+    let separator = url.contains("?") ? "&" : "?"
+    return "\(url)\(separator)user_code=\(code.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? code)"
+  }
+
+  private static func parseGrokLoginOutput(_ input: String) -> (String, String?)? {
+    let text = stripAnsi(input)
+    let allTokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    var foundURL: String?
+    for token in allTokens {
+      let candidate = trimmedToken(token)
+      if isGrokSignInURL(candidate) && (candidate.contains("device") || candidate.contains("oauth")) {
+        foundURL = candidate
+        break
+      }
+    }
+    if foundURL == nil {
+      for token in allTokens {
+        let candidate = trimmedToken(token)
+        if isGrokSignInURL(candidate) {
+          foundURL = candidate
+          break
+        }
+      }
+    }
+    guard let url = foundURL else { return nil }
+    var code = queryParam(url, key: "user_code") ?? queryParam(url, key: "code")
+    if code == nil {
+      let lines = splitLines(text)
+      for (index, line) in lines.enumerated() {
+        if !line.lowercased().contains("code") { continue }
+        let tokens = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        for (position, token) in tokens.enumerated() where trimmedToken(token).lowercased() == "code" {
+          if position + 1 < tokens.count {
+            let next = trimmedToken(tokens[position + 1])
+            if looksLikeUserCode(next) { code = next }
+          }
+        }
+        if code != nil { break }
+        for nextLine in lines.dropFirst(index + 1) {
+          let trimmed = nextLine.trimmingCharacters(in: .whitespacesAndNewlines)
+          if trimmed.isEmpty { continue }
+          let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+          let candidate = trimmedToken(firstToken)
+          if looksLikeUserCode(candidate) { code = candidate }
+          break
+        }
+        if code != nil { break }
+      }
+    }
+    if code == nil {
+      for token in allTokens {
+        let candidate = trimmedToken(token)
+        let hasUppercase = candidate.unicodeScalars.contains { $0.value >= 0x41 && $0.value <= 0x5A }
+        if candidate.contains("-"), hasUppercase, looksLikeUserCode(candidate) {
+          code = candidate
+          break
+        }
+      }
+    }
+    return (url, code)
+  }
+
   private static func hexNibble(_ byte: UInt8) -> UInt8? {
     switch byte {
     case 48...57:
@@ -2028,6 +2190,17 @@ extension HappyMacOSNativeModule {
       return false
     }
     return nonEmptyString(token["access_token"]) != nil || nonEmptyString(token["refresh_token"]) != nil
+  }
+
+  private static func isUsableGrokAuth(_ value: String) -> Bool {
+    let scope = "https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828"
+    guard let parsed = parseJsonObject(value), let record = parsed[scope] as? [String: Any] else {
+      return false
+    }
+    if let mode = nonEmptyString(record["auth_mode"]), mode != "oidc" {
+      return false
+    }
+    return nonEmptyString(record["key"]) != nil || nonEmptyString(record["refresh_token"]) != nil
   }
 
   private static func agyTokenMetadata(_ value: String) -> (String?, String?) {
@@ -2295,6 +2468,271 @@ extension HappyMacOSNativeModule {
     oauthLock.lock()
     let browser = codexBrowserSession
     codexBrowserSession = nil
+    oauthLock.unlock()
+    guard let browser else { return }
+    DispatchQueue.global(qos: .utility).async {
+      if browser.process.isRunning {
+        browser.process.terminate()
+      }
+      let deadline = Date().addingTimeInterval(1.0)
+      while browser.process.isRunning && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+      if browser.process.isRunning {
+        kill(browser.process.processIdentifier, SIGKILL)
+      }
+      browser.process.waitUntilExit()
+      try? FileManager.default.removeItem(at: browser.directory)
+    }
+  }
+
+  private func claimGrokSession(_ session: HappyMacGrokLoginSession) -> Bool {
+    oauthLock.lock()
+    defer { oauthLock.unlock() }
+    guard grokLoginSession === session else { return false }
+    grokLoginSession = nil
+    return true
+  }
+
+  private func isGrokSessionActive(_ session: HappyMacGrokLoginSession) -> Bool {
+    oauthLock.lock()
+    defer { oauthLock.unlock() }
+    return grokLoginSession === session && !session.isCancelled
+  }
+
+  func performGrokLoginPreflight(route: String) -> [String: Any] {
+    do {
+      _ = try Self.findGrokExecutable()
+      let proxy = try Self.routeProxy(route: route)
+      if proxy != nil && Self.findChromeOptional() == nil {
+        throw HappyMacOAuthError("Google Chrome not found. Install Chrome or set HAPPY_CHROME_BIN to route the sign-in window through the selected route.")
+      }
+      return ["ok": true, "proxyUrl": Self.optionalValue(proxy), "error": NSNull()]
+    } catch {
+      return ["ok": false, "proxyUrl": NSNull(), "error": Self.oauthErrorMessage(error)]
+    }
+  }
+
+  func performGrokLoginStart(route: String) throws -> [String: Any] {
+    oauthLock.lock()
+    let alreadyRunning = grokLoginSession != nil
+    oauthLock.unlock()
+    if alreadyRunning {
+      throw HappyMacOAuthError("a sign-in is already in progress")
+    }
+
+    let grok = try Self.findGrokExecutable()
+    let direct = route.trimmingCharacters(in: .whitespacesAndNewlines) == "direct"
+    let proxyUrl = try Self.routeProxy(route: route)
+    let directory = try Self.makeLoginDirectory(name: "grok-login")
+
+    var environment = ProcessInfo.processInfo.environment
+    environment["GROK_HOME"] = directory.path
+    environment["GROK_DISABLE_AUTOUPDATER"] = "1"
+    Self.applyProxyEnvironment(&environment, proxyUrl: proxyUrl, direct: direct)
+
+    let process = Process()
+    process.executableURL = grok
+    process.arguments = ["login", "--device-auth"]
+    process.environment = environment
+    process.standardInput = FileHandle.nullDevice
+    let stdoutPipe = Pipe()
+    let stderrPipe = Pipe()
+    process.standardOutput = stdoutPipe
+    process.standardError = stderrPipe
+    do {
+      try process.run()
+    } catch {
+      try? FileManager.default.removeItem(at: directory)
+      throw HappyMacOAuthError("could not start \(grok.path): \(error.localizedDescription)")
+    }
+
+    let output = HappyMacOAuthOutput()
+    Self.attachReader(stdoutPipe, to: output)
+    Self.attachReader(stderrPipe, to: output)
+    let session = HappyMacGrokLoginSession(
+      process: process,
+      directory: directory,
+      output: output,
+      stdoutPipe: stdoutPipe,
+      stderrPipe: stderrPipe
+    )
+
+    oauthLock.lock()
+    if grokLoginSession != nil {
+      oauthLock.unlock()
+      session.markCancelled()
+      session.terminate()
+      session.waitUntilExit()
+      session.cleanup()
+      throw HappyMacOAuthError("a sign-in is already in progress")
+    }
+    grokLoginSession = session
+    oauthLock.unlock()
+
+    let deadline = Date().addingTimeInterval(Self.oauthWaitForURLSeconds)
+    while true {
+      if !isGrokSessionActive(session) {
+        throw HappyMacOAuthError("sign-in was cancelled")
+      }
+      if let parsed = Self.parseGrokLoginOutput(output.snapshot()) {
+        if !isGrokSessionActive(session) {
+          throw HappyMacOAuthError("sign-in was cancelled")
+        }
+        return [
+          "url": Self.withGrokUserCode(parsed.0, code: parsed.1),
+          "code": Self.optionalValue(parsed.1),
+          "proxyUrl": Self.optionalValue(proxyUrl),
+        ]
+      }
+      if !process.isRunning {
+        session.waitUntilExit()
+        guard claimGrokSession(session) else {
+          throw HappyMacOAuthError("sign-in was cancelled")
+        }
+        let status = Self.exitStatus(process)
+        let tail = Self.tail(output.snapshot(), lines: 8)
+        session.cleanup()
+        throw HappyMacOAuthError("grok login exited (\(status)) before printing a sign-in URL:\n\(tail)")
+      }
+      if Date() >= deadline {
+        guard claimGrokSession(session) else {
+          throw HappyMacOAuthError("sign-in was cancelled")
+        }
+        let tail = Self.tail(output.snapshot(), lines: 8)
+        session.terminate()
+        session.waitUntilExit()
+        session.cleanup()
+        throw HappyMacOAuthError("grok login did not print a sign-in URL within \(Int(Self.oauthWaitForURLSeconds))s:\n\(tail)")
+      }
+      Thread.sleep(forTimeInterval: 0.12)
+    }
+  }
+
+  func performGrokLoginFinish() throws -> [String: Any] {
+    oauthLock.lock()
+    let session = grokLoginSession
+    oauthLock.unlock()
+    guard let session else {
+      throw HappyMacOAuthError("no sign-in is in progress")
+    }
+
+    session.waitUntilExit()
+    guard claimGrokSession(session) else {
+      throw HappyMacOAuthError("sign-in was cancelled")
+    }
+
+    let process = session.process
+    let succeeded = process.terminationReason == .exit && process.terminationStatus == 0
+    var result: [String: Any]?
+    var failure: HappyMacOAuthError?
+    if succeeded {
+      let path = session.directory.appendingPathComponent("auth.json")
+      do {
+        let authJson = try String(contentsOf: path, encoding: .utf8)
+        if Self.isUsableGrokAuth(authJson) {
+          result = ["authJson": authJson, "savedAt": Self.nowMs()]
+        } else {
+          failure = HappyMacOAuthError("grok login succeeded but auth.json does not contain a usable xAI OAuth session")
+        }
+      } catch {
+        failure = HappyMacOAuthError("grok login succeeded but auth.json could not be read: \(error.localizedDescription)")
+      }
+    } else {
+      let tail = Self.tail(session.output.snapshot(), lines: 8)
+      failure = HappyMacOAuthError("grok login exited (\(Self.exitStatus(process))):\n\(tail)")
+    }
+    session.cleanup()
+    if let failure {
+      throw failure
+    }
+    return result ?? [:]
+  }
+
+  func performGrokLoginCancel() {
+    oauthLock.lock()
+    let session = grokLoginSession
+    grokLoginSession = nil
+    session?.markCancelled()
+    oauthLock.unlock()
+    guard let session else { return }
+    session.terminate()
+    session.waitUntilExit()
+    session.cleanup()
+  }
+
+  func performGrokLoginOpenWindow(url: String, proxyUrl: String, code: String) throws {
+    performGrokLoginCloseWindow()
+    let effectiveURL = Self.withGrokUserCode(url, code: code)
+    guard let target = URL(string: effectiveURL), let scheme = target.scheme?.lowercased() else {
+      throw HappyMacOAuthError("invalid sign-in URL")
+    }
+    if scheme != "https" {
+      throw HappyMacOAuthError("the sign-in URL must use https")
+    }
+    let trimmedProxy = proxyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveProxy = trimmedProxy.isEmpty ? nil : trimmedProxy
+
+    if let chrome = Self.findChromeOptional() {
+      let profile = FileManager.default.temporaryDirectory
+        .appendingPathComponent("happy-grok-login-\(ProcessInfo.processInfo.processIdentifier)-\(Self.nowMs())")
+      do {
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+      } catch {
+        throw HappyMacOAuthError("could not create browser profile: \(error.localizedDescription)")
+      }
+      let process = Process()
+      process.executableURL = chrome
+      var arguments = [
+        "--user-data-dir=\(profile.path)",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--new-window",
+      ]
+      if let effectiveProxy {
+        arguments.append("--proxy-server=\(effectiveProxy)")
+      }
+      arguments.append(target.absoluteString)
+      process.arguments = arguments
+      process.standardInput = FileHandle.nullDevice
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      do {
+        try process.run()
+      } catch {
+        try? FileManager.default.removeItem(at: profile)
+        throw HappyMacOAuthError("could not open browser: \(error.localizedDescription)")
+      }
+      let browser = HappyMacBrowserSession(process: process, directory: profile)
+      oauthLock.lock()
+      grokBrowserSession = browser
+      oauthLock.unlock()
+      return
+    }
+
+    if effectiveProxy != nil {
+      throw HappyMacOAuthError("Google Chrome not found; cannot route the sign-in window through the selected route.")
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    process.arguments = [target.absoluteString]
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    do {
+      try process.run()
+    } catch {
+      throw HappyMacOAuthError("could not open browser: \(error.localizedDescription)")
+    }
+    DispatchQueue.global(qos: .utility).async {
+      process.waitUntilExit()
+    }
+  }
+
+  func performGrokLoginCloseWindow() {
+    oauthLock.lock()
+    let browser = grokBrowserSession
+    grokBrowserSession = nil
     oauthLock.unlock()
     guard let browser else { return }
     DispatchQueue.global(qos: .utility).async {

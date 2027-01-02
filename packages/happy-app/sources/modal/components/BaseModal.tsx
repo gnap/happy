@@ -1,13 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import {
     View,
-    Modal,
     TouchableWithoutFeedback,
     Animated,
     StyleSheet,
     KeyboardAvoidingView,
     Platform
 } from 'react-native';
+import { Modal } from '@/components/PlatformModal';
 
 // On web, stop events from propagating to expo-router's modal overlay
 // which intercepts clicks when it applies pointer-events: none to body
@@ -33,9 +33,16 @@ export function BaseModal({
     transparent = true,
     closeOnBackdrop = true
 }: BaseModalProps) {
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    // react-native-macos' Fabric/Animated native driver is not reliable in the
+    // bridgeless build: the fade can stay at opacity 0 and leave an invisible
+    // modal blocking the window. Render it at full opacity instead.
+    const skipAnimation = Platform.OS === 'macos';
+    const fadeAnim = useRef(new Animated.Value(skipAnimation ? 1 : 0)).current;
 
     useEffect(() => {
+        if (skipAnimation) {
+            return;
+        }
         if (visible) {
             Animated.timing(fadeAnim, {
                 toValue: 1,
@@ -49,7 +56,7 @@ export function BaseModal({
                 useNativeDriver: true
             }).start();
         }
-    }, [visible, fadeAnim]);
+    }, [visible, fadeAnim, skipAnimation]);
 
     const handleBackdropPress = () => {
         if (closeOnBackdrop && onClose) {

@@ -995,7 +995,7 @@ export type LanSpawnRequest = {
     directory: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'happy-agent';
+    agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'grok' | 'happy-agent';
     clientRequestId?: string;
     profileId?: string | null;
     smartProfileId?: string | null;

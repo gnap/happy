@@ -40,6 +40,14 @@ import {
     agyLoginStart,
     agyLoginSubmitCode,
 } from '@/sync/agyLogin';
+import {
+    grokLoginCancel,
+    grokLoginCloseWindow,
+    grokLoginFinish,
+    grokLoginOpenWindow,
+    grokLoginPreflight,
+    grokLoginStart,
+} from '@/sync/grokLogin';
 
 /**
  * Who the login belongs to, for the status line only.
@@ -89,6 +97,7 @@ export function ProfileEditForm({
         { value: 'cursor' as const, label: t('sessionInfo.aiProviderName.cursor') },
         { value: 'gemini' as const, label: t('sessionInfo.aiProviderName.gemini') },
         { value: 'agy' as const, label: t('sessionInfo.aiProviderName.agy') },
+        { value: 'grok' as const, label: t('sessionInfo.aiProviderName.grok') },
     ]), []);
     const selectedAgentLabel = agentOptions.find((option) => option.value === agent)?.label ?? '';
 
@@ -115,6 +124,28 @@ export function ProfileEditForm({
     const [agyCodeInput, setAgyCodeInput] = React.useState('');
     const agyLoginCancelled = React.useRef(false);
     const canSignInToAgy = Platform.OS === 'macos' || (Platform.OS === 'web' && isRunningInTauri());
+
+    // A Grok profile either signs in through the official CLI's device-code flow or states an
+    // xAI API key/endpoint. The login becomes an account document; the session materialises a
+    // managed GROK_HOME from it.
+    const [grokBaseUrl, setGrokBaseUrl] = React.useState(profile.grokConfig?.baseUrl ?? '');
+    const [grokApiKey, setGrokApiKey] = React.useState(profile.grokConfig?.apiKey ?? '');
+    const [grokModel, setGrokModel] = React.useState(profile.grokConfig?.model ?? '');
+    const [grokAuth, setGrokAuth] = React.useState(profile.grokConfig?.auth);
+    const [grokAuthMethod, setGrokAuthMethod] = React.useState<'apiKey' | 'account'>(
+        profile.grokConfig?.auth ? 'account' : 'apiKey',
+    );
+    const [grokLogin, setGrokLogin] = React.useState<{
+        phase: 'idle' | 'starting' | 'waiting' | 'error';
+        code?: string;
+        url?: string;
+        proxyUrl?: string;
+        message?: string;
+    }>({ phase: 'idle' });
+    const [grokCodeCopied, setGrokCodeCopied] = React.useState(false);
+    const [grokLinkCopied, setGrokLinkCopied] = React.useState(false);
+    const grokLoginCancelled = React.useRef(false);
+    const canSignInToGrok = Platform.OS === 'macos' || (Platform.OS === 'web' && isRunningInTauri());
 
     // The profile's egress is the named route. The old "traffic through relay" switch was a
     // second control that the route branch ignored, so it is not offered here any more: a person
@@ -299,6 +330,105 @@ export function ProfileEditForm({
         }
     }, [agyCodeInput]);
 
+    const cancelGrokLogin = React.useCallback(async () => {
+        grokLoginCancelled.current = true;
+        await grokLoginCancel().catch(() => {});
+        await grokLoginCloseWindow().catch(() => {});
+        setGrokLogin({ phase: 'idle' });
+        setGrokCodeCopied(false);
+        setGrokLinkCopied(false);
+    }, []);
+
+    const startGrokLogin = React.useCallback(async () => {
+        if (grokLogin.phase === 'starting' || grokLogin.phase === 'waiting') return;
+        grokLoginCancelled.current = false;
+        setGrokLogin({ phase: 'starting' });
+        setGrokCodeCopied(false);
+        setGrokLinkCopied(false);
+        const route = proxyRoute.trim() || DIRECT_ROUTE;
+        try {
+            const preflight = await grokLoginPreflight(route);
+            if (!preflight.ok) {
+                setGrokLogin({ phase: 'error', message: preflight.error ?? t('profiles.grokLoginFailed') });
+                return;
+            }
+            const started = await grokLoginStart(route);
+            if (grokLoginCancelled.current) {
+                await grokLoginCancel().catch(() => {});
+                return;
+            }
+            setGrokLogin({
+                phase: 'waiting',
+                code: started.code,
+                url: started.url,
+                proxyUrl: started.proxyUrl,
+            });
+            await grokLoginOpenWindow(started.url, started.proxyUrl, started.code);
+            const result = await grokLoginFinish();
+            if (grokLoginCancelled.current) return;
+            const reference = await sync.publishGrokLogin(result.authJson, result.savedAt);
+            if (grokLoginCancelled.current) return;
+            setGrokAuth(reference);
+            // A completed sign-in must not be lost if the editor is closed without tapping Save.
+            const storedProfiles = storage.getState().settings.profiles ?? [];
+            const storedIndex = storedProfiles.findIndex((candidate) => candidate.id === profile.id);
+            if (storedIndex >= 0) {
+                const updatedProfiles = [...storedProfiles];
+                updatedProfiles[storedIndex] = {
+                    ...updatedProfiles[storedIndex],
+                    grokConfig: { ...updatedProfiles[storedIndex].grokConfig, auth: reference },
+                    updatedAt: Date.now(),
+                };
+                sync.applySettings({ profiles: updatedProfiles });
+            }
+            setGrokLogin({ phase: 'idle' });
+        } catch (error) {
+            if (grokLoginCancelled.current) {
+                setGrokLogin({ phase: 'idle' });
+                return;
+            }
+            await grokLoginCancel().catch(() => {});
+            setGrokLogin({
+                phase: 'error',
+                message: error instanceof Error ? error.message : String(error),
+            });
+        } finally {
+            await grokLoginCloseWindow().catch(() => {});
+        }
+    }, [grokLogin.phase, profile.id, proxyRoute]);
+
+    const copyGrokCode = React.useCallback(async () => {
+        if (!grokLogin.code) return;
+        try {
+            await Clipboard.setStringAsync(grokLogin.code);
+            setGrokCodeCopied(true);
+        } catch {
+            setGrokCodeCopied(false);
+        }
+    }, [grokLogin.code]);
+
+    const copyGrokLoginLink = React.useCallback(async () => {
+        if (!grokLogin.url) return;
+        try {
+            await Clipboard.setStringAsync(grokLogin.url);
+            setGrokLinkCopied(true);
+        } catch {
+            setGrokLinkCopied(false);
+        }
+    }, [grokLogin.url]);
+
+    const reopenGrokLoginWindow = React.useCallback(async () => {
+        if (!grokLogin.url) return;
+        try {
+            await grokLoginOpenWindow(grokLogin.url, grokLogin.proxyUrl, grokLogin.code);
+        } catch (error) {
+            setGrokLogin({
+                phase: 'error',
+                message: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }, [grokLogin.url, grokLogin.proxyUrl, grokLogin.code]);
+
     const handleSave = () => {
         if (!name.trim()) return;
         const route = proxyRoute.trim();
@@ -329,12 +459,25 @@ export function ProfileEditForm({
                     }),
             }
             : undefined;
+        const storedGrokAuth = grokAuthMethod === 'account' ? grokAuth : undefined;
+        const grokConfig = agent === 'grok' && (storedGrokAuth || grokBaseUrl.trim() || grokApiKey.trim() || grokModel.trim())
+            ? {
+                ...(storedGrokAuth
+                    ? { auth: storedGrokAuth }
+                    : {
+                        ...(grokBaseUrl.trim() ? { baseUrl: grokBaseUrl.trim() } : {}),
+                        ...(grokApiKey.trim() ? { apiKey: grokApiKey.trim() } : {}),
+                    }),
+                ...(grokModel.trim() ? { model: grokModel.trim() } : {}),
+            }
+            : undefined;
         onSave({
             ...profile,
             name: name.trim(),
             environmentVariables,
             codexConfig,
             agyConfig,
+            grokConfig,
             compatibility: compatibilityForAgent(agent),
             proxyRoute: route ? route : undefined,
             updatedAt: Date.now(),
@@ -728,6 +871,202 @@ export function ProfileEditForm({
                                 />
                             </>
                         )}
+                    </View>
+                )}
+
+                {/* Grok credential — a device-code login or an API key/endpoint */}
+                {!profile.isBuiltIn && agent === 'grok' && (
+                    <View>
+                        <Text style={formStyles.sectionTitle}>
+                            {t('sessionInfo.aiProviderName.grok')}
+                        </Text>
+                        <Text style={formStyles.switchDescription}>
+                            {t('profiles.grokConfigDescription')}
+                        </Text>
+                        <View style={{ height: 8 }} />
+
+                        <Text style={formStyles.sectionTitle}>{t('profiles.grokAuthMethod')}</Text>
+                        <Text style={formStyles.switchDescription}>{t('profiles.grokAuthMethodDescription')}</Text>
+                        <View style={formStyles.routeFieldBlock}>
+                            <Pressable
+                                testID="grok-auth-method"
+                                style={formStyles.routeField}
+                                onPress={(event) => openChoiceMenu(
+                                    event,
+                                    (['apiKey', 'account'] as const).map((method) => ({
+                                        id: method,
+                                        label: method === 'account'
+                                            ? t('profiles.grokAuthMethodAccount')
+                                            : t('profiles.grokAuthMethodApiKey'),
+                                        checked: grokAuthMethod === method,
+                                        onSelect: () => setGrokAuthMethod(method),
+                                    })),
+                                )}
+                            >
+                                <Text style={formStyles.routeFieldText}>
+                                    {grokAuthMethod === 'account'
+                                        ? t('profiles.grokAuthMethodAccount')
+                                        : t('profiles.grokAuthMethodApiKey')}
+                                </Text>
+                                <Ionicons
+                                    name="chevron-down"
+                                    size={18}
+                                    color={theme.colors.textSecondary}
+                                />
+                            </Pressable>
+                        </View>
+
+                        {grokAuthMethod === 'account' ? (
+                            (grokAuth || canSignInToGrok) ? (
+                            <View style={formStyles.codexAuthBox}>
+                                {grokAuth ? (
+                                    <>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.grokSignedIn')}</Text>
+                                        {(grokAuth.userId || grokAuth.email) && (
+                                            <Text style={formStyles.codexAuthText}>
+                                                {[grokAuth.userId, grokAuth.email].filter(Boolean).join(' · ')}
+                                            </Text>
+                                        )}
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            testID="grok-sign-out"
+                                            style={formStyles.codexAuthButton}
+                                            onPress={() => setGrokAuth(undefined)}
+                                        >
+                                            <Ionicons name="log-out-outline" size={16} color={theme.colors.button.primary.tint} />
+                                            <Text style={formStyles.codexAuthButtonText}>{t('profiles.grokSignOut')}</Text>
+                                        </Pressable>
+                                    </>
+                                ) : grokLogin.phase === 'waiting' ? (
+                                    <>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.grokEnterCode')}</Text>
+                                        {grokLogin.code && (
+                                            <Text testID="grok-auth-code" style={formStyles.codexAuthCode}>
+                                                {grokLogin.code}
+                                            </Text>
+                                        )}
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.grokWaiting')}</Text>
+                                        {grokLogin.code && (
+                                            <>
+                                                <View style={{ height: 8 }} />
+                                                <Pressable
+                                                    testID="grok-copy-code"
+                                                    style={formStyles.codexAuthButton}
+                                                    onPress={copyGrokCode}
+                                                >
+                                                    <Ionicons
+                                                        name={grokCodeCopied ? 'checkmark-outline' : 'copy-outline'}
+                                                        size={16}
+                                                        color={theme.colors.button.primary.tint}
+                                                    />
+                                                    <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>
+                                                        {grokCodeCopied ? t('common.copied') : t('profiles.grokCopyCode')}
+                                                    </Text>
+                                                </Pressable>
+                                            </>
+                                        )}
+                                        {grokLogin.url && (
+                                            <>
+                                                <View style={{ height: 8 }} />
+                                                <Pressable
+                                                    testID="grok-copy-login-link"
+                                                    style={formStyles.codexAuthButton}
+                                                    onPress={copyGrokLoginLink}
+                                                >
+                                                    <Ionicons
+                                                        name={grokLinkCopied ? 'checkmark-outline' : 'copy-outline'}
+                                                        size={16}
+                                                        color={theme.colors.button.primary.tint}
+                                                    />
+                                                    <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>
+                                                        {grokLinkCopied ? t('common.copied') : t('profiles.grokCopyLoginLink')}
+                                                    </Text>
+                                                </Pressable>
+                                                <View style={{ height: 8 }} />
+                                                <Pressable
+                                                    testID="grok-reopen-window"
+                                                    style={formStyles.codexAuthButton}
+                                                    onPress={reopenGrokLoginWindow}
+                                                >
+                                                    <Ionicons name="open-outline" size={16} color={theme.colors.button.primary.tint} />
+                                                    <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>
+                                                        {t('profiles.grokReopenWindow')}
+                                                    </Text>
+                                                </Pressable>
+                                            </>
+                                        )}
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            testID="grok-cancel"
+                                            style={formStyles.codexAuthButton}
+                                            onPress={async () => { await cancelGrokLogin(); }}
+                                        >
+                                            <Ionicons name="close-outline" size={16} color={theme.colors.button.primary.tint} />
+                                            <Text style={formStyles.codexAuthButtonText}>{t('common.cancel')}</Text>
+                                        </Pressable>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.grokLoginDescription')}</Text>
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            testID="grok-sign-in"
+                                            style={formStyles.codexAuthButton}
+                                            onPress={startGrokLogin}
+                                            disabled={grokLogin.phase === 'starting'}
+                                        >
+                                            {grokLogin.phase === 'starting'
+                                                ? <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
+                                                : <Ionicons name="log-in-outline" size={16} color={theme.colors.button.primary.tint} />}
+                                            <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>
+                                                {t('profiles.grokSignIn')}
+                                            </Text>
+                                        </Pressable>
+                                    </>
+                                )}
+                                {grokLogin.phase === 'error' && grokLogin.message && (
+                                    <Text testID="grok-error" style={formStyles.codexAuthError}>
+                                        {t('profiles.grokLoginFailed')}: {grokLogin.message}
+                                    </Text>
+                                )}
+                            </View>
+                            ) : (
+                                <Text style={formStyles.switchDescription}>{t('profiles.grokDesktopOnly')}</Text>
+                            )
+                        ) : (
+                            <>
+                                <Text style={formStyles.sectionTitle}>{t('profiles.baseURL')}</Text>
+                                <TextInput
+                                    style={formStyles.textInput}
+                                    value={grokBaseUrl}
+                                    onChangeText={setGrokBaseUrl}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    keyboardType="url"
+                                />
+                                <Text style={formStyles.sectionTitle}>{t('profiles.authToken')}</Text>
+                                <TextInput
+                                    style={formStyles.textInput}
+                                    value={grokApiKey}
+                                    onChangeText={setGrokApiKey}
+                                    placeholder={t('profiles.enterToken')}
+                                    placeholderTextColor={theme.colors.input.placeholder}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    secureTextEntry
+                                />
+                            </>
+                        )}
+                        <Text style={formStyles.sectionTitle}>{t('profiles.model')}</Text>
+                        <TextInput
+                            style={formStyles.textInput}
+                            value={grokModel}
+                            onChangeText={setGrokModel}
+                            placeholder={t('profiles.defaultModel')}
+                            placeholderTextColor={theme.colors.input.placeholder}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                        />
                     </View>
                 )}
 

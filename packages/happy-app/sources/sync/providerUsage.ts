@@ -7,7 +7,7 @@
  */
 import { getProfileEnvironmentVariables, effectiveProfileAgent, type AIBackendProfile } from './settings';
 
-export type ProviderHarness = 'codex' | 'agy' | 'claude';
+export type ProviderHarness = 'codex' | 'agy' | 'claude' | 'grok';
 
 export type ProviderUsageWindowKind = 'session' | 'week' | 'month' | 'other';
 
@@ -97,6 +97,22 @@ export function authenticatedProviderProfiles(profiles: readonly AIBackendProfil
                 result.push({
                     profileId: profile.id,
                     harness: 'agy',
+                    environmentVariables,
+                });
+            }
+            continue;
+        }
+        if (agent === 'grok') {
+            // The daemon probes Grok's CLI OAuth session. API-key-only profiles are skipped:
+            // they have no Grok plan window to report.
+            const usesApiKey = Boolean(
+                environmentVariables.XAI_API_KEY?.trim()
+                || environmentVariables.GROK_API_KEY?.trim(),
+            );
+            if (!usesApiKey) {
+                result.push({
+                    profileId: profile.id,
+                    harness: 'grok',
                     environmentVariables,
                 });
             }

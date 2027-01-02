@@ -20,7 +20,7 @@ function profile(overrides: Partial<AIBackendProfile> = {}): AIBackendProfile {
 
 describe('compatibilityForAgent', () => {
     it('names exactly one agent, whichever it is', () => {
-        for (const agent of ['claude', 'codex', 'cursor', 'gemini', 'agy'] as const) {
+        for (const agent of ['claude', 'codex', 'cursor', 'gemini', 'agy', 'grok'] as const) {
             const compatibility = compatibilityForAgent(agent);
             expect(Object.values(compatibility).filter(Boolean)).toHaveLength(1);
             expect(validateProfileForAgent(profile({ compatibility }), agent)).toBe(true);
@@ -45,6 +45,13 @@ describe('compatibilityForAgent', () => {
         expect(validateProfileForAgent(profile({ compatibility }), 'agy')).toBe(true);
         expect(validateProfileForAgent(profile({ compatibility }), 'gemini')).toBe(false);
         expect(agentChoiceOf(profile({ compatibility }))).toBe('agy');
+    });
+
+    it('keeps a Grok profile distinct from the other harnesses', () => {
+        const compatibility = compatibilityForAgent('grok');
+        expect(validateProfileForAgent(profile({ compatibility }), 'grok')).toBe(true);
+        expect(validateProfileForAgent(profile({ compatibility }), 'claude')).toBe(false);
+        expect(agentChoiceOf(profile({ compatibility }))).toBe('grok');
     });
 });
 
@@ -74,6 +81,15 @@ describe('legacy multi-agent profiles', () => {
         });
         expect(validateProfileForAgent(legacy, 'codex')).toBe(true);
         expect(validateProfileForAgent(legacy, 'gemini')).toBe(false);
+    });
+
+    it('reads XAI_/GROK_ variables as a Grok profile', () => {
+        const legacy = profile({
+            environmentVariables: [{ name: 'XAI_API_KEY', value: 'xai-key' }],
+        });
+        expect(validateProfileForAgent(legacy, 'grok')).toBe(true);
+        expect(validateProfileForAgent(legacy, 'claude')).toBe(false);
+        expect(agentChoiceOf(legacy)).toBe('grok');
     });
 
     it('leaves built-in profiles on their declared map', () => {

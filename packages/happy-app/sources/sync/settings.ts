@@ -186,6 +186,56 @@ const AgyConfigSchema = z.object({
     auth: AgyAuthSchema.optional(),
 });
 
+/** A Grok OAuth sign-in from the official CLI's device-code flow. */
+const GrokAuthSchema = z.object({
+    /** Legacy inline auth.json snapshot (only mixed-build compatibility; new profiles use accountId). */
+    authJson: z.string().min(1).optional(),
+    /** Reference to the account-scoped Grok login document. */
+    accountId: z.string().min(1).optional(),
+    savedAt: z.number(),
+    userId: z.string().optional(),
+    email: z.string().optional(),
+});
+
+export const GROK_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyGrokAuthReference';
+
+export function grokAuthReferencePlaceholder(accountId: string): string {
+    return JSON.stringify({ [GROK_AUTH_REFERENCE_PLACEHOLDER_KEY]: { accountId } });
+}
+
+export function grokAuthReferenceAccountIdFromPlaceholder(authJson: string | undefined | null): string | undefined {
+    if (!authJson) return undefined;
+    try {
+        const parsed = JSON.parse(authJson) as Record<string, unknown>;
+        const reference = parsed?.[GROK_AUTH_REFERENCE_PLACEHOLDER_KEY];
+        const accountId = reference && typeof reference === 'object'
+            ? (reference as Record<string, unknown>).accountId
+            : undefined;
+        return typeof accountId === 'string' && accountId ? accountId : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export function isGrokAuthReferencePlaceholder(authJson: string | undefined | null): boolean {
+    return grokAuthReferenceAccountIdFromPlaceholder(authJson) !== undefined;
+}
+
+export function isGrokAuthReference(auth: { accountId?: string; authJson?: string } | undefined): auth is { accountId: string; authJson?: string } {
+    return !!auth?.accountId && (!auth.authJson || isGrokAuthReferencePlaceholder(auth.authJson));
+}
+
+/**
+ * Grok's credential: either an xAI API key/endpoint, or a device-code OAuth account login managed
+ * by the official Grok CLI. The login is materialised into a per-session GROK_HOME by the CLI/daemon.
+ */
+const GrokConfigSchema = z.object({
+    baseUrl: z.string().optional(),
+    apiKey: z.string().optional(),
+    model: z.string().optional(),
+    auth: GrokAuthSchema.optional(),
+});
+
 // Tmux configuration schema
 const TmuxConfigSchema = z.object({
     sessionName: z.string().optional(),
@@ -207,6 +257,8 @@ const ProfileCompatibilitySchema = z.object({
     gemini: z.boolean().default(true),
     /** Antigravity; absent on profiles written before the harness existed. */
     agy: z.boolean().optional(),
+    /** Grok Build CLI harness; absent on profiles written before the harness existed. */
+    grok: z.boolean().optional(),
 });
 
 export const AIBackendProfileSchema = z.object({
@@ -223,6 +275,7 @@ export const AIBackendProfileSchema = z.object({
     togetherAIConfig: TogetherAIConfigSchema.optional(),
     codexConfig: CodexConfigSchema.optional(),
     agyConfig: AgyConfigSchema.optional(),
+    grokConfig: GrokConfigSchema.optional(),
 
     // Tmux configuration
     tmuxConfig: TmuxConfigSchema.optional(),
@@ -268,8 +321,8 @@ export const AIBackendProfileSchema = z.object({
 export type AIBackendProfile = z.infer<typeof AIBackendProfileSchema>;
 
 // Helper functions for profile validation and compatibility
-type ProfileAgentKey = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
-const PROFILE_AGENT_KEYS: readonly ProfileAgentKey[] = ['claude', 'codex', 'cursor', 'gemini', 'agy'];
+type ProfileAgentKey = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok';
+const PROFILE_AGENT_KEYS: readonly ProfileAgentKey[] = ['claude', 'codex', 'cursor', 'gemini', 'agy', 'grok'];
 
 /**
  * Which agent a legacy profile was actually written for.
@@ -283,6 +336,7 @@ function inferAgentFromProfile(profile: AIBackendProfile): ProfileAgentKey | und
     let anthropic = 0;
     let codex = 0;
     let agy = 0;
+    let grok = 0;
     if (profile.anthropicConfig) {
         anthropic += 3;
     }
@@ -295,15 +349,23 @@ function inferAgentFromProfile(profile: AIBackendProfile): ProfileAgentKey | und
     if (profile.agyConfig) {
         agy += 3;
     }
+    if (profile.grokConfig) {
+        grok += 3;
+    }
     for (const env of profile.environmentVariables ?? []) {
         if (env.name.startsWith('ANTHROPIC_') || env.name.startsWith('CLAUDE_CODE_')) {
             anthropic += 1;
         } else if (env.name.startsWith('CODEX_') || env.name.startsWith('OPENAI_') || env.name.startsWith('AZURE_OPENAI_')) {
             codex += 1;
+        } else if (env.name.startsWith('XAI_') || env.name.startsWith('GROK_')) {
+            grok += 1;
         }
     }
-    if (anthropic === 0 && codex === 0 && agy === 0) {
+    if (anthropic === 0 && codex === 0 && agy === 0 && grok === 0) {
         return undefined;
+    }
+    if (grok > anthropic && grok > codex && grok > agy) {
+        return 'grok';
     }
     if (agy > anthropic && agy > codex) {
         return 'agy';
@@ -330,7 +392,7 @@ export function effectiveProfileAgent(profile: AIBackendProfile): ProfileAgentKe
     return inferAgentFromProfile(profile);
 }
 
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'happy-agent'): boolean {
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok' | 'happy-agent'): boolean {
     // The Happy Agent harness reads the whole profile env itself and may launch other harnesses
     // from it, so every profile the user wrote is valid input.
     if (agent === 'happy-agent') return true;
@@ -343,7 +405,7 @@ export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claud
         }
         return profile.compatibility.agy === true || profile.compatibility.gemini;
     }
-    return effective !== undefined ? effective === agent : profile.compatibility[agent];
+    return effective !== undefined ? effective === agent : profile.compatibility[agent] === true;
 }
 
 /**
@@ -456,6 +518,37 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
             if (profile.agyConfig.baseUrl) envVars.GOOGLE_GEMINI_BASE_URL = profile.agyConfig.baseUrl;
             if (profile.agyConfig.apiKey) envVars.GEMINI_API_KEY = profile.agyConfig.apiKey;
         }
+    }
+
+    // Grok credential. An OAuth login travels as its account reference only; the token lives in
+    // the account-scoped Grok login document and is materialised into GROK_HOME per session.
+    // Legacy inline snapshots remain readable during rollout. An API key/endpoint uses the
+    // variables the CLI and Happy Harness already read.
+    if (profile.grokConfig) {
+        if (isGrokAuthReference(profile.grokConfig.auth)) {
+            envVars.GROK_AUTH_ACCOUNT_ID = profile.grokConfig.auth.accountId;
+            delete envVars.GROK_AUTH_JSON;
+            delete envVars.GROK_AUTH_SAVED_AT;
+            delete envVars.XAI_API_KEY;
+            delete envVars.GROK_API_KEY;
+            delete envVars.GROK_BASE_URL;
+            delete envVars.XAI_BASE_URL;
+        } else if (profile.grokConfig.auth?.authJson) {
+            const raw = profile.grokConfig.auth.authJson;
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 0xff;
+            envVars.GROK_AUTH_JSON = encodeBase64(bytes);
+            envVars.GROK_AUTH_SAVED_AT = String(profile.grokConfig.auth.savedAt);
+            delete envVars.GROK_AUTH_ACCOUNT_ID;
+            delete envVars.XAI_API_KEY;
+            delete envVars.GROK_API_KEY;
+            delete envVars.GROK_BASE_URL;
+            delete envVars.XAI_BASE_URL;
+        } else {
+            if (profile.grokConfig.apiKey) envVars.XAI_API_KEY = profile.grokConfig.apiKey;
+            if (profile.grokConfig.baseUrl) envVars.GROK_BASE_URL = profile.grokConfig.baseUrl;
+        }
+        if (profile.grokConfig.model) envVars.GROK_MODEL = profile.grokConfig.model;
     }
 
     // Add Azure OpenAI config

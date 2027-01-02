@@ -73,6 +73,23 @@ describe('authenticatedProviderProfiles', () => {
 });
 
 
+describe('Grok profile selection', () => {
+    it('selects Grok session profiles and skips API-key profiles', () => {
+        const selected = authenticatedProviderProfiles([
+            profile({
+                id: 'grok-local',
+                compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: false, grok: true },
+            }),
+            profile({
+                id: 'grok-api',
+                compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: false, grok: true },
+                environmentVariables: [{ name: 'XAI_API_KEY', value: 'xai-key' }],
+            }),
+        ]);
+        expect(selected.map((entry) => [entry.profileId, entry.harness])).toEqual([['grok-local', 'grok']]);
+    });
+});
+
 describe('providerProfileSignature', () => {
     it('is stable across equivalent env key order and changes when auth material changes', () => {
         const first = providerProfileSignature([{
