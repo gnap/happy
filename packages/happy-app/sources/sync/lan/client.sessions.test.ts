@@ -33,7 +33,7 @@ function stub(answers: Response[]) {
 }
 
 describe('fetchSessions', () => {
-    it('discovers versioned support on the full GET, then posts known versions', async () => {
+    it('posts known versions on the first read and keeps posting deltas', async () => {
         const base = freshBase();
         const calls = stub([
             response(200, { sessions: [], knownVersions: true }),
@@ -49,11 +49,11 @@ describe('fetchSessions', () => {
         const result = await fetchSessions(base, 't1', known);
 
         expect(calls).toHaveLength(2);
-        expect(calls[0]!.init.method).toBeUndefined();
-        expect(calls[1]!.url).toBe(`${base}/lan/sessions`);
-        expect(calls[1]!.init.method).toBe('POST');
-        expect(calls[1]!.init.headers.authorization).toBe('Bearer t1');
-        expect(calls[1]!.init.headers['content-type']).toBe('application/json');
+        expect(calls.map((call) => call.init.method)).toEqual(['POST', 'POST']);
+        expect(calls[0]!.url).toBe(`${base}/lan/sessions`);
+        expect(calls[0]!.init.headers.authorization).toBe('Bearer t1');
+        expect(calls[0]!.init.headers['content-type']).toBe('application/json');
+        expect(JSON.parse(calls[0]!.init.body)).toEqual({ known });
         expect(JSON.parse(calls[1]!.init.body)).toEqual({ known });
         expect(result.revision).toBe(7);
         expect(result.tombstones).toEqual([{ sessionId: 'gone', tag: 'tag-gone', at: 123 }]);
@@ -86,38 +86,40 @@ describe('fetchSessions', () => {
         expect(calls[0]!.init.body).toBeUndefined();
     });
 
-    it('keeps using GET against a daemon that does not advertise versioned rosters', async () => {
-        const base = freshBase();
-        const calls = stub([response(200, { sessions: [] }), response(200, { sessions: [] })]);
-        await fetchSessions(base, 't1', known);
-        await fetchSessions(base, 't1', known);
-        expect(calls.map((call) => call.init.method ?? 'GET')).toEqual(['GET', 'GET']);
-    });
-
-    it('falls back to GET if a previously versioned daemon refuses POST', async () => {
+    it('falls back to GET for a daemon that refuses the versioned POST, then remembers it', async () => {
         const base = freshBase();
         const full = { sessions: [{ happySessionId: 's1', metadata: 'M', directory: '/work', agent: 'claude', startedBy: 'daemon', isAlive: true }] };
         const calls = stub([
-            response(200, { sessions: [], knownVersions: true }),
             response(404),
+            response(200, full),
             response(200, full),
         ]);
 
-        await fetchSessions(base, 't1', known);
-        const result = await fetchSessions(base, 't1', known);
+        const first = await fetchSessions(base, 't1', known);
+        const second = await fetchSessions(base, 't1', known);
 
-        expect(calls.map((call) => call.init.method ?? 'GET')).toEqual(['GET', 'POST', 'GET']);
-        expect(result.sessions).toEqual(full.sessions);
+        expect(calls.map((call) => call.init.method ?? 'GET')).toEqual(['POST', 'GET', 'GET']);
+        expect(first.sessions).toEqual(full.sessions);
+        expect(second.sessions).toEqual(full.sessions);
+    });
+
+    it('remembers a daemon whose POST answer does not advertise versioned rosters, then uses GET', async () => {
+        const base = freshBase();
+        const calls = stub([
+            response(200, { sessions: [] }),
+            response(200, { sessions: [] }),
+        ]);
+        await fetchSessions(base, 't1', known);
+        await fetchSessions(base, 't1', known);
+        expect(calls.map((call) => call.init.method ?? 'GET')).toEqual(['POST', 'GET']);
     });
 
     it('does not fall back on a token refusal', async () => {
         const base = freshBase();
         const calls = stub([
-            response(200, { sessions: [], knownVersions: true }),
             response(401, { error: 'unauthorized' }),
         ]);
-        await fetchSessions(base, 't1', known);
         await expect(fetchSessions(base, 't1', known)).rejects.toMatchObject({ status: 401 });
-        expect(calls).toHaveLength(2);
+        expect(calls.map((call) => call.init.method ?? 'GET')).toEqual(['POST']);
     });
 });
