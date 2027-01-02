@@ -356,7 +356,8 @@ export class CliProxyService {
                 continue;
             }
             const target = join(this.authDir, file.fileName);
-            if (this.writeFileIfChanged(target, file.content.endsWith('\n') ? file.content : `${file.content}\n`, 0o600)) {
+            const body = file.content.endsWith('\n') ? file.content : `${file.content}\n`;
+            if (this.writeProjectedCodexAuthIfChanged(target, body, parsed)) {
                 written += 1;
             }
             nextFiles.add(file.fileName);
@@ -820,6 +821,36 @@ export class CliProxyService {
             // Rewrite below.
         }
         writeFileAtomic(this.projectedCodexManifestPath, content, 0o600);
+    }
+
+    /**
+     * Write a projected Codex auth file, but only when a daemon-owned field actually changed.
+     *
+     * CLIProxyAPI watches the auth directory and rewrites each file into its own schema — it adds
+     * `disabled: false` (and may add other runtime fields). The daemon recomputes the projection
+     * on every vault refresh and omits those fields, so a plain byte comparison always differs:
+     * the daemon rewrites without `disabled`, the proxy rewrites it back, and the pair ping-pong
+     * a few times every refresh, reloading credentials under the proxy — which can stall an
+     * in-flight request. Compare only the fields the daemon owns (the keys in `desiredRecord`):
+     * when the file already carries them all with equal values, leave it untouched so the proxy's
+     * own additions (including a `disabled: true` it set deliberately) survive.
+     */
+    private writeProjectedCodexAuthIfChanged(path: string, content: string, desiredRecord: Record<string, unknown>): boolean {
+        try {
+            if (existsSync(path)) {
+                const existing: unknown = JSON.parse(readFileSync(path, 'utf8'));
+                if (isRecord(existing)
+                    && Object.keys(desiredRecord).every((key) =>
+                        JSON.stringify(existing[key]) === JSON.stringify(desiredRecord[key]))) {
+                    try { chmodSync(path, 0o600); } catch { /* mode is best effort */ }
+                    return false;
+                }
+            }
+        } catch {
+            // Unreadable or unparsable existing file: fall through and rewrite it.
+        }
+        writeFileAtomic(path, content, 0o600);
+        return true;
     }
 
     private writeFileIfChanged(path: string, content: string, mode: number): boolean {

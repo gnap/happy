@@ -116,6 +116,53 @@ describe('CliProxyService', () => {
         expect(existsSync(join(authDir, 'manual-user-file.json'))).toBe(true);
     });
 
+    it('does not rewrite a projected auth file when only proxy-managed fields differ', () => {
+        const root = tempRoot();
+        const service = new CliProxyService({ rootDir: root, binaryPath: join(root, 'missing') });
+        const authDir = join(root, 'auths');
+        const fileName = `happy-codex-${'c'.repeat(24)}.json`;
+        const daemonContent = JSON.stringify({
+            type: 'codex',
+            label: 'C',
+            priority: 2,
+            access_token: 'token-c',
+            account_id: 'acct-c',
+        }) + '\n';
+
+        // First projection writes the file.
+        expect(service.applyProjectedCodexAuths({ files: [{ fileName, content: daemonContent }] }))
+            .toEqual({ written: 1, removed: 0, keptStale: 0, managedCount: 1 });
+
+        // CLIProxyAPI normalizes the file into its own schema, adding `disabled`.
+        const proxyNormalized = JSON.stringify({
+            type: 'codex',
+            label: 'C',
+            priority: 2,
+            access_token: 'token-c',
+            account_id: 'acct-c',
+            disabled: false,
+        }, null, 2) + '\n';
+        writeFileSync(join(authDir, fileName), proxyNormalized);
+
+        // Same daemon projection again: daemon-owned fields are unchanged, so no rewrite, and the
+        // proxy's `disabled` field is preserved (no ping-pong, no credential reload).
+        const again = service.applyProjectedCodexAuths({ files: [{ fileName, content: daemonContent }] });
+        expect(again).toEqual({ written: 0, removed: 0, keptStale: 0, managedCount: 1 });
+        expect(readFileSync(join(authDir, fileName), 'utf8')).toBe(proxyNormalized);
+
+        // A real change to a daemon-owned field (token refresh) still rewrites.
+        const refreshed = JSON.stringify({
+            type: 'codex',
+            label: 'C',
+            priority: 2,
+            access_token: 'token-c2',
+            account_id: 'acct-c',
+        }) + '\n';
+        const rewrote = service.applyProjectedCodexAuths({ files: [{ fileName, content: refreshed }] });
+        expect(rewrote).toEqual({ written: 1, removed: 0, keptStale: 0, managedCount: 1 });
+        expect(readFileSync(join(authDir, fileName), 'utf8')).toBe(refreshed);
+    });
+
     it('starts a detached process, becomes ready when healthy, and stops it', async () => {
         const root = tempRoot();
         const binaryPath = installFakeBinary(root);
