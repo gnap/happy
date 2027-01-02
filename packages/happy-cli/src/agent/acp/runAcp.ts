@@ -660,6 +660,7 @@ export interface RunAcpOptions {
 export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const verbose = opts.verbose === true;
   const isAntigravity = opts.agentName === 'agy' || opts.agentName === 'antigravity';
+  const isGrok = opts.agentName === 'grok';
   // When daemon restarts an acp-cursor session, it passes --resume-session-tag so we
   // reconnect to the same server session instead of creating a new one.
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
@@ -1091,8 +1092,34 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     return undefined;
   };
 
+  const canonicalGrokPermissionMode = (mode: string): string => {
+    const trimmed = mode.trim();
+    const normalized = trimmed.toLowerCase();
+    if (normalized === 'yolo' || normalized === 'force') {
+      return 'bypassPermissions';
+    }
+    return trimmed;
+  };
+
   const persistPermissionModeMetadata = (mode: string): void => {
-    if (!isAntigravity) return;
+    if (!isAntigravity && !isGrok) return;
+    const trimmed = mode.trim();
+    if (!trimmed) return;
+    if (isGrok) {
+      const storedMode = canonicalGrokPermissionMode(trimmed);
+      const dangerouslySkipPermissions = isAcpAutoApproveMode(trimmed);
+      void session.updateMetadata((currentMetadata) =>
+        currentMetadata.currentOperatingModeCode === storedMode
+          && currentMetadata.dangerouslySkipPermissions === dangerouslySkipPermissions
+          ? currentMetadata
+          : {
+              ...currentMetadata,
+              currentOperatingModeCode: storedMode,
+              dangerouslySkipPermissions,
+            },
+      ).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist permission mode:`, error));
+      return;
+    }
     void session.updateMetadata((currentMetadata) =>
       currentMetadata.currentOperatingModeCode === mode
         ? currentMetadata
@@ -1116,10 +1143,16 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   };
 
   const restorePermissionMode = (target: ApiSessionClient): void => {
-    if (!isAntigravity || currentPermissionMode !== undefined) return;
-    const stored = target.getMetadata?.()?.currentOperatingModeCode;
+    if ((!isAntigravity && !isGrok) || currentPermissionMode !== undefined) return;
+    const metadata = target.getMetadata?.();
+    const stored = metadata?.currentOperatingModeCode;
     if (typeof stored === 'string' && stored.trim().length > 0) {
-      currentPermissionMode = stored.trim();
+      currentPermissionMode = isGrok ? canonicalGrokPermissionMode(stored) : stored.trim();
+      logger.debug(`[${opts.agentName}] Restored permission mode from session metadata: ${currentPermissionMode}`);
+      return;
+    }
+    if (isGrok && metadata?.dangerouslySkipPermissions === true) {
+      currentPermissionMode = 'bypassPermissions';
       logger.debug(`[${opts.agentName}] Restored permission mode from session metadata: ${currentPermissionMode}`);
     }
   };
@@ -1992,6 +2025,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     if (typeof message.meta?.permissionMode === 'string') {
       currentPermissionMode = message.meta.permissionMode;
       logger.debug(`[${opts.agentName}] Requested ACP permission mode: ${currentPermissionMode}`);
+      if (isGrok) {
+        persistPermissionModeMetadata(currentPermissionMode);
+      }
     }
 
     if (message.meta && Object.prototype.hasOwnProperty.call(message.meta, 'model')) {

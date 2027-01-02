@@ -1255,6 +1255,87 @@ describe('runAcp', () => {
     },
   );
 
+  it('persists Grok permission mode metadata for yolo and restores it after restart', async () => {
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'grok',
+      command: 'grok',
+      args: ['agent', 'stdio'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Run freely' },
+      meta: { permissionMode: 'bypassPermissions' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    let metadata: Record<string, unknown> = {
+      path: '/repo',
+      host: 'host',
+      homeDir: '/home/user',
+      happyHomeDir: '/home/user/.happy',
+      happyLibDir: '/repo/.happy/lib',
+      happyToolsDir: '/repo/.happy/tools',
+    };
+    for (const call of mocks.mockSession.updateMetadata.mock.calls) {
+      metadata = call[0](metadata);
+    }
+    expect(metadata.currentOperatingModeCode).toBe('bypassPermissions');
+    expect(metadata.dangerouslySkipPermissions).toBe(true);
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    mocks.mockSession.updateMetadata.mockClear();
+    mocks.setSessionMetadata(metadata);
+    mocks.setUserMessageHandler(null);
+
+    const resumedPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'grok',
+      command: 'grok',
+      args: ['agent', 'stdio'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+    expect(mocks.mockLoggerDebug).toHaveBeenCalledWith(
+      '[grok] Restored permission mode from session metadata: bypassPermissions',
+    );
+
+    await mocks.getKillHandler()!();
+    await resumedPromise;
+  });
+
+  it('restores Grok yolo permission mode from dangerouslySkipPermissions metadata fallback', async () => {
+    mocks.setSessionMetadata({ dangerouslySkipPermissions: true });
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'grok',
+      command: 'grok',
+      args: ['agent', 'stdio'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+    expect(mocks.mockLoggerDebug).toHaveBeenCalledWith(
+      '[grok] Restored permission mode from session metadata: bypassPermissions',
+    );
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
   it('selects uncategorized mode config option without confusing it with model', async () => {
     mocks.backendState.startSessionMessages = [
       {
