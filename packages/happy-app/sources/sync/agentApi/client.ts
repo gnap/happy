@@ -160,6 +160,38 @@ async function requestJson<T>(
     return await requestJsonAt(options, { baseUrl: options.baseUrl, ...(options.route ? { route: options.route } : {}) }, path, init, schema);
 }
 
+/**
+ * A snapshot/config read may walk the daemon's ordered addresses like a send does, because a
+ * silent primary — a published LAN address that never answered this device — must not make the
+ * whole Agent API session look unavailable while another route is carrying it. Network silence
+ * walks on and records the endpoint verdict; an HTTP answer, contract failure, or unsupported
+ * response is about that daemon and is surfaced without walking.
+ */
+async function requestJsonRead<T>(
+    options: AgentApiClientOptions,
+    path: string,
+    init: RequestInit,
+    schema: z.ZodType<T>,
+): Promise<{ result: T; endpoint: { baseUrl: string; route?: string } }> {
+    const list = sendEndpointList(undefined, options);
+    let lastError: AgentApiError | null = null;
+    for (const endpoint of list) {
+        try {
+            const result = await requestJsonAt(options, endpoint, path, init, schema);
+            endpoint.onResult?.(true);
+            return { result, endpoint };
+        } catch (error) {
+            if (error instanceof AgentApiError && error.code === 'network') {
+                endpoint.onResult?.(false);
+                lastError = error;
+                continue;
+            }
+            throw error;
+        }
+    }
+    throw lastError ?? new AgentApiError('No Agent API address is available', 'network');
+}
+
 async function requestJsonAt<T>(
     options: AgentApiClientOptions,
     endpoint: { baseUrl: string; route?: string },
@@ -294,10 +326,32 @@ function sendEndpointList(
  * `AgentApiError(code: 'unsupported')`, which is the signal to stay on the legacy session path.
  */
 export class HappyAgentApiClient {
+    /** The address that last answered anything, so the stream uses the route that actually worked. */
+    private preferredBaseUrl: string | null = null;
+
     constructor(private readonly options: AgentApiClientOptions) {}
 
+    /** The daemon address the controller should open its stream against. */
+    getPreferredBaseUrl(): string {
+        return this.preferredBaseUrl ?? this.options.baseUrl;
+    }
+
+    private rememberEndpoint(endpoint: { baseUrl: string }): void {
+        this.preferredBaseUrl = endpoint.baseUrl;
+    }
+
+    private async readJson<T>(
+        path: string,
+        init: RequestInit,
+        schema: z.ZodType<T>,
+    ): Promise<T> {
+        const { result, endpoint } = await requestJsonRead(this.options, path, init, schema);
+        this.rememberEndpoint(endpoint);
+        return result;
+    }
+
     health(): Promise<AgentWireHealth> {
-        return requestJson(this.options, '/v0/health', { method: 'GET' }, agentWireHealthSchema as unknown as z.ZodType<AgentWireHealth>);
+        return this.readJson('/v0/health', { method: 'GET' }, agentWireHealthSchema as unknown as z.ZodType<AgentWireHealth>);
     }
 
     private withSubagent(path: string): string {
@@ -307,8 +361,7 @@ export class HappyAgentApiClient {
     }
 
     bootstrap(agentId: string): Promise<AgentWireBootstrap> {
-        return requestJson(
-            this.options,
+        return this.readJson(
             this.withSubagent(agentApiAgentPath(agentId, 'bootstrap')),
             { method: 'GET' },
             agentWireBootstrapSchema as unknown as z.ZodType<AgentWireBootstrap>,
@@ -323,8 +376,7 @@ export class HappyAgentApiClient {
         if (query.omitToolData !== undefined) params.set('omitToolData', String(query.omitToolData));
         const queryString = params.toString();
         const suffix = queryString.length > 0 ? `messages?${queryString}` : 'messages';
-        return requestJson(
-            this.options,
+        return this.readJson(
             this.withSubagent(agentApiAgentPath(agentId, suffix)),
             { method: 'GET' },
             agentWireMessagesResponseSchema as unknown as z.ZodType<AgentWireMessagesResponse>,
@@ -359,6 +411,7 @@ export class HappyAgentApiClient {
                     agentWireSendResponseSchema as unknown as z.ZodType<AgentWireSendResponse>,
                 );
                 endpoint.onResult?.(true);
+                this.rememberEndpoint(endpoint);
                 return result;
             } catch (error) {
                 // Only silence is an availability fact worth walking for. Everything else — HTTP
@@ -412,8 +465,7 @@ export class HappyAgentApiClient {
     }
 
     async getPendingQuestion(agentId: string): Promise<z.infer<typeof agentApiPendingQuestionResponseSchema>> {
-        return await requestJson(
-            this.options,
+        return await this.readJson(
             this.withSubagent(agentApiAgentPath(agentId, 'question')),
             { method: 'GET' },
             agentApiPendingQuestionResponseSchema,
@@ -433,8 +485,7 @@ export class HappyAgentApiClient {
     }
 
     async getDraft(agentId: string): Promise<{ draft: AgentWireDraft | null }> {
-        return await requestJson(
-            this.options,
+        return await this.readJson(
             this.withSubagent(agentApiAgentPath(agentId, 'draft')),
             { method: 'GET' },
             agentApiDraftResponseSchema as unknown as z.ZodType<{ draft: AgentWireDraft | null }>,
@@ -461,8 +512,7 @@ export class HappyAgentApiClient {
     }
 
     async getMode(agentId: string): Promise<{ mode: AgentWireMode | null }> {
-        return await requestJson(
-            this.options,
+        return await this.readJson(
             this.withSubagent(agentApiAgentPath(agentId, 'mode')),
             { method: 'GET' },
             agentApiModeResponseSchema as unknown as z.ZodType<{ mode: AgentWireMode | null }>,
@@ -471,8 +521,7 @@ export class HappyAgentApiClient {
 
     /** Provider directory/config for this session's Happy Harness runtime. */
     async config(agentId: string): Promise<AgentHarnessConfigResponse> {
-        return await requestJson(
-            this.options,
+        return await this.readJson(
             `/v0/config?agentId=${encodeURIComponent(agentId)}`,
             { method: 'GET' },
             agentHarnessConfigResponseSchema as unknown as z.ZodType<AgentHarnessConfigResponse>,

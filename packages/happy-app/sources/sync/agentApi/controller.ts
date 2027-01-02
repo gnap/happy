@@ -195,7 +195,9 @@ export class AgentApiSessionController {
         const state = this.store.getState();
         const create = this.options.createStream ?? ((options) => new AgentApiEventStream(options));
         const stream = create({
-            baseUrl: this.target.baseUrl,
+            // If the snapshot's primary address was silent and a later endpoint answered, keep the
+            // stream on the address that actually worked rather than re-opening the dead one.
+            baseUrl: this.client.getPreferredBaseUrl(),
             agentId: this.target.agentId ?? this.target.sessionId,
             machineKey: this.target.machineKey,
             fetchImpl: this.target.fetchImpl,
@@ -542,6 +544,7 @@ export class AgentApiSessions {
                 agentId: target.agentId ?? target.sessionId,
                 baseUrl: target.baseUrl,
                 ...(target.route ? { route: target.route } : {}),
+                ...(target.sendEndpoints && target.sendEndpoints.length > 0 ? { sendEndpoints: target.sendEndpoints } : {}),
                 machineKey: target.machineKey,
                 fetchImpl: this.deps.fetchImpl,
                 getToken: this.deps.getToken,

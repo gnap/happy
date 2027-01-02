@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+    AGENT_API_CAPABILITY_ID,
+    AGENT_API_CAPABILITY_VERSION,
     CapabilityRegistry,
     DAEMON_PROVIDER_ID,
     GUI_CAPABILITY_ID,
     GUI_CAPABILITY_VERSION,
     activationsForSpawn,
     capabilityErrorFor,
+    daemonProviderRegistration,
     guiProviderId,
     requirementsFromLegacyRequiresDesktop,
     resolveSessionCapabilityView,
@@ -37,14 +40,44 @@ describe('CapabilityRegistry', () => {
         const registry = new CapabilityRegistry();
         const snapshot = registry.snapshot();
         expect(snapshot.revision).toBe(0);
-        expect(snapshot.capabilities).toEqual([{
-            id: GUI_CAPABILITY_ID,
-            version: GUI_CAPABILITY_VERSION,
-            kind: 'session-runtime',
-            state: 'unavailable',
-            providers: [],
-            reason: expect.objectContaining({ code: 'no_provider' }),
-        }]);
+        expect(snapshot.capabilities).toEqual([
+            {
+                id: GUI_CAPABILITY_ID,
+                version: GUI_CAPABILITY_VERSION,
+                kind: 'session-runtime',
+                state: 'unavailable',
+                providers: [],
+                reason: expect.objectContaining({ code: 'no_provider' }),
+            },
+            {
+                id: AGENT_API_CAPABILITY_ID,
+                version: AGENT_API_CAPABILITY_VERSION,
+                kind: 'machine-service',
+                state: 'unavailable',
+                providers: [],
+                reason: expect.objectContaining({ code: 'no_provider' }),
+            },
+        ]);
+        expect(registry.isAvailable(GUI_CAPABILITY_ID)).toBe(false);
+        expect(registry.isAvailable(AGENT_API_CAPABILITY_ID)).toBe(false);
+    });
+
+    it('advertises the Happy Harness Agent API as an available machine service from the daemon provider', () => {
+        const registry = new CapabilityRegistry();
+        registry.setProvider(daemonProviderRegistration());
+        expect(registry.isAvailable(AGENT_API_CAPABILITY_ID)).toBe(true);
+        expect(registry.get(AGENT_API_CAPABILITY_ID)).toMatchObject({
+            id: AGENT_API_CAPABILITY_ID,
+            version: AGENT_API_CAPABILITY_VERSION,
+            kind: 'machine-service',
+            state: 'available',
+            providers: [{
+                providerId: DAEMON_PROVIDER_ID,
+                providerKind: 'daemon',
+                state: 'available',
+            }],
+        });
+        // The daemon's own capability does not satisfy a session requirement for the GUI.
         expect(registry.isAvailable(GUI_CAPABILITY_ID)).toBe(false);
     });
 

@@ -318,6 +318,60 @@ describe('HappyAgentApiClient', () => {
     });
 });
 
+describe('HappyAgentApiClient read endpoints', () => {
+    const LAN = 'http://10.0.0.2:55673';
+    const RELAY = 'https://relay.example/r/' + 'a'.repeat(32);
+
+    it('walks a snapshot read to the next address, records both verdicts, and keeps the working address for the stream', async () => {
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            calls.push(url);
+            if (url.startsWith(LAN)) throw new Error('connection refused');
+            return new Response(JSON.stringify({
+                agent: { id: 'agent-1', workspaceId: '/work/repo', status: 'idle', title: 'Fix cache' },
+                mode,
+                draft: null,
+                pending: [],
+                subagents: [],
+                context: null,
+                slashCommands: [],
+            }), { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const results: Array<{ baseUrl: string; ok: boolean }> = [];
+        const endpoints = [
+            { baseUrl: LAN, route: 'lan', onResult: (ok: boolean) => results.push({ baseUrl: LAN, ok }) },
+            { baseUrl: RELAY, route: 'relay', onResult: (ok: boolean) => results.push({ baseUrl: RELAY, ok }) },
+        ];
+        const { client } = makeClient(fetchImpl, { baseUrl: LAN, route: 'lan', sendEndpoints: endpoints });
+        const bootstrap = await client.bootstrap('agent-1');
+        expect(bootstrap.agent.title).toBe('Fix cache');
+        expect(calls).toEqual([
+            `${LAN}/v0/agents/agent-1/bootstrap`,
+            `${RELAY}/v0/agents/agent-1/bootstrap`,
+        ]);
+        expect(results).toEqual([{ baseUrl: LAN, ok: false }, { baseUrl: RELAY, ok: true }]);
+        expect(client.getPreferredBaseUrl()).toBe(RELAY);
+    });
+
+    it('does not walk past an HTTP answer on a snapshot read', async () => {
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            calls.push(url);
+            return new Response(JSON.stringify({ error: 'no route' }), { status: 404 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl, {
+            baseUrl: LAN,
+            route: 'lan',
+            sendEndpoints: [
+                { baseUrl: LAN, route: 'lan' },
+                { baseUrl: RELAY, route: 'relay' },
+            ],
+        });
+        await expect(client.bootstrap('agent-1')).rejects.toMatchObject({ code: 'unsupported', status: 404 });
+        expect(calls).toEqual([`${LAN}/v0/agents/agent-1/bootstrap`]);
+    });
+});
+
 describe('HappyAgentApiClient send endpoints', () => {
     const LAN = 'http://10.0.0.2:55673';
     const RELAY = 'https://relay.example/r/' + 'a'.repeat(32);
