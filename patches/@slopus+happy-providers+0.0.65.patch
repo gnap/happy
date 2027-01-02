@@ -617,6 +617,7 @@ diff --git a/node_modules/@slopus/happy-providers/dist/index.js b/node_modules/@
 +export { grok_4_5_system_prompt } from "./vendors/grok/prompts/grok_4_5_system_prompt.js";
 +export { grok_4_5_tools, grok_server_tools } from "./vendors/grok/tools/index.js";
  //# sourceMappingURL=index.js.map
+\ No newline at end of file
 diff --git a/node_modules/@slopus/happy-providers/dist/index.d.ts b/node_modules/@slopus/happy-providers/dist/index.d.ts
 --- a/node_modules/@slopus/happy-providers/dist/index.d.ts
 +++ b/node_modules/@slopus/happy-providers/dist/index.d.ts
@@ -627,3 +628,4 @@ diff --git a/node_modules/@slopus/happy-providers/dist/index.d.ts b/node_modules
 +export { grok_4_5_system_prompt } from "./vendors/grok/prompts/grok_4_5_system_prompt.js";
 +export { grok_4_5_tools, grok_server_tools } from "./vendors/grok/tools/index.js";
  //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
