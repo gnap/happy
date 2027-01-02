@@ -102,6 +102,18 @@ const config = mergeConfig(expoConfig, {
                 );
             }
 
+            if (platform === 'macos' && name === '@/sync/grokLogin') {
+                return context.resolveRequest(
+                    {
+                        ...context,
+                        originModulePath: projectPackage,
+                        nodeModulesPaths: [projectNodeModules],
+                    },
+                    path.join(projectRoot, 'src/compat/grokLogin.ts'),
+                    platform,
+                );
+            }
+
             if (name.startsWith('@/')) {
                 return context.resolveRequest(
                     {

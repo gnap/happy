@@ -53,7 +53,7 @@ const mmkv: Pick<MMKV, 'getString' | 'set' | 'delete' | 'clearAll'> = {
 
 const NEW_SESSION_DRAFT_KEY = 'new-session-draft-v1';
 
-export type NewSessionAgentType = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'happy-agent';
+export type NewSessionAgentType = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok' | 'happy-agent';
 export type NewSessionSessionType = 'simple' | 'worktree';
 
 export interface NewSessionDraft {
@@ -397,7 +397,7 @@ export function loadNewSessionDraft(): NewSessionDraft | null {
         const input = typeof parsed.input === 'string' ? parsed.input : '';
         const selectedMachineId = typeof parsed.selectedMachineId === 'string' ? parsed.selectedMachineId : null;
         const selectedPath = typeof parsed.selectedPath === 'string' ? parsed.selectedPath : null;
-        const agentType: NewSessionAgentType = parsed.agentType === 'codex' || parsed.agentType === 'cursor' || parsed.agentType === 'gemini' || parsed.agentType === 'agy' || parsed.agentType === 'happy-agent'
+        const agentType: NewSessionAgentType = parsed.agentType === 'codex' || parsed.agentType === 'cursor' || parsed.agentType === 'gemini' || parsed.agentType === 'agy' || parsed.agentType === 'grok' || parsed.agentType === 'happy-agent'
             ? parsed.agentType
             : 'claude';
         const permissionMode: PermissionModeKey = typeof parsed.permissionMode === 'string'

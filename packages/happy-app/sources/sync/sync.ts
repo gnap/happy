@@ -34,7 +34,7 @@ import {
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, daemonReadNeedsServerFallback, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
-import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
+import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, getProfileEnvironmentVariables, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, isGrokAuthReference, isGrokAuthReferencePlaceholder, grokAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { resolveMessageSmartProfileId } from './smartProfiles';
 import { Profile, profileParse } from './profile';
 import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, loadRelayDirectoryMachineIds, saveRelayDirectoryMachineIds, type PersistedLanWindow } from './persistence';
@@ -151,6 +151,17 @@ import {
     publishAgyAuthDocument,
     type AgyAuthReference,
 } from './agyAuthDocument';
+import {
+    buildGrokAuthDocumentForLogin,
+    decryptGrokAuthPayload,
+    ensureGrokAuthDocumentWraps,
+    fetchGrokAuthDocument,
+    grokAuthClaimsFromJson,
+    grokAuthDocIdOf,
+    publishGrokAuthDocument,
+    type GrokAuthMachineRecipient,
+    type GrokAuthReference,
+} from './grokAuthDocument';
 import {
     pruneProfileVaultRecipients,
     rememberProfileVaultRecipient,
@@ -11190,6 +11201,202 @@ class Sync {
         return changed ? updated : null;
     }
 
+    /**
+     * Publish a fresh Grok device-code login as an account document and return the non-secret
+     * profile reference. The token never enters profiles, the vault or messages.
+     */
+    publishGrokLogin = async (
+        authJson: string,
+        savedAt: number,
+        fallback?: { email?: string },
+    ): Promise<GrokAuthReference> => {
+        if (!this.credentials?.secret || !this.encryption) {
+            throw new Error('Not signed in');
+        }
+        const claims = grokAuthClaimsFromJson(authJson);
+        if (!claims.parsed || !claims.record || !claims.accountId) {
+            throw new Error('The Grok sign-in did not contain an xAI OAuth account');
+        }
+        const state = storage.getState();
+        const relayUrl = relayOriginFrom(state.relayEndpoints);
+        const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
+        const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
+        const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
+        for (const entry of Object.values(state.relayDirectory)) {
+            if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
+                this.rememberProfileVaultRecipient({
+                    machineId: entry.machineId,
+                    tag: entry.tag,
+                    vaultPublicKey: entry.vaultKey.publicKey,
+                    proof: entry.vaultKey.proof,
+                });
+            }
+        }
+        const machines = this.collectVaultMachineRecipients();
+        const docId = await grokAuthDocIdOf(claims.accountId);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const current = await fetchGrokAuthDocument({
+                relayUrl,
+                vaultId,
+                docId,
+                accountSigningSecret,
+            });
+            const expectedVersion = current?.version ?? 0;
+            const built = await buildGrokAuthDocumentForLogin({
+                authJson,
+                savedAt,
+                vaultId,
+                expectedVersion,
+                accountSigningSecret,
+                accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                machines,
+            });
+            const result = await publishGrokAuthDocument({
+                relayUrl,
+                accountSigningSecret,
+                expectedVersion,
+                envelope: built.document.envelope,
+            });
+            if (result.kind === 'published') {
+                log.log(`🔐 grok login published v${result.version} account=${claims.accountId.slice(0, 8)} machines=${machines.length}`);
+                return {
+                    ...built.reference,
+                    ...(fallback?.email && !built.reference.email ? { email: fallback.email } : {}),
+                };
+            }
+            if (result.kind === 'conflict') continue;
+            throw new Error(`Grok login publish failed (${result.status}${result.error ? ` ${result.error}` : ''})`);
+        }
+        throw new Error('Grok login publish could not be completed');
+    };
+
+    /** Migrate legacy inline Grok auth snapshots into account document references. */
+    private async migrateLegacyGrokAuthProfiles(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly GrokAuthMachineRecipient[],
+        relayUrl: string,
+        accountSigningSecret: Uint8Array,
+        vaultId: string,
+    ): Promise<AIBackendProfile[] | null> {
+        if (!this.encryption) return null;
+        let changed = false;
+        const updated: AIBackendProfile[] = [];
+        for (const profile of profiles) {
+            const legacy = profile.grokConfig?.auth;
+            if (!legacy?.authJson || isGrokAuthReferencePlaceholder(legacy.authJson)) {
+                updated.push(profile);
+                continue;
+            }
+            try {
+                const claims = grokAuthClaimsFromJson(legacy.authJson);
+                if (!claims.parsed || !claims.accountId) {
+                    updated.push(profile);
+                    continue;
+                }
+                const docId = await grokAuthDocIdOf(claims.accountId);
+                let reference: GrokAuthReference | null = null;
+                for (let attempt = 0; attempt < 3 && !reference; attempt += 1) {
+                    const current = await fetchGrokAuthDocument({
+                        relayUrl,
+                        vaultId,
+                        docId,
+                        accountSigningSecret,
+                    });
+                    if (current) {
+                        const payload = await decryptGrokAuthPayload({
+                            document: current,
+                            openAccountBox: (bundle) => this.encryption!.decryptAccountBox(bundle),
+                        });
+                        if (payload && payload.accountId === claims.accountId && payload.savedAt >= legacy.savedAt) {
+                            const userId = typeof payload.record.user_id === 'string' && payload.record.user_id
+                                ? payload.record.user_id
+                                : claims.accountId;
+                            reference = {
+                                accountId: claims.accountId,
+                                savedAt: payload.savedAt,
+                                userId,
+                                ...(payload.email ?? claims.email ? { email: payload.email ?? claims.email } : {}),
+                                authJson: grokAuthReferencePlaceholder(claims.accountId),
+                            };
+                            break;
+                        }
+                    }
+                    const expectedVersion = current?.version ?? 0;
+                    const built = await buildGrokAuthDocumentForLogin({
+                        authJson: legacy.authJson,
+                        savedAt: legacy.savedAt,
+                        vaultId,
+                        expectedVersion,
+                        accountSigningSecret,
+                        accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                        machines,
+                    });
+                    const result = await publishGrokAuthDocument({
+                        relayUrl,
+                        accountSigningSecret,
+                        expectedVersion,
+                        envelope: built.document.envelope,
+                    });
+                    if (result.kind === 'published') {
+                        reference = built.reference;
+                        break;
+                    }
+                    if (result.kind === 'conflict') continue;
+                    throw new Error(`status ${result.status}${result.error ? ` ${result.error}` : ''}`);
+                }
+                if (!reference) throw new Error('conflict retries exhausted');
+                updated.push({
+                    ...profile,
+                    grokConfig: {
+                        ...profile.grokConfig,
+                        auth: reference,
+                    },
+                });
+                changed = true;
+                log.log(`🔐 grok login migrated profile=${profile.id} account=${reference.accountId.slice(0, 8)}`);
+            } catch (error) {
+                log.log(`🔐 grok login migration skipped profile=${profile.id}: ${String(error)}`);
+                updated.push(profile);
+            }
+        }
+        return changed ? updated : null;
+    }
+
+    /** Keep the Grok login document's daemon wraps in step with the verified machines. */
+    private async ensureGrokAuthWrapsForProfiles(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly GrokAuthMachineRecipient[],
+        relayUrl: string,
+        accountSigningSecret: Uint8Array,
+        vaultId: string,
+    ): Promise<void> {
+        if (!this.encryption) return;
+        const accountIds = new Set<string>();
+        for (const profile of profiles) {
+            const auth = profile.grokConfig?.auth;
+            if (isGrokAuthReference(auth)) accountIds.add(auth.accountId);
+        }
+        for (const accountId of accountIds) {
+            try {
+                const docId = await grokAuthDocIdOf(accountId);
+                const result = await ensureGrokAuthDocumentWraps({
+                    relayUrl,
+                    vaultId,
+                    docId,
+                    accountSigningSecret,
+                    accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                    machines,
+                    openAccountBox: (bundle) => this.encryption!.decryptAccountBox(bundle),
+                });
+                if (result === 'updated') {
+                    log.log(`🔐 grok login wraps updated account=${accountId.slice(0, 8)} machines=${machines.length}`);
+                }
+            } catch (error) {
+                log.log(`🔐 grok login wrap sync failed account=${accountId.slice(0, 8)}: ${String(error)}`);
+            }
+        }
+    }
+
     /** Keep the Agy login document's daemon wraps in step with the verified machines. */
     private async ensureAgyAuthWrapsForProfiles(
         profiles: readonly AIBackendProfile[],
@@ -11324,6 +11531,17 @@ class Sync {
                     this.applySettings({ profiles: migratedAgy });
                     return;
                 }
+                const migratedGrok = await this.migrateLegacyGrokAuthProfiles(
+                    profiles,
+                    machines,
+                    relayUrl,
+                    accountSigningSecret,
+                    vaultId,
+                );
+                if (migratedGrok) {
+                    this.applySettings({ profiles: migratedGrok });
+                    return;
+                }
                 await this.ensureCodexAuthWrapsForProfiles(
                     profiles,
                     machines,
@@ -11332,6 +11550,13 @@ class Sync {
                     vaultId,
                 );
                 await this.ensureAgyAuthWrapsForProfiles(
+                    profiles,
+                    machines,
+                    relayUrl,
+                    accountSigningSecret,
+                    vaultId,
+                );
+                await this.ensureGrokAuthWrapsForProfiles(
                     profiles,
                     machines,
                     relayUrl,

@@ -497,9 +497,9 @@ function NewSessionWizard() {
             if (tempSessionData.agentType === 'happy-agent') {
                 return 'happy-agent';
             }
-            return tempSessionData.agentType as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
+            return tempSessionData.agentType as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok';
         }
-        if (lastUsedAgent === 'claude' || lastUsedAgent === 'codex' || lastUsedAgent === 'cursor' || lastUsedAgent === 'happy-agent') {
+        if (lastUsedAgent === 'claude' || lastUsedAgent === 'codex' || lastUsedAgent === 'cursor' || lastUsedAgent === 'grok' || lastUsedAgent === 'happy-agent') {
             return lastUsedAgent;
         }
         // Only allow gemini if experiments are enabled
@@ -517,6 +517,7 @@ function NewSessionWizard() {
                 'claude',
                 'codex',
                 'cursor',
+                'grok' as const,
                 ...(experimentsEnabled ? ['gemini' as const, 'agy' as const] : []),
                 'happy-agent' as const,
             ];
@@ -534,6 +535,7 @@ function NewSessionWizard() {
             { value: 'claude', label: t('agentInput.agent.claude') },
             { value: 'codex', label: t('agentInput.agent.codex') },
             { value: 'cursor', label: t('agentInput.agent.cursor') },
+            { value: 'grok', label: t('agentInput.agent.grok') },
         ];
         if (experimentsEnabled) {
             options.push({ value: 'gemini', label: t('agentInput.agent.gemini') });
@@ -784,17 +786,18 @@ function NewSessionWizard() {
 
         const agentAvailable = cliAvailability[agentType as keyof typeof cliAvailability];
         if (agentAvailable === false) {
-            const availableAgent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' =
+            const availableAgent: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok' =
                 cliAvailability.claude === true ? 'claude' :
                 cliAvailability.codex === true ? 'codex' :
                 cliAvailability.cursor === true ? 'cursor' :
+                cliAvailability.grok === true ? 'grok' :
                 (cliAvailability.gemini === true && experimentsEnabled) ? 'gemini' :
                 (cliAvailability.agy === true && experimentsEnabled) ? 'agy' :
                 'claude';
             console.warn(`[AgentSelection] ${agentType} not available, switching to ${availableAgent}`);
             setAgentType(availableAgent);
         }
-    }, [cliAvailability.timestamp, cliAvailability.claude, cliAvailability.codex, cliAvailability.cursor, cliAvailability.gemini, cliAvailability.agy, agentType, experimentsEnabled]);
+    }, [cliAvailability.timestamp, cliAvailability.claude, cliAvailability.codex, cliAvailability.cursor, cliAvailability.grok, cliAvailability.gemini, cliAvailability.agy, agentType, experimentsEnabled]);
 
     // Extract all ${VAR} references from profiles to query daemon environment
     const envVarRefs = React.useMemo(() => {
@@ -884,7 +887,7 @@ function NewSessionWizard() {
         const supportedCLIs = (Object.entries(profile.compatibility) as [string, boolean][])
             .filter(([, supported]) => supported)
             .map(([agent]) => agent);
-        const requiredCLI = supportedCLIs.length === 1 ? supportedCLIs[0] as 'claude' | 'codex' | 'cursor' | 'gemini' : null;
+        const requiredCLI = supportedCLIs.length === 1 ? supportedCLIs[0] as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok' : null;
         // An Antigravity session needs `agy`, not the retired `gemini` CLI its profile
         // compatibility points at.
         const requiredCLIKey = agentType === 'agy' ? 'agy' : requiredCLI;
@@ -1126,6 +1129,7 @@ function NewSessionWizard() {
         if (comp.codex) cliNames.push('Codex');
         if (comp.cursor) cliNames.push('Cursor');
         if (comp.gemini) cliNames.push('Gemini');
+        if (comp.grok) cliNames.push('Grok');
         if (cliNames.length > 0) parts.push(cliNames.join(' & ') + ' CLI');
 
         // Add availability warning if unavailable
@@ -1135,7 +1139,7 @@ function NewSessionWizard() {
                 parts.push(`⚠️ This profile uses ${required} CLI only`);
             } else if (availability.reason.startsWith('cli-not-detected:')) {
                 const cli = availability.reason.split(':')[1];
-                const cliName = cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : cli === 'cursor' ? 'Cursor' : cli === 'gemini' ? 'Gemini' : cli === 'agy' ? 'Antigravity' : cli;
+                const cliName = cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : cli === 'cursor' ? 'Cursor' : cli === 'gemini' ? 'Gemini' : cli === 'agy' ? 'Antigravity' : cli === 'grok' ? 'Grok' : cli;
                 parts.push(`⚠️ ${cliName} CLI not detected (this profile needs it)`);
             } else {
                 parts.push(`⚠️ ${availability.reason}`);
@@ -1590,6 +1594,7 @@ function NewSessionWizard() {
                 codex: cliAvailability.codex,
                 cursor: cliAvailability.cursor,
                 ...(experimentsEnabled && { gemini: cliAvailability.gemini }),
+                grok: cliAvailability.grok,
             } : undefined,
         };
     }, [selectedMachine, selectedMachineId, agentType, cliAvailability, experimentsEnabled, theme, machinePresence]);
@@ -1636,7 +1641,9 @@ function NewSessionWizard() {
                     ? 'Gemini'
                     : agentType === 'agy'
                         ? 'Antigravity'
-                        : 'Cursor';
+                        : agentType === 'grok'
+                            ? 'Grok'
+                            : 'Cursor';
     const composerPlaceholder = t('newSession.askAgent', { name: harnessPlaceholderName });
     const targetPathLabel = selectedPath.trim() !== ''
         ? formatPathRelativeToHome(selectedPath, selectedMachine?.metadata?.homeDir)

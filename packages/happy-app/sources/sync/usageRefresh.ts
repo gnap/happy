@@ -75,7 +75,7 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 function isProviderHarness(value: unknown): value is ProviderHarness {
-    return value === 'codex' || value === 'agy' || value === 'claude';
+    return value === 'codex' || value === 'agy' || value === 'claude' || value === 'grok';
 }
 
 function isProviderUsageEntry(value: unknown): value is ProviderUsageEntry {

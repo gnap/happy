@@ -69,12 +69,14 @@ const SERVICE_NAMES: Record<ProviderHarness, string> = {
     claude: 'Claude',
     codex: 'Codex',
     agy: 'Antigravity',
+    grok: 'Grok',
 };
 
 const SERVICE_ORDER: Record<ProviderHarness, number> = {
     codex: 0,
     claude: 1,
     agy: 2,
+    grok: 3,
 };
 
 const CODEX_PLAN_LABELS: Record<string, string> = {

@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Modal, Platform, Pressable, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Modal } from './PlatformModal';
 import { hapticsLight } from './haptics';
 import {
     CONTEXT_ACTION_MENU_PADDING_Y,

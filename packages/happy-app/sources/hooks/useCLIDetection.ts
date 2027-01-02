@@ -20,6 +20,7 @@ interface CLIAvailability {
     cursor: boolean | null;
     gemini: boolean | null;
     agy: boolean | null;
+    grok: boolean | null;
     isDetecting: boolean; // Explicit loading state
     timestamp: number; // When detection completed
     error?: string; // Detection error message (for debugging)
@@ -31,12 +32,12 @@ interface CLIAvailability {
 
 export type { CLIAvailability };
 
-function legacyAvailabilityResult(stdout: string): Pick<CLIAvailability, 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy'> {
-    const cliStatus: { claude?: boolean; codex?: boolean; cursor?: boolean; gemini?: boolean; agy?: boolean } = {};
+function legacyAvailabilityResult(stdout: string): Pick<CLIAvailability, 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok'> {
+    const cliStatus: { claude?: boolean; codex?: boolean; cursor?: boolean; gemini?: boolean; agy?: boolean; grok?: boolean } = {};
     stdout.trim().split('\n').forEach((line) => {
         const [cli, status] = line.split(':');
         if (cli && status) {
-            cliStatus[cli.trim() as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy'] = status.trim() === 'true';
+            cliStatus[cli.trim() as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | 'grok'] = status.trim() === 'true';
         }
     });
     return {
@@ -45,6 +46,7 @@ function legacyAvailabilityResult(stdout: string): Pick<CLIAvailability, 'claude
         cursor: cliStatus.cursor ?? null,
         gemini: cliStatus.gemini ?? null,
         agy: cliStatus.agy ?? null,
+        grok: cliStatus.grok ?? null,
     };
 }
 
@@ -69,6 +71,7 @@ export function useCLIDetection(
         cursor: null,
         gemini: null,
         agy: null,
+        grok: null,
         isDetecting: false,
         timestamp: 0,
     });
@@ -94,6 +97,7 @@ export function useCLIDetection(
                 cursor: null,
                 gemini: null,
                 agy: null,
+                grok: null,
                 isDetecting: false,
                 timestamp: 0,
             });
@@ -127,6 +131,7 @@ export function useCLIDetection(
                     cursor: status('cursor'),
                     gemini: status('gemini'),
                     agy: status('agy'),
+                    grok: status('grok'),
                     isDetecting: false,
                     timestamp: Date.now(),
                     harnesses,
@@ -152,7 +157,8 @@ export function useCLIDetection(
                     '(command -v gemini >/dev/null 2>&1 && echo "gemini:true" || echo "gemini:false") && ' +
                     // The official installer writes ~/.local/bin/agy, which a login shell's PATH
                     // may not include; check the known install location too.
-                    '((command -v agy >/dev/null 2>&1 || test -x "$HOME/.local/bin/agy" || test -x /opt/homebrew/bin/agy) && echo "agy:true" || echo "agy:false")';
+                    '((command -v agy >/dev/null 2>&1 || test -x "$HOME/.local/bin/agy" || test -x /opt/homebrew/bin/agy) && echo "agy:true" || echo "agy:false") && ' +
+                    '((command -v grok >/dev/null 2>&1 || test -x "$HOME/.local/bin/grok" || test -x /opt/homebrew/bin/grok) && echo "grok:true" || echo "grok:false")';
                 const result = await machineBash(
                     machineId,
                     `bash -l -c ${JSON.stringify(inner)}`,
@@ -175,6 +181,7 @@ export function useCLIDetection(
                         cursor: null,
                         gemini: null,
                         agy: null,
+                        grok: null,
                         isDetecting: false,
                         timestamp: 0,
                         source: 'bash',
@@ -189,6 +196,7 @@ export function useCLIDetection(
                     cursor: null,
                     gemini: null,
                     agy: null,
+                    grok: null,
                     isDetecting: false,
                     timestamp: 0,
                     source: 'bash',
@@ -217,7 +225,7 @@ export function harnessStatusForAgent(
         return { id, available: status ? status.available : null, ...(status ? { status } : {}) };
     }
     if (agent === 'happy-agent') return { id, available: true };
-    const key = agent === 'agy' ? 'agy' : agent === 'codex' ? 'codex' : agent === 'cursor' ? 'cursor' : agent === 'gemini' ? 'gemini' : 'claude';
+    const key = agent === 'agy' ? 'agy' : agent === 'grok' ? 'grok' : agent === 'codex' ? 'codex' : agent === 'cursor' ? 'cursor' : agent === 'gemini' ? 'gemini' : 'claude';
     return { id, available: availability[key] };
 }
 

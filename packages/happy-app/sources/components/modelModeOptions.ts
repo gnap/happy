@@ -13,7 +13,7 @@ export type ModelMode = ModeOption;
 export type PermissionModeKey = string;
 export type ModelModeKey = string;
 
-export type AgentFlavor = 'claude' | 'codex' | 'gemini' | string | null | undefined;
+export type AgentFlavor = 'claude' | 'codex' | 'gemini' | 'grok' | string | null | undefined;
 
 type Translate = (key: any) => string;
 
@@ -117,13 +117,19 @@ export function getClaudeModelModes(): ModelMode[] {
 
 export type HappyAgentModelFamily = 'claude' | 'codex' | 'grok' | 'generic';
 
-const GROK_MODEL_IDS = [
+export const GROK_MODEL_IDS = [
     'grok-4.7',
     'grok-4.6',
     'grok-build',
     'grok-4.5',
     'grok-composer-2.5-fast',
 ] as const;
+
+const GROK_DEFAULT_MODEL_ID = 'grok-4.5';
+
+export function getGrokModelModes(): ModelMode[] {
+    return GROK_MODEL_IDS.map((id) => ({ key: id, name: id, description: null }));
+}
 
 /** A literal value from a profile env template, including a `${VAR:-fallback}` default. */
 function resolveProfileEnvLiteral(value: string | undefined | null): string | undefined {
@@ -320,6 +326,9 @@ export function getHardcodedPermissionModes(flavor: AgentFlavor, translate: Tran
     if (flavor === 'agy') {
         return getAgyPermissionModes(translate);
     }
+    if (flavor === 'grok') {
+        return getClaudePermissionModes(translate);
+    }
     return getClaudePermissionModes(translate);
 }
 
@@ -338,6 +347,9 @@ export function getHardcodedModelModes(flavor: AgentFlavor, translate: Translate
     }
     if (flavor === 'agy') {
         return getAgyModelModes();
+    }
+    if (flavor === 'grok') {
+        return getGrokModelModes();
     }
     return getClaudeModelModes();
 }
@@ -476,6 +488,9 @@ export function getDefaultModelKey(
     }
     if (flavor === 'agy') {
         return 'gemini-4-neon';
+    }
+    if (flavor === 'grok') {
+        return GROK_DEFAULT_MODEL_ID;
     }
     return 'default';
 }

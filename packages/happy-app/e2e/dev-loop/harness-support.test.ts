@@ -82,6 +82,7 @@ test('composer explains harness/profile support from the daemon', async ({ conte
     await expect(page.getByTestId('target-menu-codex')).toBeVisible();
     await expect(page.getByTestId('target-menu-cursor')).toBeVisible();
     await expect(page.getByTestId('target-menu-agy')).toBeVisible();
+    await expect(page.getByTestId('target-menu-grok')).toBeVisible();
     await expect(page.getByTestId('target-menu-cursor-acp')).toHaveCount(0);
     await expect(page.getByText('Cursor ACP', { exact: true })).toHaveCount(0);
     const unavailableHarnesses = page.locator('[data-testid^="target-menu-"][aria-disabled="true"]');
