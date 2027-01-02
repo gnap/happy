@@ -306,8 +306,9 @@ describe('relay', () => {
      * find out whether it is up, or derive an address per machine — the relay knows which daemons
      * are dialled in and what sessions they published, so it can answer for all of them at once.
      */
-    async function connectHub(port: number, mode: 'legacy' | 'http' = 'legacy') {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/client${mode === 'http' ? '?dir=http' : ''}`);
+    async function connectHub(port: number, mode: 'legacy' | 'http' | 'chunked' = 'legacy') {
+        const query = mode === 'legacy' ? '' : mode === 'http' ? '?dir=http' : '?dir=http&http=chunked';
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/client${query}`);
         const frames: any[] = [];
         ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)));
         await until(() => frames.some((f) => f.t === 'ok'));
@@ -595,6 +596,71 @@ describe('relay', () => {
         expect(JSON.parse(Buffer.from(hub.reply('http-res', 3)[0].body, 'base64').toString())).toEqual({ path: '/lan/sessions' });
         const forwarded = d.frames.find((f) => f.t === 'http');
         expect(forwarded.headers['x-happy-forwarded-path']).toBe(`/r/${d.tag}/lan/sessions`);
+    });
+
+    it('chunks a large hub HTTP response so control frames answer before the body finishes', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const body = Buffer.alloc(200 * 1024);
+        for (let i = 0; i < body.length; i++) body[i] = i % 251;
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'http') {
+                d.ws.send(JSON.stringify({
+                    t: 'http-res', id: msg.id, status: 200, headers: { 'content-type': 'application/octet-stream' },
+                    body: body.toString('base64'),
+                }));
+            }
+        });
+        const hub = await connectHub(relay.port, 'chunked');
+        expect(hub.reply('ok')[0].features).toContain('hub-http-chunked');
+        hub.send({ t: 'http', id: 41, tag: d.tag, method: 'GET', path: '/lan/sessions' });
+        await until(() => hub.reply('http-res-head', 41).length === 1);
+        expect(hub.reply('http-res-head', 41)[0]).toMatchObject({ status: 200, length: body.byteLength });
+        // Only one 64 KiB window is in flight; the rest waits for the client to credit what it read.
+        await until(() => hub.reply('http-res-chunk', 41).length === 4);
+        expect(hub.reply('http-res-chunk', 41).reduce((sum, frame) => sum + Buffer.from(frame.d, 'base64').byteLength, 0)).toBe(64 * 1024);
+        expect(hub.reply('http-res-end', 41)).toHaveLength(0);
+
+        // A heartbeat is answered while the response is paused, rather than queued behind the body.
+        hub.send({ t: 'ping' });
+        await until(() => hub.reply('pong').length === 1);
+
+        let credited = 0;
+        for (let i = 0; i < 20 && hub.reply('http-res-end', 41).length === 0; i++) {
+            const received = hub.reply('http-res-chunk', 41)
+                .reduce((sum, frame) => sum + Buffer.from(frame.d, 'base64').byteLength, 0);
+            if (received > credited) {
+                hub.send({ t: 'http-credit', id: 41, n: received - credited });
+                credited = received;
+            }
+            await Bun.sleep(20);
+        }
+        const received = Buffer.concat(hub.reply('http-res-chunk', 41).map((frame) => Buffer.from(frame.d, 'base64')));
+        expect(received.equals(body)).toBe(true);
+        expect(hub.reply('http-res-end', 41)).toHaveLength(1);
+    });
+
+    it('keeps a single http-res frame for a hub client that did not ask for chunking', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const body = Buffer.alloc(90 * 1024, 9);
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'http') {
+                d.ws.send(JSON.stringify({
+                    t: 'http-res', id: msg.id, status: 200, headers: { 'content-type': 'application/octet-stream' },
+                    body: body.toString('base64'),
+                }));
+            }
+        });
+        const hub = await connectHub(relay.port, 'http');
+        hub.send({ t: 'http', id: 42, tag: d.tag, method: 'GET', path: '/lan/sessions' });
+        await until(() => hub.reply('http-res', 42).length === 1);
+        expect(Buffer.from(hub.reply('http-res', 42)[0].body, 'base64').equals(body)).toBe(true);
+        expect(hub.reply('http-res-chunk', 42)).toHaveLength(0);
     });
 
     it('multiplexes a streaming response over the hub with credit and abort', async () => {

@@ -121,6 +121,22 @@ type PendingStream = {
     closed: boolean;
 };
 
+/**
+ * A large unary HTTP response being chunked to one hub client.
+ *
+ * Unary responses used to be sent as one base64 `http-res` frame. On a slow link that queued the
+ * whole payload — often several megabytes of `/lan/sessions` — in front of the hub's own `pong`
+ * and subsequent `/send` frames. Chunking with a bounded outstanding window lets the client pull
+ * the body in pieces while control frames go out between them.
+ */
+type PendingHubHttpChunks = {
+    status: number;
+    headers: Record<string, unknown>;
+    body: Buffer;
+    offset: number;
+    outstanding: number;
+};
+
 /** An HTTP request awaiting its answer. One of the two consumers owns the reply. */
 type Pending = {
     timer: ReturnType<typeof setTimeout>;
@@ -433,6 +449,13 @@ type SocketData =
            * client that cannot ask must not be handed a protocol it does not speak.
            */
           directory?: 'http';
+          /**
+           * This client asked for chunked large HTTP responses (`/client?http=chunked`) and can
+           * return `http-credit` as it consumes them.
+           */
+          httpChunked?: boolean;
+          /** Large unary responses in flight to this client, keyed by its request id. */
+          httpChunks?: Map<number, PendingHubHttpChunks>;
       };
 
 export function tagOfPublicKey(pub: Uint8Array): string {
@@ -451,7 +474,13 @@ const DIRECTORY_BROADCAST_DELAY_MS = 50;
 const HOP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive']);
 const RELAY_FEATURES = ['agentwire-sse', 'agent-api-sse'] as const;
 /** What the hub `/client` connection itself can carry; advertised in its `ok` frame. */
-const HUB_FEATURES = ['hub-http', 'hub-http-stream'] as const;
+const HUB_FEATURES = ['hub-http', 'hub-http-stream', 'hub-http-chunked'] as const;
+/** Above this size a hub HTTP response is chunked for clients that negotiated chunking. */
+const HUB_HTTP_CHUNK_THRESHOLD_BYTES = 64 * 1024;
+/** Raw bytes carried by one chunk frame (base64 grows this by about a third on the wire). */
+const HUB_HTTP_CHUNK_BYTES = 16 * 1024;
+/** Uncredited bytes relay may have in flight to one client before it waits for `http-credit`. */
+const HUB_HTTP_CHUNK_WINDOW_BYTES = 64 * 1024;
 
 /** The Happy Harness-only path namespace; legacy `/lan/...` forwarding is untouched. */
 const AGENTWIRE_PATH_PREFIX = '/agentwire/';
@@ -1169,7 +1198,13 @@ export function startRelay(options: RelayOptions): RelayHandle {
             if (url.pathname === '/client') {
                 if (limited(ip)) return json(429, { error: 'rate' });
                 const directory = url.searchParams.get('dir') === 'http' ? 'http' as const : undefined;
-                const ok = srv.upgrade(req, { data: { kind: 'hub', ip, streams: new Map(), httpStreams: new Map(), directory } as SocketData });
+                const httpChunked = url.searchParams.get('http') === 'chunked' ? true : undefined;
+                const ok = srv.upgrade(req, {
+                    data: {
+                        kind: 'hub', ip, streams: new Map(), httpStreams: new Map(), directory,
+                        ...(httpChunked ? { httpChunked, httpChunks: new Map() } : {}),
+                    } as SocketData,
+                });
                 return ok ? undefined : json(400, { error: 'upgrade' });
             }
             if (url.pathname === '/daemon') {
@@ -1534,15 +1569,27 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     daemon.pending.delete(msg.id);
                     logSessionRead(p.request, Number(msg.status) || 502, msg.body ? String(msg.body) : null);
                     if (p.hub) {
-                        try {
-                            p.hub.client.send(JSON.stringify({
-                                t: 'http-res',
-                                id: p.hub.clientId,
-                                status: Number(msg.status) || 502,
-                                headers: msg.headers ?? {},
-                                body: msg.body ?? null,
-                            }));
-                        } catch { /* the client is gone; its own close handler cleans up */ }
+                        const hubData = p.hub.client?.data as Extract<SocketData, { kind: 'hub' }> | undefined;
+                        if (hubData?.kind === 'hub') {
+                            sendHubHttpResponse(
+                                p.hub.client,
+                                hubData,
+                                p.hub.clientId,
+                                Number(msg.status) || 502,
+                                msg.headers ?? {},
+                                msg.body ?? null,
+                            );
+                        } else {
+                            try {
+                                p.hub.client.send(JSON.stringify({
+                                    t: 'http-res',
+                                    id: p.hub.clientId,
+                                    status: Number(msg.status) || 502,
+                                    headers: msg.headers ?? {},
+                                    body: msg.body ?? null,
+                                }));
+                            } catch { /* the client is gone; its own close handler cleans up */ }
+                        }
                         return;
                     }
                     const headers = new Headers(msg.headers ?? {});
@@ -1647,6 +1694,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         abortAgentWireStream(daemon, entry.daemonId, 'hub client closed');
                     }
                     data.httpStreams.clear();
+                    data.httpChunks?.clear();
                     return;
                 }
                 if (data.kind === 'client') {
@@ -1739,13 +1787,94 @@ export function startRelay(options: RelayOptions): RelayHandle {
         (directoryBroadcastTimer as unknown as { unref?: () => void }).unref?.();
     }
 
+    /**
+     * Sends one unary HTTP answer to a hub client.
+     *
+     * Small answers keep the single `http-res` frame. A large answer for a client that negotiated
+     * chunking becomes `http-res-head` / `http-res-chunk`… / `http-res-end`, with at most one
+     * window of raw bytes outstanding before waiting for `http-credit`. The bounded window is what
+     * keeps a multi-megabyte roster from parking itself in front of the hub heartbeat and Agent
+     * API sends on the same ordered connection.
+     */
+    function sendHubHttpResponse(
+        ws: any,
+        data: Extract<SocketData, { kind: 'hub' }>,
+        clientId: number,
+        status: number,
+        headers: unknown,
+        bodyBase64: string | null,
+    ): void {
+        const headerRecord = headers && typeof headers === 'object' ? headers as Record<string, unknown> : {};
+        const rawBody = typeof bodyBase64 === 'string' && bodyBase64.length > 0
+            ? Buffer.from(bodyBase64, 'base64')
+            : null;
+        if (data.httpChunked && rawBody && rawBody.byteLength > HUB_HTTP_CHUNK_THRESHOLD_BYTES) {
+            const chunks = data.httpChunks ?? (data.httpChunks = new Map());
+            chunks.set(clientId, { status, headers: headerRecord, body: rawBody, offset: 0, outstanding: 0 });
+            try {
+                ws.send(JSON.stringify({
+                    t: 'http-res-head',
+                    id: clientId,
+                    status,
+                    headers: headerRecord,
+                    length: rawBody.byteLength,
+                }));
+            } catch {
+                chunks.delete(clientId);
+                return;
+            }
+            flushHubHttpChunks(ws, data, clientId);
+            return;
+        }
+        try {
+            ws.send(JSON.stringify({
+                t: 'http-res',
+                id: clientId,
+                status,
+                headers: headerRecord,
+                body: bodyBase64 ?? null,
+            }));
+        } catch { /* the client is gone; its own close handler cleans up */ }
+    }
+
+    /** Writes up to the window of still-credited chunks, then the end frame once all are written. */
+    function flushHubHttpChunks(
+        ws: any,
+        data: Extract<SocketData, { kind: 'hub' }>,
+        clientId: number,
+    ): void {
+        const entry = data.httpChunks?.get(clientId);
+        if (!entry) return;
+        while (entry.offset < entry.body.byteLength && entry.outstanding < HUB_HTTP_CHUNK_WINDOW_BYTES) {
+            const length = Math.min(
+                HUB_HTTP_CHUNK_BYTES,
+                entry.body.byteLength - entry.offset,
+                HUB_HTTP_CHUNK_WINDOW_BYTES - entry.outstanding,
+            );
+            const chunk = entry.body.subarray(entry.offset, entry.offset + length);
+            try {
+                ws.send(JSON.stringify({
+                    t: 'http-res-chunk',
+                    id: clientId,
+                    d: chunk.toString('base64'),
+                    n: length,
+                }));
+            } catch {
+                data.httpChunks?.delete(clientId);
+                return;
+            }
+            entry.offset += length;
+            entry.outstanding += length;
+        }
+        if (entry.offset >= entry.body.byteLength) {
+            try { ws.send(JSON.stringify({ t: 'http-res-end', id: clientId })); } catch { /* gone */ }
+            data.httpChunks?.delete(clientId);
+        }
+    }
+
     function hubFrame(
         ws: any,
-        data: {
-            ip: string;
-            streams: Map<number, { tag: string; daemonId: number }>;
-            httpStreams: Map<number, { tag: string; daemonId: number }>;
-        },
+        data: Extract<SocketData, { kind: 'hub' }>,
         frame: any,
     ): void {
         const reply = (body: unknown) => { try { ws.send(JSON.stringify(body)); } catch { /* gone */ } };
@@ -1760,6 +1889,16 @@ export function startRelay(options: RelayOptions): RelayHandle {
         // client's own connection is still carrying anything is only knowable here.
         if (frame.t === 'ping') {
             reply({ t: 'pong' });
+            return;
+        }
+
+        if (frame.t === 'http-credit' && typeof frame.id === 'number') {
+            const entry = data.httpChunks?.get(frame.id);
+            if (!entry) return;
+            const amount = Number(frame.n);
+            if (!Number.isFinite(amount) || amount <= 0) return;
+            entry.outstanding = Math.max(0, entry.outstanding - amount);
+            flushHubHttpChunks(ws, data, frame.id);
             return;
         }
 
