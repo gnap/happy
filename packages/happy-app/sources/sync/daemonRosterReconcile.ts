@@ -94,3 +94,26 @@ export function retainDaemonSessionOnFullRefresh(
         || daemonList[session.id]?.localFirst === true
     );
 }
+
+
+/**
+ * Whether a roster summary's agentState ciphertext may replace the state already held.
+ *
+ * The daemon strips agentState ciphertext for versions the client reported as known while it may
+ * still include newer metadata in the same summary. `undefined` therefore means "unchanged, no
+ * bytes sent", not "empty state": decrypting it yields `{}` and would drop fields such as
+ * `lanSocket`, flipping the session to the server channel until a later real agentState arrives.
+ */
+export function daemonAgentStateCanReplace(
+    summary: { agentState?: string | null; agentStateVersion?: number },
+    existing: { agentState: unknown; agentStateVersion?: number } | undefined,
+): boolean {
+    if (summary.agentState === undefined || summary.agentStateVersion === undefined) {
+        return false;
+    }
+    if (existing === undefined) {
+        return true;
+    }
+    return (existing.agentStateVersion ?? 0) < summary.agentStateVersion
+        || existing.agentState === null;
+}
