@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    daemonAgentStateCanReplace,
     daemonRosterNamesByMachine,
     retainDaemonSessionOnFullRefresh,
     staleDaemonSessionIds,
@@ -42,6 +43,27 @@ describe('daemonRosterReconcile', () => {
         const names = daemonRosterNamesByMachine([{ machineId: 'machine-1', sessions: [] }]);
         expect(staleDaemonSessionIds([row({ updatedAt: 100_000 })], names, 200_000)).toEqual([]);
         expect(staleDaemonSessionIds([row({ updatedAt: 50_000 })], names, 200_000)).toEqual(['row-1']);
+    });
+
+
+    it('does not replace agentState when the roster omitted its ciphertext', () => {
+        const existing = { agentState: { lanSocket: true }, agentStateVersion: 3 };
+        expect(daemonAgentStateCanReplace({ agentStateVersion: 3 }, existing)).toBe(false);
+        expect(daemonAgentStateCanReplace({ agentStateVersion: 4 }, existing)).toBe(false);
+        expect(daemonAgentStateCanReplace({ agentState: 'cipher', agentStateVersion: 3 }, existing)).toBe(false);
+        expect(daemonAgentStateCanReplace({ agentState: 'cipher', agentStateVersion: 4 }, existing)).toBe(true);
+    });
+
+    it('accepts an agentState for a new row or one that has no state yet', () => {
+        expect(daemonAgentStateCanReplace({ agentState: 'cipher', agentStateVersion: 1 }, undefined)).toBe(true);
+        expect(daemonAgentStateCanReplace(
+            { agentState: 'cipher', agentStateVersion: 1 },
+            { agentState: null, agentStateVersion: 1 },
+        )).toBe(true);
+        expect(daemonAgentStateCanReplace(
+            { agentState: null, agentStateVersion: 2 },
+            { agentState: { lanSocket: true }, agentStateVersion: 1 },
+        )).toBe(true);
     });
 
     it('keeps a daemon row across full refresh when it is local-first', () => {

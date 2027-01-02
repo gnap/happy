@@ -73,7 +73,7 @@ import { getNetworkEvents, recordNetworkEvent } from './networkDiagnostics';
 import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
-import { daemonRosterNamesByMachine, staleDaemonSessionIds } from './daemonRosterReconcile';
+import { daemonAgentStateCanReplace, daemonRosterNamesByMachine, staleDaemonSessionIds } from './daemonRosterReconcile';
 import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, fetchMachine, machineRpcAt, updateMachineMetadataAt, previewUrlFor, spawnSessionAt, type LanMachineMetadataUpdateResult, type LanSpawnRequest, type LanSpawnVerdict, type SessionListing } from './lan/client';
 import { downloadSessionFileFromDaemon, downloadSessionFolderFromDaemon } from './lan/fileDownload';
 import { getGitStatusFiles as getGitStatusFilesViaRpc, parseGitStatusFiles, type GitStatusFiles } from './gitStatusFiles';
@@ -9539,10 +9539,7 @@ class Sync {
                     // metadata can carry the same version, so it must still be allowed through.
                     || existing.metadata === null
                     || existing.metadata.host === '');
-            const agentStateIsNewer = summary.agentStateVersion !== undefined
-                && (existing === undefined
-                    || existing.agentStateVersion < summary.agentStateVersion
-                    || existing.agentState === null);
+            const agentStateIsNewer = daemonAgentStateCanReplace(summary, existing);
             const learnedServerId = existing !== undefined
                 && serverId !== undefined && serverId !== id && existing.serverSessionId !== serverId;
             const learnedTag = existing !== undefined
@@ -9583,8 +9580,10 @@ class Sync {
                 && summary.metadata !== undefined && summary.metadataVersion !== undefined
                 ? await sessionEncryption.decryptMetadata(summary.metadataVersion, summary.metadata).catch(() => null)
                 : null;
-            const agentState = agentStateIsNewer && sessionEncryption && summary.agentStateVersion !== undefined
-                ? await sessionEncryption.decryptAgentState(summary.agentStateVersion, summary.agentState ?? null).catch(() => null)
+            const agentState = agentStateIsNewer && sessionEncryption
+                && summary.agentStateVersion !== undefined
+                && summary.agentState !== undefined
+                ? await sessionEncryption.decryptAgentState(summary.agentStateVersion, summary.agentState).catch(() => null)
                 : null;
 
             if (existing) {
@@ -9815,11 +9814,11 @@ class Sync {
                                     metadataVersion = summary.metadataVersion;
                                 }
                             }
-                            if (summary.agentStateVersion !== undefined && summary.agentStateVersion >= agentStateVersion) {
+                            if (daemonAgentStateCanReplace(summary, existing)) {
                                 agentState = summary.agentState === null
                                     ? null
-                                    : await sessionEncryption.decryptAgentState(summary.agentStateVersion, summary.agentState);
-                                agentStateVersion = summary.agentStateVersion;
+                                    : await sessionEncryption.decryptAgentState(summary.agentStateVersion!, summary.agentState!);
+                                agentStateVersion = summary.agentStateVersion!;
                             }
                         }
                     }
