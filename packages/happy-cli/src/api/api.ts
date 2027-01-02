@@ -48,8 +48,10 @@ export class ApiClient {
     existingKey?: Uint8Array,
   ): { encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey' } {
     if (this.credential.encryption.type === 'dataKey') {
-      // Resumption key, else a key persisted by a previous run of this tag, else a new one.
-      const encryptionKey = existingKey ?? readSessionKey(tag) ?? getRandomBytes(32);
+      // The tag-keyed file is canonical: the daemon mints it before spawning a child so the
+      // accepted answer can carry a key the App can decrypt, and the child must use that same
+      // key rather than a caller-provided legacy copy. Only mint a new key when the tag has none.
+      const encryptionKey = readSessionKey(tag) ?? existingKey ?? getRandomBytes(32);
       persistSessionKey(tag, encryptionKey);
       return { encryptionKey, encryptionVariant: 'dataKey' };
     }

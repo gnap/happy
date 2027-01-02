@@ -9,7 +9,9 @@ import {
     profileCodexAuthHomeDir,
     readProfileCodexConfig,
     writeProfileCodexHome,
+    type ProfileCodexConfig,
 } from './profileCodexHome';
+import { CodexAuthError, ensureFreshCodexAuth } from './codexAuthStore';
 import { codexModelOptions, currentTierCode, resolveCodexModel } from './modelTiers';
 import { configuration } from '@/configuration';
 import { CodexPermissionHandler } from './utils/permissionHandler';
@@ -27,11 +29,12 @@ import { dirname, join } from 'node:path';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import fs from 'node:fs';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { CodexDisplay } from "@/ui/ink/CodexDisplay";
 import { CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from "@/daemon/controlClient";
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from "@/claude/registerKillSessionHandler";
 import { stopCaffeinate } from "@/utils/caffeinate";
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -47,9 +50,10 @@ import { isPermissionMode } from '@/claude/utils/permissionMode';
 import { resolveCodexExecutionPolicy, shouldAutoApproveCodexApproval } from './executionPolicy';
 import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, resetNetworkProxyPolicy } from '@/utils/networkProxy';
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
+import { initialLegacySmartProfileId, isLegacySmartProfileAutoTurn, LegacySmartProfileError, resolveLegacySmartProfileSelection } from '@/smartProfile/legacy';
 import { createEnvelope } from '@slopus/happy-wire';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
-import { CODEX_SLASH_COMMANDS, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, type CodexGoalCommand, type CodexGoalView } from './goal';
+import { CODEX_SLASH_COMMANDS, codexGoalSetStatus, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, shouldClearGoalBeforeSet, type CodexGoalCommand, type CodexGoalView } from './goal';
 import { activityTasksFor, agentDescription, isTerminalAgentStatus } from './activityTasks';
 
 type ReadyEventOptions = {
@@ -154,24 +158,51 @@ export async function runCodex(opts: {
     // Set backend for offline warnings (before any API calls)
     connectionState.setBackend('Codex');
 
+    // The profile's route (or relay switch) has to be in this process's environment before the
+    // first shared-login refresh or the app-server is spawned: both inherit here.
+    applyNetworkProxyPolicy({}, { label: sessionTag });
+    await networkProxySettled();
+
+    /** Ensure the shared Codex login for a profile reference is fresh before using it. */
+    const ensureProfileCodexAuth = async (profile: ProfileCodexConfig | null): Promise<void> => {
+        const accountId = profile?.authAccountId;
+        if (!accountId) return;
+        const encryption = opts.credentials.encryption;
+        if (encryption.type !== 'dataKey' || !encryption.signPublicKey) {
+            throw new CodexAuthError('unsupported-credentials', 'This Happy account uses legacy credentials that cannot read shared Codex logins; sign in again');
+        }
+        await ensureFreshCodexAuth({
+            accountId,
+            happyHomeDir: configuration.happyHomeDir,
+            relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+            machineKey: encryption.machineKey,
+            accountSigningPublicKey: encryption.signPublicKey,
+        });
+    };
+
     // A profile states its Codex endpoint as data; Codex reads a config file. Materialise the
     // home here, under Happy's own directory, so the person never manages CODEX_HOME by hand.
     // `CODEX_API_KEY` stays in the process environment: the config only names it.
     const profileCodex = readProfileCodexConfig(process.env);
     if (profileCodex) {
         const previousHome = process.env.CODEX_HOME;
-        if (profileCodex.auth) {
+        if (profileCodex.auth || profileCodex.authAccountId) {
             // The auth file is the whole credential. A key or endpoint left beside it would put
             // Codex back on the profile provider and never read the login.
             delete process.env.CODEX_API_KEY;
             delete process.env.CODEX_BASE_URL;
         }
+        if (profileCodex.authAccountId) {
+            delete process.env.CODEX_AUTH_JSON;
+            delete process.env.CODEX_AUTH_SAVED_AT;
+        }
+        await ensureProfileCodexAuth(profileCodex);
         const home = writeProfileCodexHome(configuration.happyHomeDir, sessionTag, {
             ...profileCodex,
             // A profile may name a tier (“sol”) rather than a version; the file Codex reads
             // needs the concrete model either way. An auth file names no provider and carries no
             // model — the turn sends one when a person chose it.
-            ...(!profileCodex.auth && profileCodex.model ? { model: resolveCodexModel(profileCodex.model) } : {}),
+            ...(!profileCodex.auth && !profileCodex.authAccountId && profileCodex.model ? { model: resolveCodexModel(profileCodex.model) } : {}),
         });
         // A session that predates the stable home kept its thread rollout under the account home
         // it happened to run in. Adopt it before the app-server starts; without this, the first
@@ -186,20 +217,16 @@ export async function runCodex(opts: {
             if (authStore !== home) adoptCodexHomeContents(home, authStore);
         }
         process.env.CODEX_HOME = home;
-        logger.info(profileCodex.auth
+        logger.info(profileCodex.auth || profileCodex.authAccountId
             ? `[codex] ChatGPT login — auth at ${home}${previousHome && previousHome !== home ? ` (replaces CODEX_HOME=${previousHome})` : ''}`
             : `[codex] profile endpoint ${profileCodex.baseUrl ?? '(default)'} — config at ${home}${previousHome && previousHome !== home ? ` (replaces CODEX_HOME=${previousHome})` : ''}`);
     }
-
-    // The profile's route (or relay switch) has to be in this process's environment before the
-    // app-server is spawned: the app-server is what calls the model, and it inherits here.
-    applyNetworkProxyPolicy({}, { label: sessionTag });
 
     // A profile can also arrive with a user message (the App sends it every time). Codex reads its
     // provider at process start, so a change means rewriting the managed home and reconnecting the
     // app-server. The signature is over the endpoint itself: a profile edit that changes nothing
     // Codex consumes must not restart it.
-    const CODEX_PROFILE_KEYS = ['CODEX_BASE_URL', 'CODEX_API_KEY', 'CODEX_MODEL', 'CODEX_AUTH_JSON', 'CODEX_AUTH_SAVED_AT'] as const;
+    const CODEX_PROFILE_KEYS = ['CODEX_BASE_URL', 'CODEX_API_KEY', 'CODEX_MODEL', 'CODEX_AUTH_JSON', 'CODEX_AUTH_SAVED_AT', 'CODEX_AUTH_ACCOUNT_ID'] as const;
     const profileEnvSignature = (env: Record<string, string | undefined>, viaRelay?: boolean): string =>
         [
             ...CODEX_PROFILE_KEYS.map((key) => `${key}=${env[key] ?? ''}`),
@@ -207,6 +234,8 @@ export async function runCodex(opts: {
         ].join('\0');
     let pendingProfileEnv: Record<string, string> | undefined;
     let pendingProxyViaRelay: boolean | undefined;
+    /** Resolves a profileId-first message from the daemon vault before a turn consumes it. */
+    let pendingProfileResolution: Promise<void> | null = null;
     let appliedProfileKeys: string[] = [];
     let appliedProfileSignature = profileEnvSignature(process.env, process.env.HAPPY_PROXY_VIA_RELAY === '1');
 
@@ -230,14 +259,19 @@ export async function runCodex(opts: {
         if (Object.keys(env).length === 0) return;
         const next = readProfileCodexConfig(process.env);
         if (!next) return;
-        if (next.auth) {
+        if (next.auth || next.authAccountId) {
             delete process.env.CODEX_API_KEY;
             delete process.env.CODEX_BASE_URL;
         }
+        if (next.authAccountId) {
+            delete process.env.CODEX_AUTH_JSON;
+            delete process.env.CODEX_AUTH_SAVED_AT;
+        }
+        await ensureProfileCodexAuth(next);
         const previousHome = process.env.CODEX_HOME;
         const home = writeProfileCodexHome(configuration.happyHomeDir, sessionTag, {
             ...next,
-            ...(!next.auth && next.model ? { model: resolveCodexModel(next.model) } : {}),
+            ...(!next.auth && !next.authAccountId && next.model ? { model: resolveCodexModel(next.model) } : {}),
         });
         // The home is stable now, but a session that started before that was true may still be
         // switching away from an account home. Carry its thread and installed plugins over before
@@ -246,7 +280,7 @@ export async function runCodex(opts: {
             adoptCodexHomeContents(home, previousHome);
         }
         process.env.CODEX_HOME = home;
-        logger.info(next.auth
+        logger.info(next.auth || next.authAccountId
             ? `[codex] ChatGPT login applied — auth at ${home}`
             : `[codex] profile endpoint changed — config at ${home}`);
     };
@@ -280,6 +314,20 @@ export async function runCodex(opts: {
         sessionTag,
         sandbox: sandboxConfig,
     });
+    const memoryInstructions = memoryInstructionsForSession({
+        sessionUid: metadata.sessionUid,
+        sessionTag,
+        workspacePath: metadata.path,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    const codexDeveloperInstructions = composeMemoryInstructions(
+        BRIDGE_DEVELOPER_INSTRUCTIONS,
+        memoryInstructions,
+    ) ?? BRIDGE_DEVELOPER_INSTRUCTIONS;
 
     // When started by the daemon, the machine is already registered — skip the redundant call.
     // Otherwise, parallelize machine registration and session creation since they are independent.
@@ -331,6 +379,7 @@ export async function runCodex(opts: {
     // (assigned later at line ~385 after client setup)
     let permissionHandler: CodexPermissionHandler;
     let restartLanSocket: () => void = () => {};
+    let restoreSessionPreferences: ((nextSession: ApiSessionClient) => void) | null = null;
     const { session: initialSession, reconnectionHandle } = setupOfflineReconnection({
         api,
         sessionTag,
@@ -343,6 +392,9 @@ export async function runCodex(opts: {
         initialLastSeq: opts.resumeAfterSeq,
         onSessionSwap: (newSession) => {
             session = newSession;
+            // A local-first process starts before the server answers, so the stored operating mode
+            // arrives only when this session is adopted; hydrate the runner's preference then.
+            restoreSessionPreferences?.(newSession);
             // Update permission handler with new session to avoid stale reference
             if (permissionHandler) {
                 permissionHandler.updateSession(newSession);
@@ -447,6 +499,24 @@ export async function runCodex(opts: {
         currentModel = storedModelCode;
         logger.debug(`[Codex] Restored model from session metadata: ${currentModel}`);
     }
+    restoreSessionPreferences = (nextSession) => {
+        const metadata = nextSession.getMetadata();
+        if (currentPermissionMode === undefined) {
+            const stored = metadata?.currentOperatingModeCode;
+            if (typeof stored === 'string' && isPermissionMode(stored)) {
+                currentPermissionMode = stored;
+                logger.debug(`[Codex] Restored permission mode after adoption: ${currentPermissionMode}`);
+            }
+        }
+        if (currentModel === undefined) {
+            const stored = metadata?.currentModelCode;
+            if (typeof stored === 'string' && stored.trim().length > 0) {
+                currentModel = stored;
+                logger.debug(`[Codex] Restored model after adoption: ${currentModel}`);
+            }
+        }
+    };
+    restoreSessionPreferences(session);
     /**
      * The profile this session is on, mirrored to metadata.
      *
@@ -456,6 +526,7 @@ export async function runCodex(opts: {
      * bare with no route and no credential.
      */
     let currentProfileId: string | null | undefined = initialProfileIdFromEnv();
+    let currentSmartProfileId: string | null = initialLegacySmartProfileId();
 
     /**
      * The session's side of the Claude ↔ Codex bridge. Declared here so the cleanup paths, which
@@ -501,30 +572,121 @@ export async function runCodex(opts: {
 
     let handleUserMessage: ((message: UserMessage) => void) | null = null;
     handleUserMessage = (message) => {
-        // A local command is ours, not the model's. An A2A turn is never allowed to trigger one.
-        if (message.meta?.origin !== 'a2a' && handleLocalCommand?.(getUserMessageText(message))) {
-            return;
-        }
+        // Smart Profile selection runs at the start of the turn, before the concrete profile
+        // env is applied. Absent smartProfileId keeps the legacy concrete-profile rules.
+        const smartProfileProvided = message.meta !== undefined
+            && Object.prototype.hasOwnProperty.call(message.meta, 'smartProfileId');
+        const rawSmartProfileId = smartProfileProvided
+            ? (message.meta as { smartProfileId?: string | null }).smartProfileId
+            : undefined;
+        const smartGroupMessage = typeof rawSmartProfileId === 'string' && rawSmartProfileId.trim().length > 0;
         const profileEnv = message.meta?.environmentVariables as Record<string, string> | undefined;
-        if (profileEnv) {
+        if (profileEnv && !smartGroupMessage) {
             pendingProfileEnv = profileEnv;
         }
         // The relay switch is a profile statement too; a profile with no SOCKS5 hop still routes
-        // everything through the relay when it is on.
-        if (typeof message.meta?.proxyViaRelay === 'boolean') {
+        // everything through the relay when it is on. A Smart Profile message resolves its own.
+        if (typeof message.meta?.proxyViaRelay === 'boolean' && !smartGroupMessage) {
             pendingProxyViaRelay = message.meta.proxyViaRelay;
         }
+        if (smartProfileProvided && !smartGroupMessage) {
+            // Explicit null / empty string: leave the group and keep the current concrete profile
+            // unless this message also names another one below.
+            if (currentSmartProfileId !== null) {
+                currentSmartProfileId = null;
+                metadata.currentSmartProfileId = null;
+                delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+                void session.updateMetadata((metadata) => ({
+                    ...metadata,
+                    currentSmartProfileId: null,
+                })).catch((error) => logger.debug('[Codex] Failed to clear currentSmartProfileId', error));
+                reportToDaemon();
+            }
+        }
+
         // An absent profileId means "keep the current profile"; an explicit null means "cleared".
         const profileIdProvided = message.meta !== undefined
             && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
-        if (profileIdProvided) {
+        if (!smartGroupMessage && profileIdProvided && currentSmartProfileId !== null) {
+            const messageProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
+            if (messageProfileId !== currentProfileId) {
+                currentSmartProfileId = null;
+                metadata.currentSmartProfileId = null;
+                delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+                void session.updateMetadata((metadata) => ({
+                    ...metadata,
+                    currentSmartProfileId: null,
+                })).catch((error) => logger.debug('[Codex] Failed to clear currentSmartProfileId', error));
+                reportToDaemon();
+            }
+        }
+
+        if (smartGroupMessage) {
+            const smartGroupId = rawSmartProfileId!.trim();
+            const tier = typeof message.meta?.model === 'string'
+                ? message.meta.model
+                : (currentModel ?? null);
+            const selectionMode = isLegacySmartProfileAutoTurn(message.meta as Record<string, unknown> | undefined)
+                ? 'auto'
+                : 'human';
+            pendingProfileResolution = (pendingProfileResolution ?? Promise.resolve())
+                .then(async () => {
+                    const selection = await resolveLegacySmartProfileSelection(smartGroupId, {
+                        harness: 'codex',
+                        tier,
+                        currentProfileId: currentProfileId ?? null,
+                        mode: selectionMode,
+                    });
+                    if (!selection) {
+                        throw new LegacySmartProfileError(smartGroupId, `Smart Profile group ${smartGroupId} has no available member`);
+                    }
+                    const changed = selection.profile.id !== currentProfileId
+                        || selection.groupId !== currentSmartProfileId;
+                    currentProfileId = selection.profile.id;
+                    currentSmartProfileId = selection.groupId;
+                    metadata.profileId = currentProfileId;
+                    metadata.currentSmartProfileId = currentSmartProfileId;
+                    pendingProfileEnv = selection.profile.environmentVariables;
+                    if (selection.profile.proxyViaRelay !== undefined) {
+                        pendingProxyViaRelay = selection.profile.proxyViaRelay;
+                    }
+                    process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                    process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+                    if (changed) {
+                        void session.updateMetadata((metadata) => ({
+                            ...metadata,
+                            profileId: currentProfileId ?? null,
+                            currentSmartProfileId: currentSmartProfileId ?? null,
+                        })).catch((error) => logger.debug('[Codex] Failed to persist Smart Profile selection', error));
+                        reportToDaemon();
+                    }
+                });
+        } else if (profileIdProvided) {
             const messageProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
             if (messageProfileId !== currentProfileId) {
                 currentProfileId = messageProfileId;
+                metadata.profileId = currentProfileId;
+                if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                else delete process.env.HAPPY_INITIAL_PROFILE_ID;
                 void session.updateMetadata((metadata) => ({
                     ...metadata,
                     profileId: currentProfileId ?? null,
                 })).catch((error) => logger.debug('[Codex] Failed to persist profileId to session metadata', error));
+                reportToDaemon();
+            }
+            if (messageProfileId && message.meta?.profileEnvFallback !== true) {
+                const meta = message.meta;
+                pendingProfileResolution = (pendingProfileResolution ?? Promise.resolve())
+                    .then(async () => {
+                        const resolved = await resolveDaemonProfile(messageProfileId);
+                        if (resolved) {
+                            pendingProfileEnv = resolved.environmentVariables;
+                            if (typeof meta?.proxyViaRelay !== 'boolean' && resolved.proxyViaRelay !== undefined) {
+                                pendingProxyViaRelay = resolved.proxyViaRelay;
+                            }
+                        }
+                    })
+                    .catch((error) => logger.debug('[Codex] Failed to resolve profile from daemon vault:', error));
             }
         }
         // Resolve permission mode (accept all modes, will be mapped in switch statement)
@@ -566,6 +728,11 @@ export async function runCodex(opts: {
             logger.debug(`[Codex] User message received with no model override, using current: ${currentModel || 'default'}`);
         }
 
+        // Apply the message's profile/permission/model before a local command, so `/goal` and
+        // `/clear` queued from the App carry the same yolo/astra selection as an ordinary turn.
+        if (message.meta?.origin !== 'a2a' && handleLocalCommand?.(getUserMessageText(message))) {
+            return;
+        }
         const enhancedMode: EnhancedMode = {
             permissionMode: messagePermissionMode || 'default',
             model: messageModel,
@@ -627,7 +794,11 @@ export async function runCodex(opts: {
     };
     const canonicalSubagentId = (agentThreadId: string): string => {
         const existing = codexSubagentIds.get(agentThreadId);
-        if (existing !== undefined) return existing;
+        if (existing !== undefined) {
+            // Keep the mapper's provider map seeded even after a root turn boundary cleared it.
+            codexProviderSubagentToSessionSubagent.set(agentThreadId, existing);
+            return existing;
+        }
         const created = createId();
         codexSubagentIds.set(agentThreadId, created);
         codexProviderSubagentToSessionSubagent.set(agentThreadId, created);
@@ -653,6 +824,8 @@ export async function runCodex(opts: {
         started: boolean;
         stopped: boolean;
     }>();
+    let codexStartedSubagents = new Set<string>();
+    let codexActiveSubagents = new Set<string>();
     let publishedActivityJson = '';
     const emitBackgroundTasks = (): void => {
         const tasks = activityTasksFor(backgroundTerminals.values());
@@ -690,6 +863,10 @@ export async function runCodex(opts: {
     const announceSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
         // Metadata first: the client mirrors the registry's values beside this log entry.
         writeSubagent(track);
+        // Keep the mapper's per-turn sets in step with the direct lifecycle envelopes so a
+        // collaborator message does not emit a second start or get stopped twice.
+        codexStartedSubagents.add(track.id);
+        codexActiveSubagents.add(track.id);
         if (track.started) return;
         track.started = true;
         track.turnId = ensureSubagentTurn();
@@ -702,6 +879,8 @@ export async function runCodex(opts: {
     };
     const settleSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
         writeSubagent(track);
+        codexStartedSubagents.delete(track.id);
+        codexActiveSubagents.delete(track.id);
         if (!track.started || track.stopped) return;
         track.stopped = true;
         const turn = currentTurnId ?? track.turnId ?? ensureSubagentTurn();
@@ -712,10 +891,35 @@ export async function runCodex(opts: {
         }));
     };
     /**
+     * A child thread can emit items before the parent's subAgentActivity announcement reaches
+     * us; make sure there is a canonical track and stream id for it either way.
+     */
+    const ensureChildThreadTrack = (agentThreadId: string): NonNullable<ReturnType<typeof codexSubagents.get>> => {
+        const id = canonicalSubagentId(agentThreadId);
+        codexProviderSubagentToSessionSubagent.set(agentThreadId, id);
+        let track = codexSubagents.get(id);
+        if (!track) {
+            track = {
+                id,
+                providerKey: agentThreadId,
+                description: agentDescription(undefined, `Sub-agent ${id.slice(0, 8)}`),
+                status: 'running',
+                startedAt: Date.now(),
+                started: false,
+                stopped: false,
+            };
+            codexSubagents.set(id, track);
+        }
+        return track;
+    };
+    /**
      * The mapper clears its provider map at every turn-start. Existing collaborator tracks
      * outlive that boundary, so put their provider keys back before their next message.
      */
     const reseedSubagentProviderKeys = (): void => {
+        for (const [providerThreadId, sessionId] of codexSubagentIds) {
+            codexProviderSubagentToSessionSubagent.set(providerThreadId, sessionId);
+        }
         for (const track of codexSubagents.values()) {
             if (track.providerKey !== undefined) {
                 codexProviderSubagentToSessionSubagent.set(track.providerKey, track.id);
@@ -898,9 +1102,6 @@ export async function runCodex(opts: {
         ...state,
         subagents: reconcileSubagentRecords(state.subagents),
     }));
-    let codexStartedSubagents = new Set<string>();
-    let codexActiveSubagents = new Set<string>();
-
     const sendReady = () => {
         session.sendSessionEvent({ type: 'ready' });
         try {
@@ -1339,6 +1540,24 @@ export async function runCodex(opts: {
         const msg = raw as any;
         logger.debug(`[Codex] event: ${JSON.stringify(msg)}`);
 
+        // A collaborator thread's items arrive on the same app-server connection with their own
+        // threadId. The mapper and the App's sub-agent stream address them by the session's
+        // canonical sub-agent id, so stamp the provider thread id as the provider key here.
+        const rootThreadId = client.threadId;
+        const eventThreadId = typeof msg.thread_id === 'string' && msg.thread_id.length > 0
+            ? msg.thread_id
+            : (typeof msg.threadId === 'string' && msg.threadId.length > 0 ? msg.threadId : undefined);
+        const childThreadId = eventThreadId && rootThreadId && eventThreadId !== rootThreadId
+            ? eventThreadId
+            : undefined;
+        if (childThreadId) {
+            const track = ensureChildThreadTrack(childThreadId);
+            if (!track.stopped && !track.started) {
+                announceSubagent(track);
+            }
+            msg.subagent = childThreadId;
+        }
+
         // Add messages to the ink UI buffer based on message type
         if (msg.type === 'agent_message') {
             messageBuffer.addMessage(msg.message, 'assistant');
@@ -1517,6 +1736,16 @@ export async function runCodex(opts: {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => handleUserMessage?.(message),
         workspacePath: process.cwd(),
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: metadata.path,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,
@@ -1610,7 +1839,16 @@ export async function runCodex(opts: {
             session.sendSessionEvent({ type: 'message', message });
             return;
         }
-        const status = command.action === 'pause' ? 'paused' : command.action === 'resume' ? 'active' : undefined;
+        // Setting an objective over a finished goal otherwise only edits the old goal and keeps
+        // its `complete` status, so Codex never starts a continuation turn. Clear the finished
+        // goal first, then set the new one active.
+        if (shouldClearGoalBeforeSet(command, currentGoal)) {
+            await client.clearGoal({ threadId }).catch((error) => {
+                logger.debug('[Codex] Could not clear the completed goal before setting a new one', error);
+            });
+            mirrorGoal(null);
+        }
+        const status = codexGoalSetStatus(command);
         const response = await client.setGoal({
             threadId,
             objective,
@@ -1689,6 +1927,11 @@ export async function runCodex(opts: {
                     sandboxManagedByHappy,
                 );
 
+                if (pendingProfileResolution) {
+                    const resolution = pendingProfileResolution;
+                    pendingProfileResolution = null;
+                    await resolution;
+                }
                 if (pendingProfileEnv || pendingProxyViaRelay !== undefined) {
                     const desiredSignature = profileEnvSignature(
                         { ...process.env, ...(pendingProfileEnv ?? {}) },
@@ -1706,10 +1949,10 @@ export async function runCodex(opts: {
                     }
                 }
 
-                // The tier keys the App offers name the plan's own models: `model/list` on a
-                // ChatGPT login returns gpt-6.2-sol / gpt-6.2-astra / gpt-6.1-terra — the same
-                // slugs this table maps to. Sending the selected tier is what lets a person move
-                // off a model the backend says is at capacity.
+                // The tier keys the App offers name the plan's own models: the tier map in
+                // `modelTiers.ts` (or the profile's `CODEX_MODEL_<TIER>`) gives each tier's current
+                // build, the slugs `model/list` returns on a ChatGPT login. Sending the selected
+                // tier is what lets a person move off a model the backend says is at capacity.
                 const model = resolveCodexModel(message.mode.model);
                 publishModelCatalog(message.mode.model);
                 // Before the thread answers: the model this turn will actually send. The
@@ -1728,7 +1971,7 @@ export async function runCodex(opts: {
                                 approvalPolicy: executionPolicy.approvalPolicy,
                                 sandbox: executionPolicy.sandbox,
                                 mcpServers,
-                                developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
+                                developerInstructions: codexDeveloperInstructions,
                             });
                             publishSessionModel(resumed.model);
                             logger.debug('[Codex] Resumed thread', storedThreadId);
@@ -1759,7 +2002,7 @@ export async function runCodex(opts: {
                             approvalPolicy: executionPolicy.approvalPolicy,
                             sandbox: executionPolicy.sandbox,
                             mcpServers,
-                            developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
+                            developerInstructions: codexDeveloperInstructions,
                         });
                         publishSessionModel(started.model);
                     }
@@ -1848,6 +2091,9 @@ export async function runCodex(opts: {
                 // environment this call re-asserts.
                 reassertNetworkProxy();
                 await networkProxySettled();
+                // Refresh a shared Codex login before the app-server reaches its own refresh
+                // window; Codex reloads the updated auth file before attempting a refresh.
+                await ensureProfileCodexAuth(readProfileCodexConfig(process.env));
                 if (bridgeTurn) {
                     bridgeAdapter?.turnStarted(bridgeTurn.msgId, client.threadId ?? undefined);
                 }
@@ -1897,6 +2143,14 @@ export async function runCodex(opts: {
                     // Abort cancels the current task/inference but keeps the Codex session alive.
                     // Do not clear session state here; the next user message should continue on the
                     // existing session if possible.
+                } else if (error instanceof LegacySmartProfileError) {
+                    const message = `Smart Profile failed: ${error.message}`;
+                    messageBuffer.addMessage(message, 'status');
+                    session.sendSessionEvent({ type: 'message', message });
+                } else if (error instanceof CodexAuthError) {
+                    const message = `Codex login error: ${error.message}`;
+                    messageBuffer.addMessage(message, 'status');
+                    session.sendSessionEvent({ type: 'message', message });
                 } else {
                     messageBuffer.addMessage('Process exited unexpectedly', 'status');
                     session.sendSessionEvent({ type: 'message', message: 'Process exited unexpectedly' });

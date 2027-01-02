@@ -4,6 +4,8 @@ import { readCredentials } from '@/persistence';
 import { readDaemonSessionKey } from './sendA2aMessage';
 import { readSessionLogPage } from '@/api/sessionLog';
 import { logger } from '@/ui/logger';
+import type { VaultProfile } from './profileVault';
+import { stripProfileManagedEnv } from '@/utils/profileEnv';
 
 /**
  * Result returned to the spawn path. environmentVariables is the resolved env
@@ -18,6 +20,66 @@ export interface SessionProfileMeta {
      * one. Null lets the spawn path keep its default instead of turning "unknown" into "direct".
      */
     proxyViaRelay: boolean | null;
+    /** Smart Profile group selected by the App, when the last turn used one. */
+    smartProfileId?: string | null;
+    /** Requested tier for the Smart Profile group, from the message's model. */
+    smartProfileTier?: string | null;
+}
+
+/**
+ * Prefer the current profile from the daemon vault when restarting or respawning a session.
+ *
+ * Recovery from the last user message carries an older environment: profile edits (including
+ * newly published provider login references) happen while the session is idle. The profile id
+ * still names the current profile, so the vault's environment is the authoritative copy. A caller
+ * that supplied an environment directly has no profileId and keeps its own values.
+ */
+export function recoverProfileWithVault(
+    profile: SessionProfileMeta | { profileId?: string | null; smartProfileId?: string | null; smartProfileTier?: string | null; profileEnvFallback?: boolean; environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
+    lookupVaultProfile: (profileId: string) => VaultProfile | null,
+): SessionProfileMeta | null {
+    if (!profile) return null;
+    const hasExplicitProfileId = 'profileId' in profile && profile.profileId !== undefined;
+    const hasFallbackFlag = 'profileEnvFallback' in profile && profile.profileEnvFallback === true;
+    const smartFields = {
+        ...(profile.smartProfileId !== undefined ? { smartProfileId: profile.smartProfileId } : {}),
+        ...(profile.smartProfileTier !== undefined ? { smartProfileTier: profile.smartProfileTier } : {}),
+    };
+    const carriedProfileId = profile.environmentVariables?.HAPPY_INITIAL_PROFILE_ID?.trim();
+    const profileId = hasExplicitProfileId
+        ? (profile.profileId ?? null)
+        : (carriedProfileId ? carriedProfileId : null);
+    // An explicit null (the App's "No Profile") clears the selection; do not recover a profile
+    // from an older message or environment.
+    if (hasExplicitProfileId && profileId === null && !hasFallbackFlag) {
+        return {
+            profileId: null,
+            environmentVariables: profile.environmentVariables ?? null,
+            proxyViaRelay: profile.proxyViaRelay ?? null,
+            ...smartFields,
+        };
+    }
+    const preferCallerEnv = hasFallbackFlag && profile.environmentVariables !== undefined;
+    const vault = profileId && !preferCallerEnv ? lookupVaultProfile(profileId) : null;
+    if (!vault) {
+        return {
+            profileId,
+            environmentVariables: profile.environmentVariables ?? null,
+            proxyViaRelay: profile.proxyViaRelay ?? null,
+            ...smartFields,
+        };
+    }
+    return {
+        profileId,
+        // Vault env is raw template form; spawnSession expands it from the daemon environment.
+        environmentVariables: {
+            ...stripProfileManagedEnv(profile.environmentVariables ?? {}),
+            ...vault.environmentVariables,
+            HAPPY_INITIAL_PROFILE_ID: profileId!,
+        },
+        proxyViaRelay: vault.proxyViaRelay ?? profile.proxyViaRelay ?? null,
+        ...smartFields,
+    };
 }
 
 type RawMessage = {
@@ -29,20 +91,38 @@ type RawMessage = {
 
 function profileFromMeta(meta: unknown, source: string): SessionProfileMeta | null {
     if (!meta || typeof meta !== 'object') return null;
-    if (!Object.prototype.hasOwnProperty.call(meta, 'profileId')) return null;
-    const profileId = (meta as { profileId?: string | null }).profileId ?? null;
-    const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;
+    const record = meta as Record<string, unknown>;
+    const hasProfileId = Object.prototype.hasOwnProperty.call(meta, 'profileId');
+    const hasSmartProfileId = Object.prototype.hasOwnProperty.call(meta, 'smartProfileId');
+    if (!hasProfileId && !hasSmartProfileId) return null;
+    const profileId = hasProfileId ? ((record.profileId as string | null | undefined) ?? null) : null;
+    const smartProfileId = hasSmartProfileId
+        ? (typeof record.smartProfileId === 'string' && record.smartProfileId.trim()
+            ? record.smartProfileId.trim()
+            : null)
+        : undefined;
+    const envVars = record.environmentVariables as Record<string, string> | undefined;
     const environmentVariables = envVars && Object.keys(envVars).length > 0 ? envVars : null;
-    const viaRelay = (meta as { proxyViaRelay?: unknown }).proxyViaRelay;
+    const viaRelay = record.proxyViaRelay;
     const proxyViaRelay = typeof viaRelay === 'boolean' ? viaRelay : null;
-    if (profileId === null && environmentVariables === null) return null;
+    const smartProfileTier = smartProfileId && typeof record.model === 'string'
+        ? record.model
+        : undefined;
+    if (profileId === null && environmentVariables === null && !smartProfileId) return null;
     logger.debug(
         `[DAEMON RUN] fetchSessionProfileMeta: recovered profileId=${profileId ?? 'null'} `
+        + `smartProfileId=${smartProfileId ?? '(none)'} `
         + `envKeys=${environmentVariables ? Object.keys(environmentVariables).join(',') : '(none)'} `
         + `proxyViaRelay=${proxyViaRelay === null ? '(unset)' : proxyViaRelay} `
         + `from ${source}`,
     );
-    return { profileId, environmentVariables, proxyViaRelay };
+    return {
+        profileId,
+        environmentVariables,
+        proxyViaRelay,
+        ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+        ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
+    };
 }
 
 /**
@@ -111,8 +191,10 @@ export async function fetchSessionProfileMeta(
                 const meta = body && typeof body === 'object' ? (body as { meta?: unknown }).meta : undefined;
                 const profile = profileFromMeta(meta, `local log entry ${entry.id}`);
                 if (profile) {
-                    if (profile.environmentVariables !== null) {
-                        if (fallback === null || fallback.profileId === null || profile.profileId === fallback.profileId) {
+                    if (profile.environmentVariables !== null || profile.smartProfileId) {
+                        if (fallback === null || (fallback.profileId === null && !fallback.smartProfileId)
+                            || profile.profileId === fallback.profileId
+                            || (profile.smartProfileId && profile.smartProfileId === fallback.smartProfileId)) {
                             return profile;
                         }
                     }
@@ -175,8 +257,10 @@ export async function fetchSessionProfileMeta(
         const meta = (body as { meta?: unknown }).meta;
         const profile = profileFromMeta(meta, `message seq=${message.seq}`);
         if (profile) {
-            if (profile.environmentVariables !== null) {
-                if (fallback === null || fallback.profileId === null || profile.profileId === fallback.profileId) {
+            if (profile.environmentVariables !== null || profile.smartProfileId) {
+                if (fallback === null || (fallback.profileId === null && !fallback.smartProfileId)
+                    || profile.profileId === fallback.profileId
+                    || (profile.smartProfileId && profile.smartProfileId === fallback.smartProfileId)) {
                     return profile;
                 }
             }
@@ -194,7 +278,7 @@ export async function fetchSessionProfileMeta(
     }
     if (fallback !== null) {
         logger.debug(
-            `[DAEMON RUN] fetchSessionProfileMeta: recovered fallback profileId=${fallback.profileId ?? 'null'} `
+            `[DAEMON RUN] fetchSessionProfileMeta: recovered fallback profileId=${fallback.profileId ?? 'null'} smartProfileId=${fallback.smartProfileId ?? '(none)'} `
             + `envKeys=${fallback.environmentVariables ? Object.keys(fallback.environmentVariables).join(',') : '(none)'} `
             + `proxyViaRelay=${fallback.proxyViaRelay === null ? '(unset)' : fallback.proxyViaRelay}`,
         );

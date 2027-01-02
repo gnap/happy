@@ -12,6 +12,7 @@ vi.mock('@/daemon/controlClient', () => ({
 }));
 
 import {
+    applyChildNetworkProxyPolicy,
     applyNetworkProxyPolicy,
     captureSpawnProxyEnv,
     profileEnvChanged,
@@ -299,6 +300,78 @@ describe('applyNetworkProxyPolicy', () => {
         expect(process.env.ALL_PROXY).toBe(LOCAL_URL);
 
         resetNetworkProxyPolicy();
+        expect(process.env.ALL_PROXY).toBeUndefined();
+    });
+});
+
+describe('applyChildNetworkProxyPolicy', () => {
+    it('injects a named route into the child env without changing the parent env', () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-child-route-'));
+        writeFileSync(join(home, 'proxy-routes.json'), JSON.stringify({
+            personal: { port: 57999, only: ['api.anthropic.com'] },
+        }));
+        process.env.HAPPY_HOME_DIR = home;
+        process.env.HTTPS_PROXY = 'http://parent.example:8080';
+
+        const child = applyChildNetworkProxyPolicy(
+            {
+                PATH: '/bin',
+                HAPPY_PROXY_ROUTE: 'personal',
+                HAPPY_PROXY_ONLY: 'api.anthropic.com',
+                HTTPS_PROXY: 'http://parent.example:8080',
+            },
+            { HAPPY_PROXY_ROUTE: 'personal', HAPPY_PROXY_ONLY: 'api.anthropic.com' },
+        );
+
+        expect(child.env.HTTPS_PROXY).toBe('http://127.0.0.1:57999');
+        expect(child.env.HTTP_PROXY).toBe('http://127.0.0.1:57999');
+        expect(child.env.ALL_PROXY).toBe('http://127.0.0.1:57999');
+        expect(child.env.https_proxy).toBe('http://127.0.0.1:57999');
+        expect(child.env.NO_PROXY?.split(',')).toEqual(expect.arrayContaining(['localhost', '127.0.0.1', '::1']));
+        expect(child.env.HAPPY_PROXY_ROUTE).toBeUndefined();
+        expect(child.env.HAPPY_PROXY_ONLY).toBeUndefined();
+        expect(Object.prototype.hasOwnProperty.call(child.env, 'HAPPY_PROXY_ROUTE')).toBe(true);
+        expect(process.env.HTTPS_PROXY).toBe('http://parent.example:8080');
+        expect(process.env.HAPPY_PROXY_ROUTE).toBeUndefined();
+    });
+
+    it('gives a direct child no proxy and keeps the parent unchanged', () => {
+        process.env.HTTPS_PROXY = 'http://parent.example:8080';
+
+        const child = applyChildNetworkProxyPolicy(
+            { PATH: '/bin', HAPPY_PROXY_ROUTE: 'direct', HTTPS_PROXY: 'http://parent.example:8080' },
+            { HAPPY_PROXY_ROUTE: 'direct' },
+        );
+
+        for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+            expect(Object.prototype.hasOwnProperty.call(child.env, key)).toBe(true);
+            expect(child.env[key]).toBeUndefined();
+        }
+        expect(child.env.HAPPY_PROXY_ROUTE).toBeUndefined();
+        expect(process.env.HTTPS_PROXY).toBe('http://parent.example:8080');
+    });
+
+    it('routes a child socks hop through the session loopback proxy', () => {
+        process.env.HAPPY_LOCAL_PROXY_URL = LOCAL_URL;
+
+        const child = applyChildNetworkProxyPolicy(
+            { PATH: '/bin' },
+            { ALL_PROXY: HOP, ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic' },
+            { label: 'child', viaRelay: true },
+        );
+
+        expect(child.env.HTTP_PROXY).toBe(LOCAL_URL);
+        expect(child.env.HTTPS_PROXY).toBe(LOCAL_URL);
+        expect(child.env.ALL_PROXY).toBe(LOCAL_URL);
+        expect(child.env.NO_PROXY).toContain('127.0.0.1');
+        expect(child.env.ALL_PROXY).not.toBe(HOP);
+        expect(notify).toHaveBeenCalledWith('abc123', {
+            token: 'abc123',
+            socks5: HOP,
+            viaRelay: true,
+            only: ['api.deepseek.com'],
+            label: 'child',
+        });
         expect(process.env.ALL_PROXY).toBeUndefined();
     });
 });

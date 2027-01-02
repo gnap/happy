@@ -105,7 +105,7 @@
     "@paralleldrive/cuid2": "^2.2.2",
     "@sinclair/typebox": "^0.34.49",
     "@slopus/happy-agent-base": "0.0.69",
-    "@slopus/happy-providers": "0.0.61",
+    "@slopus/happy-providers": "0.0.65",
     "@slopus/happy-wire": "^0.1.0",
     "@stablelib/base64": "^2.0.1",
     "@stablelib/hex": "^2.0.1",
@@ -137,7 +137,8 @@
     "tar": "^7.5.2",
     "tmp": "^0.2.5",
     "tweetnacl": "^1.0.3",
-    "zod": "3.25.76"
+    "zod": "3.25.76",
+    "https-proxy-agent": "^7.0.6"
   },
   "devDependencies": {
     "@eslint/compat": "^1",

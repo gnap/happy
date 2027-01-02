@@ -15,6 +15,13 @@
  * itself, and writes its own logs; its stdin/stdout never travels over this channel.
  */
 
+import {
+    GUI_CAPABILITY_ID,
+    GUI_CAPABILITY_VERSION,
+    guiProviderId,
+    type CapabilityProviderRegistration,
+} from './machineCapabilities';
+
 export type SidecarCapabilities = {
     /** True when this process is in the user's GUI session. The daemon never asks for less. */
     gui: boolean;
@@ -32,7 +39,7 @@ export type SidecarFrame =
     | { t: 'state'; capabilities: SidecarCapabilities }
     | { t: 'ping' }
     | { t: 'pong'; at: number }
-    | { t: 'spawn'; requestId: string; sessionId: string; cwd: string; argv: string[] }
+    | { t: 'spawn'; requestId: string; sessionId: string; cwd: string; argv: string[]; env?: Record<string, string> }
     | { t: 'spawned'; requestId: string; sessionId: string; pid: number }
     | { t: 'error'; requestId: string; code: string; message: string }
     | { t: 'signal'; sessionId: string; signal: 'SIGTERM' | 'SIGKILL' }
@@ -76,6 +83,43 @@ export function decodeSidecarFrame(line: string): SidecarFrame | null {
     } catch {
         return null;
     }
+}
+
+/**
+ * The sidecar as a capability provider registration.
+ *
+ * A ready sidecar is present on the machine and offers `gui`; whether it can actually run GUI
+ * work is its advertised state (`capabilities.gui`). Keychain state rides as an attribute so a
+ * future requirement can depend on it without making every GUI session depend on the keychain.
+ * A disconnected sidecar is not registered at all: its absence is the machine saying it has no
+ * provider right now, not a stored fact.
+ */
+export function sidecarCapabilityProvider(
+    state: SidecarState,
+    uid: number | undefined,
+): CapabilityProviderRegistration | null {
+    if (state.kind !== 'ready') {
+        return null;
+    }
+    const guiAvailable = state.capabilities.gui;
+    return {
+        providerId: guiProviderId(uid),
+        providerKind: 'sidecar',
+        scope: { ...(uid !== undefined && uid >= 0 ? { uid } : {}), domain: 'aqua' },
+        capabilities: [{
+            id: GUI_CAPABILITY_ID,
+            version: GUI_CAPABILITY_VERSION,
+            state: guiAvailable ? 'available' : 'unavailable',
+            attributes: { keychain: state.capabilities.keychain },
+            ...(guiAvailable ? {} : {
+                reason: {
+                    code: 'no_gui_session',
+                    message: 'The sidecar is connected but has no GUI session available.',
+                    retryable: true,
+                },
+            }),
+        }],
+    };
 }
 
 /**

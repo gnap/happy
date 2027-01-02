@@ -33,6 +33,21 @@ describe('mergeSessionRoster', () => {
         }]);
     });
 
+    it('keeps a stored desktop requirement and stamps the sidecar availability', () => {
+        const roster = mergeSessionRoster(
+            [],
+            { 'stored-1': stored({ requiresDesktop: true }) },
+            {},
+            { desktopAvailable: true },
+        );
+        expect(roster[0].desktop).toEqual({ required: true, available: true });
+    });
+
+    it('reports a stored desktop requirement as unavailable when no sidecar is present', () => {
+        const roster = mergeSessionRoster([], { 'stored-1': stored({ requiresDesktop: true }) }, {});
+        expect(roster[0].desktop).toEqual({ required: true, available: false });
+    });
+
     it('reports a stored session as not alive even when the store still says running', () => {
         // The reboot case: the process was killed, so nothing ever rewrote the status.
         const roster = mergeSessionRoster([], { 'stored-1': stored({ lastHeartbeat: 42 }) }, {});

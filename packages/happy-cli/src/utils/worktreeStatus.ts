@@ -214,40 +214,74 @@ export function sameWorktreeStatus(a: WorktreeStatus | null | undefined, b: Work
  */
 const DEFAULT_DEBOUNCE_MS = 2_000;
 const DEFAULT_MIN_INTERVAL_MS = 15_000;
+const DEFAULT_REFRESH_MS = 60_000;
 
 /**
  * Computes the status after the tree may have moved, and publishes it only when it changed.
  *
- * `read` is injected so the coalescing can be tested without a repository. The timer is unref'd so
- * a pending status never keeps a session process alive.
+ * `read` is injected so the coalescing can be tested without a repository. A slow `git status`
+ * is single-flight: triggers that arrive while it is running collapse into one follow-up instead
+ * of stacking work on top of each other. A periodic refresh keeps a session’s badge current even
+ * when no tool edit happens (an external editor, branch switch, or process start).
+ *
+ * All timers are unref'd so a pending status never keeps a session process alive.
  */
 export class WorktreeStatusWatcher {
     private timer: ReturnType<typeof setTimeout> | null = null;
+    private refreshTimer: ReturnType<typeof setInterval> | null = null;
+    private activeRun: Promise<void> | null = null;
     private lastRunAt = 0;
     private lastPublished: WorktreeStatus | null = null;
     private stopped = false;
     private running = false;
+    private queued = false;
+    private started = false;
 
     constructor(private readonly options: {
         read: () => Promise<WorktreeStatus | null>;
         publish: (status: WorktreeStatus) => void;
         debounceMs?: number;
         minIntervalMs?: number;
+        refreshMs?: number;
         now?: () => number;
     }) {}
+
+    /**
+     * Start the periodic refresh and run one initial read. Safe to call more than once (tool
+     * envelopes call it on every result).
+     */
+    start(): void {
+        if (this.stopped) {
+            return;
+        }
+        if (!this.started) {
+            this.started = true;
+            const refreshMs = this.options.refreshMs ?? DEFAULT_REFRESH_MS;
+            if (refreshMs > 0) {
+                this.refreshTimer = setInterval(() => this.trigger(), refreshMs);
+                (this.refreshTimer as unknown as { unref?: () => void }).unref?.();
+            }
+        }
+        this.trigger();
+    }
 
     /** Something that can write happened. Coalesced into one run. */
     trigger(): void {
         if (this.stopped) {
             return;
         }
+        this.queued = true;
+        this.schedule();
+    }
+
+    private schedule(): void {
+        if (this.stopped || this.running || this.timer !== null) {
+            return;
+        }
         const now = (this.options.now ?? Date.now)();
         const debounce = this.options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
         const minInterval = this.options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
         const due = Math.max(now + debounce, this.lastRunAt + minInterval);
-        if (this.timer !== null) {
-            clearTimeout(this.timer);
-        }
         this.timer = setTimeout(() => {
             this.timer = null;
             void this.run();
@@ -257,11 +291,20 @@ export class WorktreeStatusWatcher {
 
     /** Runs now, for a caller that is about to lose the chance (a turn ending, a process stop). */
     async flush(): Promise<void> {
+        if (this.stopped) {
+            return;
+        }
         if (this.timer !== null) {
             clearTimeout(this.timer);
             this.timer = null;
         }
-        await this.run();
+        this.queued = true;
+        if (this.activeRun) {
+            await this.activeRun;
+        }
+        if (!this.stopped && this.queued) {
+            await this.run();
+        }
     }
 
     stop(): void {
@@ -270,28 +313,47 @@ export class WorktreeStatusWatcher {
             clearTimeout(this.timer);
             this.timer = null;
         }
+        if (this.refreshTimer !== null) {
+            clearInterval(this.refreshTimer);
+            this.refreshTimer = null;
+        }
     }
 
-    private async run(): Promise<void> {
-        if (this.stopped || this.running) {
-            return;
+    private run(): Promise<void> {
+        if (this.stopped || this.running || !this.queued) {
+            return Promise.resolve();
         }
+        if (this.timer !== null) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        this.queued = false;
         this.running = true;
         this.lastRunAt = (this.options.now ?? Date.now)();
-        try {
-            const status = await this.options.read();
-            if (!status || this.stopped) {
-                return;
+        const run = (async () => {
+            try {
+                const status = await this.options.read();
+                if (!status || this.stopped) {
+                    return;
+                }
+                if (sameWorktreeStatus(this.lastPublished, status)) {
+                    return;
+                }
+                this.lastPublished = status;
+                this.options.publish(status);
+            } catch (error) {
+                logger.debug('[worktree-status] read failed', { error });
+            } finally {
+                this.running = false;
+                this.activeRun = null;
+                // A trigger that arrived while the slow read was in flight is one pending
+                // follow-up, never a growing stack; arm it only after this run releases the slot.
+                if (this.queued && !this.stopped) {
+                    this.schedule();
+                }
             }
-            if (sameWorktreeStatus(this.lastPublished, status)) {
-                return;
-            }
-            this.lastPublished = status;
-            this.options.publish(status);
-        } catch (error) {
-            logger.debug('[worktree-status] read failed', { error });
-        } finally {
-            this.running = false;
-        }
+        })();
+        this.activeRun = run;
+        return run;
     }
 }

@@ -116,4 +116,37 @@ describe('createSessionMetadata', () => {
             if (previous !== undefined) process.env.HAPPY_INITIAL_PROFILE_ID = previous;
         }
     });
+
+    it('carries the Smart Profile group the daemon selected at spawn', () => {
+        const previous = process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+        process.env.HAPPY_INITIAL_SMART_PROFILE_ID = 'group-1';
+        try {
+            const { metadata } = createSessionMetadata({ flavor: 'claude', machineId: 'machine-smart' });
+            expect(metadata.currentSmartProfileId).toBe('group-1');
+        } finally {
+            if (previous === undefined) delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+            else process.env.HAPPY_INITIAL_SMART_PROFILE_ID = previous;
+        }
+    });
+
+    it('publishes the desktop requirement from the spawn environment', () => {
+        const previous = process.env.HAPPY_REQUIRES_DESKTOP;
+        process.env.HAPPY_REQUIRES_DESKTOP = '1';
+        try {
+            const { metadata } = createSessionMetadata({ flavor: 'happy-agent', machineId: 'machine-10' });
+            expect(metadata.requiresDesktop).toBe(true);
+        } finally {
+            if (previous === undefined) delete process.env.HAPPY_REQUIRES_DESKTOP;
+            else process.env.HAPPY_REQUIRES_DESKTOP = previous;
+        }
+        const beforeRegular = process.env.HAPPY_REQUIRES_DESKTOP;
+        delete process.env.HAPPY_REQUIRES_DESKTOP;
+        try {
+            const { metadata: regular } = createSessionMetadata({ flavor: 'happy-agent', machineId: 'machine-11' });
+            expect(regular.requiresDesktop).toBe(false);
+        } finally {
+            if (beforeRegular === undefined) delete process.env.HAPPY_REQUIRES_DESKTOP;
+            else process.env.HAPPY_REQUIRES_DESKTOP = beforeRegular;
+        }
+    });
 });

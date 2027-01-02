@@ -1,0 +1,609 @@
+diff --git a/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js b/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
+index 57fa05e..e16c069 100644
+--- a/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
++++ b/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
+@@ -26,9 +26,17 @@ export const PROVIDER_MODEL_COMPATIBILITY_MATRIX = {
+     // model on one of these always starts a fresh context.
+     openai_compatible: {},
+ };
++function nativeProviderModelFamily(providerType) {
++    if (providerType === "claude" || providerType === "codex" || providerType === "grok")
++        return providerType;
++    return undefined;
++}
+ export function areProviderModelsCompatible(left, right) {
+-    const leftFamily = providerModelFamily(left.modelId);
+-    const rightFamily = providerModelFamily(right.modelId);
++    // Native providers can name models without a family prefix (for example profile slugs
++    // like `gpt-6.2-sol` or custom Anthropic-compatible model names). Their provider type
++    // already names the transcript family, while openai_compatible and bedrock stay fail-closed.
++    const leftFamily = providerModelFamily(left.modelId) ?? nativeProviderModelFamily(left.providerType);
++    const rightFamily = providerModelFamily(right.modelId) ?? nativeProviderModelFamily(right.providerType);
+     if (leftFamily === undefined || leftFamily !== rightFamily)
+         return false;
+     const compatibleFamilies = PROVIDER_MODEL_COMPATIBILITY_MATRIX[left.providerType][right.providerType];
+diff --git a/node_modules/@slopus/happy-providers/dist/protocol/acp/impl/acpResponseEvents.js b/node_modules/@slopus/happy-providers/dist/protocol/acp/impl/acpResponseEvents.js
+index 35d4af1..94c6cb8 100644
+--- a/node_modules/@slopus/happy-providers/dist/protocol/acp/impl/acpResponseEvents.js
++++ b/node_modules/@slopus/happy-providers/dist/protocol/acp/impl/acpResponseEvents.js
+@@ -38,6 +38,10 @@ export class AcpResponseEvents {
+             case "tool_call_update":
+                 yield* this.#toolCall(update);
+                 return;
++            case "session_model_update":
++                if (typeof update.model === "string" && update.model.length > 0)
++                    yield { type: "session_model", model: update.model };
++                return;
+             default:
+                 return;
+         }
+diff --git a/node_modules/@slopus/happy-providers/dist/protocol/anthropic/mapAnthropicStream.js b/node_modules/@slopus/happy-providers/dist/protocol/anthropic/mapAnthropicStream.js
+index ed2840d..bf6f81b 100644
+--- a/node_modules/@slopus/happy-providers/dist/protocol/anthropic/mapAnthropicStream.js
++++ b/node_modules/@slopus/happy-providers/dist/protocol/anthropic/mapAnthropicStream.js
+@@ -23,6 +23,7 @@ export async function* mapAnthropicStream(stream, options = {}) {
+     let sawCompaction = false;
+     let sawClientTool = false;
+     let started = false;
++    let inferredModel;
+     for await (const event of stream) {
+         options.signal?.throwIfAborted();
+         if (!started) {
+@@ -35,6 +36,10 @@ export async function* mapAnthropicStream(stream, options = {}) {
+             if (event.message.stop_details !== null && event.message.stop_details !== undefined) {
+                 refusalDetails = event.message.stop_details;
+             }
++            if (typeof event.message.model === "string" && event.message.model.length > 0 && event.message.model !== inferredModel) {
++                inferredModel = event.message.model;
++                yield { type: "session_model", model: inferredModel };
++            }
+             continue;
+         }
+         if (event.type === "content_block_start") {
+diff --git a/node_modules/@slopus/happy-providers/dist/protocol/chatCompletions/mapChatCompletionsStream.js b/node_modules/@slopus/happy-providers/dist/protocol/chatCompletions/mapChatCompletionsStream.js
+index f49c72b..f117199 100644
+--- a/node_modules/@slopus/happy-providers/dist/protocol/chatCompletions/mapChatCompletionsStream.js
++++ b/node_modules/@slopus/happy-providers/dist/protocol/chatCompletions/mapChatCompletionsStream.js
+@@ -6,9 +6,14 @@ export async function* mapChatCompletionsStream(stream, tools, vendor = "Bedrock
+     let finish;
+     let hasContent = false;
+     let usage = EMPTY_SESSION_USAGE;
++    let inferredModel;
+     const calls = new Map();
+     const definitions = new Map(tools.map((tool) => [toolName(tool), tool]));
+     for await (const chunk of stream) {
++        if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== inferredModel) {
++            inferredModel = chunk.model;
++            yield { type: "session_model", model: inferredModel };
++        }
+         if (chunk.usage) {
+             usage = {
+                 input: chunk.usage.prompt_tokens,
+diff --git a/node_modules/@slopus/happy-providers/dist/protocol/responses/mapOpenAIResponseStream.js b/node_modules/@slopus/happy-providers/dist/protocol/responses/mapOpenAIResponseStream.js
+index 4635468..46e9a43 100644
+--- a/node_modules/@slopus/happy-providers/dist/protocol/responses/mapOpenAIResponseStream.js
++++ b/node_modules/@slopus/happy-providers/dist/protocol/responses/mapOpenAIResponseStream.js
+@@ -74,6 +74,7 @@ export async function* mapOpenAIResponseStream(responseStream, options) {
+     const serverToolSearchPairing = new ServerToolSearchPairing(fallbackCallIdScope);
+     let usage = { ...EMPTY_SESSION_USAGE };
+     let outputTokensReported = false;
++    let inferredModel;
+     const finish = (stopReason) => {
+         const orderedOutputItems = [...outputItems.entries()]
+             .sort(([left], [right]) => left - right)
+@@ -90,6 +91,13 @@ export async function* mapOpenAIResponseStream(responseStream, options) {
+     };
+     try {
+         for await (const event of responseStream) {
++            const reportedModel = event && typeof event === "object" && event.response && typeof event.response.model === "string"
++                ? event.response.model
++                : typeof event?.model === "string" ? event.model : undefined;
++            if (reportedModel && reportedModel.length > 0 && reportedModel !== inferredModel) {
++                inferredModel = reportedModel;
++                yield { type: "session_model", model: inferredModel };
++            }
+             if (options.signal?.aborted &&
+                 event.type !== "response.completed" &&
+                 event.type !== "response.incomplete" &&
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js b/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
+@@ -49,6 +49,10 @@
+     activeReplay;
+     activeToolBridge;
+     lastQueryToolCalls = [];
++    /** Tool calls already completed from stream events or fallback assistant messages. */
++    handledToolCallIds = new Set();
++    /** Assistant messages whose stream_event sequence already reached this session. */
++    seenAssistantMessageIds = new Set();
+     onAccountUsage;
+     resolveInferenceMaxRetries;
+     retryWait;
+@@ -467,6 +471,7 @@
+         let attempts = 1;
+         let usage = { ...EMPTY_SESSION_USAGE };
+         let sawInferenceUsage = false;
++        let inferredModel;
+         options.abort?.addEventListener("abort", abort, { once: true });
+         try {
+             if (options.abort?.aborted) {
+@@ -570,6 +575,15 @@
+                     yield { type: "block_reset" };
+                     return;
+                 }
++                const reportedModel = message.type === "system" && message.subtype === "init" && typeof message.model === "string"
++                    ? message.model
++                    : message.type === "assistant" && typeof message.message?.model === "string"
++                        ? message.message.model
++                        : undefined;
++                if (reportedModel && reportedModel !== inferredModel) {
++                    inferredModel = reportedModel;
++                    yield { type: "session_model", model: inferredModel };
++                }
+                 if (message.type === "system" && message.subtype === "api_retry") {
+                     attempts = Math.max(attempts, message.attempt + 1);
+                     yield toClaudeRetryEvent(message);
+@@ -580,9 +594,122 @@
+                     this.reportAccountUsage(rateLimitInfo);
+                     continue;
+                 }
+-                if (message.type === "assistant" && message.error !== undefined) {
+-                    assistantError = message.error;
+-                    requestId = message.request_id;
++                if (message.type === "assistant") {
++                    if (message.error !== undefined) {
++                        assistantError = message.error;
++                        requestId = message.request_id;
++                        continue;
++                    }
++                    const assistantMessage = message.message;
++                    const assistantContent = Array.isArray(assistantMessage?.content)
++                        ? assistantMessage.content
++                        : [];
++                    const assistantAlreadyStreamed = typeof assistantMessage?.id === "string" &&
++                        this.seenAssistantMessageIds.has(assistantMessage.id);
++                    if (options.structuredOutput === undefined && !sawText && !assistantAlreadyStreamed) {
++                        for (const block of assistantContent) {
++                            if (block?.type !== "text" || typeof block.text !== "string")
++                                continue;
++                            sawText = true;
++                            yield { type: "text_start" };
++                            if (block.text.length > 0) {
++                                yield { type: "text_delta", delta: block.text };
++                            }
++                            yield { type: "text_end" };
++                        }
++                    }
++                    let hasClientToolCall = false;
++                    for (const block of assistantContent) {
++                        if (block?.type !== "tool_use" && block?.type !== "server_tool_use")
++                            continue;
++                        if (typeof block.id !== "string" || typeof block.name !== "string")
++                            continue;
++                        if (options.structuredOutput !== undefined &&
++                            block.name === CLAUDE_STRUCTURED_OUTPUT_TOOL_NAME) {
++                            continue;
++                        }
++                        const nativeServer = block.type === "server_tool_use";
++                        const server = nativeServer || serverToolNames.has(block.name);
++                        if (!server) {
++                            hasClientToolCall = true;
++                            sawToolCall = true;
++                            this.activeToolBridge?.register(block.id);
++                        }
++                        if (completedTools.some((call) => call.callId === block.id) ||
++                            this.handledToolCallIds.has(block.id))
++                            continue;
++                        const activeEntry = [...activeTools.entries()].find(([, call]) => call.callId === block.id);
++                        const identity = serverToolIdentities.get(block.name);
++                        const name = identity?.name ?? block.name;
++                        const namespace = identity?.namespace;
++                        const vendor = {
++                            type: "claude_tool_use",
++                            ...(name === block.name ? {} : { wireName: block.name }),
++                        };
++                        if (server)
++                            serverToolCallIds.add(block.id);
++                        const argumentsJson = JSON.stringify(block.input ?? {});
++                        if (activeEntry !== undefined) {
++                            const [index, active] = activeEntry;
++                            yield {
++                                type: "toolcall_end",
++                                callId: block.id,
++                                arguments: argumentsJson,
++                            };
++                            completedTools.push({ ...active, arguments: argumentsJson });
++                            activeTools.delete(index);
++                            this.handledToolCallIds.add(block.id);
++                        }
++                        else {
++                            yield {
++                                type: "toolcall_start",
++                                callId: block.id,
++                                name,
++                                ...(namespace === undefined ? {} : { namespace }),
++                                ...(server ? { server: true } : {}),
++                                vendor,
++                            };
++                            yield {
++                                type: "toolcall_end",
++                                callId: block.id,
++                                arguments: argumentsJson,
++                            };
++                            completedTools.push({
++                                callId: block.id,
++                                name,
++                                ...(namespace === undefined ? {} : { namespace }),
++                                arguments: argumentsJson,
++                                vendor,
++                                ...(server ? { server: true } : {}),
++                            });
++                            this.handledToolCallIds.add(block.id);
++                        }
++                    }
++                    const assistantMessageIsFinal = !assistantAlreadyStreamed ||
++                        (assistantMessage?.stop_reason !== null && assistantMessage?.stop_reason !== undefined);
++                    if (hasClientToolCall && assistantMessageIsFinal) {
++                        // A resumed query can report a complete assistant tool call without the
++                        // matching stream_event sequence. Finish it here so AgentBase executes
++                        // the tool and resolves the MCP bridge; otherwise the child waits for the
++                        // result while the parent waits for message_stop forever.
++                        if (assistantMessage?.usage !== undefined &&
++                            typeof assistantMessage.usage.output_tokens === "number" &&
++                            (!sawInferenceUsage || assistantMessage.usage.output_tokens > usage.output)) {
++                            usage = toUsage(assistantMessage.usage);
++                            sawInferenceUsage = true;
++                        }
++                        yield* closeClaudeOutputBlocks(activeOutputBlocks);
++                        this.lastQueryToolCalls = completedTools.filter((call) => call.server !== true);
++                        if (sawInferenceUsage)
++                            yield { type: "token_usage", usage };
++                        yield { type: "block_stop" };
++                        yield {
++                            type: "done",
++                            state: "tool_call",
++                            tokens: { input: usage.input, output: usage.output },
++                        };
++                        return;
++                    }
+                     continue;
+                 }
+                 if (options.compaction &&
+@@ -614,8 +741,15 @@
+                 if (message.type === "stream_event") {
+                     const event = message.event;
+                     if (event.type === "message_start") {
++                        if (typeof event.message?.id === "string") {
++                            this.seenAssistantMessageIds.add(event.message.id);
++                        }
+                         usage = toUsage(event.message.usage);
+                         sawInferenceUsage = typeof event.message.usage.output_tokens === "number";
++                        if (typeof event.message.model === "string" && event.message.model.length > 0 && event.message.model !== inferredModel) {
++                            inferredModel = event.message.model;
++                            yield { type: "session_model", model: inferredModel };
++                        }
+                     }
+                     if (event.type === "content_block_start" &&
+                         event.content_block.type === "text" &&
+@@ -632,13 +766,14 @@
+                         event.content_block.type === "thinking") {
+                         activeOutputBlocks.set(event.index, {
+                             type: "reasoning",
+-                            reasoning: event.content_block.signature,
++                            reasoning: event.content_block.signature ?? "",
+                         });
+                         yield { type: "reasoning_start" };
+-                        if (event.content_block.thinking.length > 0) {
++                        const thinking = event.content_block.thinking ?? "";
++                        if (thinking.length > 0) {
+                             yield {
+                                 type: "reasoning_delta",
+-                                delta: event.content_block.thinking,
++                                delta: thinking,
+                             };
+                         }
+                         continue;
+@@ -647,7 +782,7 @@
+                         event.content_block.type === "redacted_thinking") {
+                         activeOutputBlocks.set(event.index, {
+                             type: "reasoning",
+-                            reasoning: event.content_block.data,
++                            reasoning: event.content_block.data ?? "",
+                         });
+                         yield { type: "reasoning_start" };
+                         continue;
+@@ -735,7 +870,7 @@
+                                 });
+                                 yield { type: "reasoning_start" };
+                             }
+-                            yield { type: "reasoning_delta", delta: event.delta.thinking };
++                            yield { type: "reasoning_delta", delta: event.delta.thinking ?? "" };
+                         }
+                         else if (event.delta.type === "signature_delta") {
+                             let block = activeOutputBlocks.get(event.index);
+@@ -744,7 +879,7 @@
+                                 activeOutputBlocks.set(event.index, block);
+                                 yield { type: "reasoning_start" };
+                             }
+-                            block.reasoning += event.delta.signature;
++                            block.reasoning = (block.reasoning ?? "") + (event.delta.signature ?? "");
+                         }
+                         else if (event.delta.type === "input_json_delta") {
+                             const block = activeTools.get(event.index);
+@@ -765,6 +900,19 @@
+                         usage = mergeUsage(usage, event.usage);
+                         if (typeof event.usage.output_tokens === "number") {
+                             sawInferenceUsage = true;
++                        }
++                        if (sawToolCall) {
++                            yield* closeClaudeOutputBlocks(activeOutputBlocks);
++                            this.lastQueryToolCalls = completedTools.filter((call) => call.server !== true);
++                            if (sawInferenceUsage)
++                                yield { type: "token_usage", usage };
++                            yield { type: "block_stop" };
++                            yield {
++                                type: "done",
++                                state: "tool_call",
++                                tokens: { input: usage.input, output: usage.output },
++                            };
++                            return;
+                         }
+                     }
+                     if (event.type === "content_block_stop") {
+@@ -776,7 +924,7 @@
+                         else if (outputBlock?.type === "reasoning") {
+                             yield {
+                                 type: "reasoning_end",
+-                                ...(outputBlock.reasoning.length === 0
++                                ...((outputBlock.reasoning ?? "").length === 0
+                                     ? {}
+                                     : { reasoning: outputBlock.reasoning }),
+                             };
+@@ -791,6 +939,7 @@
+                             };
+                             completedTools.push(block);
+                             activeTools.delete(event.index);
++                            this.handledToolCallIds.add(block.callId);
+                             // Claude Code answers built-ins out of band and does not stream their
+                             // results as content blocks here. A later text block is the model's
+                             // synthesis, not the tool payload, so server calls end without a
+@@ -972,6 +1121,8 @@
+     }
+     closeActiveQuery() {
+         this.clearIdleQueryTimer();
++        this.handledToolCallIds.clear();
++        this.seenAssistantMessageIds.clear();
+         this.activeToolBridge?.close();
+         this.activeToolBridge = undefined;
+         this.activePromptQueue?.close();
+@@ -1114,7 +1265,7 @@
+         else {
+             yield {
+                 type: "reasoning_end",
+-                ...(block.reasoning.length === 0 ? {} : { reasoning: block.reasoning }),
++                ...((block.reasoning ?? "").length === 0 ? {} : { reasoning: block.reasoning }),
+             };
+         }
+     }
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/impl/claudeAgentUpdates.js b/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/impl/claudeAgentUpdates.js
+index e6c9c98..1b6a20b 100644
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/impl/claudeAgentUpdates.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/impl/claudeAgentUpdates.js
+@@ -10,6 +10,9 @@ export function claudeAgentUpdates() {
+         translate(message) {
+             if ("parent_tool_use_id" in message && message.parent_tool_use_id !== null)
+                 return [];
++            if (message.type === "system" && message.subtype === "init" && typeof message.model === "string" && message.model.length > 0) {
++                return [{ sessionUpdate: "session_model_update", model: message.model }];
++            }
+             if (message.type === "stream_event") {
+                 const event = message.event;
+                 if (event.type !== "content_block_delta")
+@@ -33,7 +36,10 @@ export function claudeAgentUpdates() {
+                 return [];
+             }
+             if (message.type === "assistant") {
+-                return message.message.content.flatMap((block) => {
++                const updates = typeof message.message?.model === "string" && message.message.model.length > 0
++                    ? [{ sessionUpdate: "session_model_update", model: message.message.model }]
++                    : [];
++                updates.push(...message.message.content.flatMap((block) => {
+                     if (block.type !== "tool_use" && block.type !== "mcp_tool_use")
+                         return [];
+                     const name = "server_name" in block
+@@ -51,7 +57,8 @@ export function claudeAgentUpdates() {
+                             locations: toolLocations(block.input),
+                         },
+                     ];
+-                });
++                }));
++                return updates;
+             }
+             if (message.type === "user" && Array.isArray(message.message.content)) {
+                 return message.message.content.flatMap((block) => {
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js
+index 76beb53..7c78922 100644
+--- a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js
+@@ -1,5 +1,5 @@
+ import { randomUUID } from "node:crypto";
+-import { chmod, open, readFile, rename, unlink } from "node:fs/promises";
++import { chmod, open, readFile, realpath, rename, unlink } from "node:fs/promises";
+ import { Type } from "@sinclair/typebox";
+ import { Value } from "@sinclair/typebox/value";
+ import { credentialRefreshRequest, readCredentialRefreshJson, } from "../../../core/impl/credentialRefresh.js";
+@@ -19,7 +19,11 @@ const responseSchema = Type.Object({
+     refresh_token: Type.Optional(Type.String({ minLength: 1 })),
+ }, { additionalProperties: true });
+ export async function refreshCodexAuthFile(options) {
+-    const contents = await readFile(options.authFile, "utf8");
++    // CODEX_HOME's auth.json may be a symlink to a per-account file shared by several
++    // sessions. Resolve it so the atomic rename updates the account file instead of
++    // replacing the symlink with a private copy and losing the rotated refresh token.
++    const targetPath = await realpath(options.authFile).catch(() => options.authFile);
++    const contents = await readFile(targetPath, "utf8");
+     const parsed = JSON.parse(contents);
+     if (!Value.Check(authSchema, parsed)) {
+         throw new Error("Codex authentication is missing a refresh token.");
+@@ -46,7 +50,7 @@ export async function refreshCodexAuthFile(options) {
+         return body;
+     });
+     // Do not resurrect a sign-out or overwrite credentials changed while the network was busy.
+-    if ((await readFile(options.authFile, "utf8")) !== contents) {
++    if ((await readFile(targetPath, "utf8")) !== contents) {
+         throw new Error("Codex authentication changed during token refresh.");
+     }
+     const tokens = parsed.tokens;
+@@ -56,7 +60,7 @@ export async function refreshCodexAuthFile(options) {
+     if (typeof body.refresh_token === "string")
+         tokens.refresh_token = body.refresh_token;
+     parsed.last_refresh = new Date().toISOString();
+-    const temporaryPath = `${options.authFile}.${process.pid}.${randomUUID()}.tmp`;
++    const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+     const temporary = await open(temporaryPath, "wx", 0o600);
+     try {
+         await temporary.writeFile(`${JSON.stringify(parsed, null, 2)}\n`);
+@@ -66,8 +70,8 @@ export async function refreshCodexAuthFile(options) {
+         await temporary.close();
+     }
+     try {
+-        await rename(temporaryPath, options.authFile);
+-        await chmod(options.authFile, 0o600);
++        await rename(temporaryPath, targetPath);
++        await chmod(targetPath, 0o600);
+     }
+     finally {
+         await unlink(temporaryPath).catch((error) => {
+
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js b/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claude/resolveClaudeCodeExecutablePath.js
+@@ -1,5 +1,24 @@
+ import { createRequire } from "node:module";
++import { existsSync } from "node:fs";
+ const require = createRequire(import.meta.url);
++function prefersMusl() {
++    if (process.platform !== "linux")
++        return false;
++    const report = process.report?.getReport?.();
++    if (report?.header && typeof report.header.glibcVersionRuntime === "string")
++        return false;
++    // Bun can omit glibcVersionRuntime from a long-lived process's report. Fall back to the
++    // loaders actually present on disk rather than assuming musl and breaking glibc hosts.
++    const musl = ["/lib/ld-musl-aarch64.so.1", "/lib/ld-musl-x86_64.so.1"]
++        .some((path) => existsSync(path));
++    const glibc = ["/lib/ld-linux-aarch64.so.1", "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2"]
++        .some((path) => existsSync(path));
++    if (glibc && !musl)
++        return false;
++    if (musl && !glibc)
++        return true;
++    return report?.header?.glibcVersionRuntime === undefined;
++}
+ export function resolveClaudeCodeExecutablePath() {
+     const executableSuffix = process.platform === "win32" ? ".exe" : "";
+     const packagePrefix = "@anthropic-ai/claude-agent-sdk";
+@@ -7,11 +26,9 @@
+     if (process.platform === "linux") {
+         const standardPackage = `${packagePrefix}-linux-${process.arch}`;
+         const muslPackage = `${standardPackage}-musl`;
+-        const report = process.report?.getReport();
+-        platformPackages =
+-            report?.header?.glibcVersionRuntime === undefined
+-                ? [muslPackage, standardPackage]
+-                : [standardPackage, muslPackage];
++        platformPackages = prefersMusl()
++            ? [muslPackage, standardPackage]
++            : [standardPackage, muslPackage];
+     }
+     else {
+         platformPackages = [`${packagePrefix}-${process.platform}-${process.arch}`];
+@@ -26,4 +43,4 @@
+     }
+     throw new Error(`Claude Code is unavailable for ${process.platform}-${process.arch}. Reinstall Rig with optional dependencies enabled.`);
+ }
+-//# sourceMappingURL=resolveClaudeCodeExecutablePath.js.map
+\ No newline at end of file
++//# sourceMappingURL=resolveClaudeCodeExecutablePath.js.map
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js b/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claudeAgent/claudeAgentConnect.js
+@@ -102,6 +102,7 @@
+         if (thread.turn !== undefined)
+             throw new Error("A Claude turn is already running.");
+         return await new Promise((resolve, reject) => {
++            thread.pendingSteers = 0;
+             thread.turn = { resolve, reject, cancelled: false };
+             thread.input.push(userMessage(params.prompt, undefined));
+         });
+@@ -112,12 +113,14 @@
+             return false;
+         // "next" joins the running turn at its next step, the way typing into Claude Code does.
+         thread.input.push(userMessage(params.prompt, "next"));
++        thread.pendingSteers += 1;
+         return true;
+     }
+     async cancel(params) {
+         const thread = this.#threads.get(params.sessionId);
+         if (thread?.turn === undefined)
+             return;
++        thread.pendingSteers = 0;
+         thread.turn.cancelled = true;
+         await thread.query.interrupt().catch(() => undefined);
+     }
+@@ -197,6 +200,7 @@
+             input,
+             models: sdk.supportedModels().catch(() => []),
+             turn: undefined,
++            pendingSteers: 0,
+             model: undefined,
+             effort: undefined,
+             mode: "default",
+@@ -319,6 +323,17 @@
+                 if (message.type !== "result")
+                     continue;
+                 const turn = thread.turn;
++                // "next" input joins the running Claude turn, but the SDK emits one result for
++                // the original response and another once the steering prompt is answered. Keep
++                // the ACP prompt open until the steering result arrives; resolving on the first
++                // one ended the Happy response and dropped the answer the person asked for.
++                if (turn?.cancelled !== true
++                    && thread.pendingSteers > 0
++                    && claudeTurnFailure(message) === undefined) {
++                    thread.pendingSteers -= 1;
++                    continue;
++                }
++                thread.pendingSteers = 0;
+                 thread.turn = undefined;
+                 const failure = claudeTurnFailure(message);
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js b/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js
+--- a/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/foreignAgents/claudeCodeAgent.js
+@@ -41,7 +41,7 @@
+                     : mode === "workspace_write"
+                         ? "acceptEdits"
+                         : mode === "auto"
+-                            ? "auto"
++                            ? "default"
+                             : "bypassPermissions",
+             },
+         ],
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
+index 194c656..e564231 100644
+--- a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/getCodexModelProperties.js
+@@ -17,6 +17,14 @@ const MODEL_PROPERTIES = {
+         defaultEffort: "medium",
+         responsesLite: false,
+     },
++    // GPT-6.3 Astra has no published properties yet (not in OpenAI's models page or Codex's
++    // models.json). Inferred: the window, Lite shape and low default follow GPT-6.2 Astra.
++    "gpt-6.3-astra": {
++        compactionHash: "3000",
++        contextWindow: 272_000,
++        defaultEffort: "low",
++        responsesLite: true,
++    },
+     // OpenAI's Codex models page gives the subscription windows (Astra 272k, Sol 500k, both up to
+     // 1M opt-in): https://learn.chatgpt.com/docs/models. Codex's models.json has no 6.2 entry yet,
+     // so the hash, Lite shape, and low default follow the GPT-6.1 Sol and GPT-6 Astra entries.

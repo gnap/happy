@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -5,9 +8,11 @@ const mocks = vi.hoisted(() => {
   let userMessageHandler: ((message: any) => void) | null = null;
   let killHandler: (() => Promise<void>) | null = null;
   let agentState: Record<string, unknown> = {};
+  let sessionMetadata: Record<string, unknown> | null = null;
 
   const mockSession = {
     sessionId: 'session-1',
+    getMetadata: vi.fn(() => sessionMetadata),
     onUserMessage: vi.fn((handler: (message: any) => void) => {
       userMessageHandler = handler;
     }),
@@ -15,7 +20,8 @@ const mocks = vi.hoisted(() => {
     getPresence: vi.fn(() => ({ thinking: false, thinkingAt: 0, startedAt: 0 })),
     sendSessionProtocolMessage: vi.fn(),
     sendSessionEvent: vi.fn(),
-    updateMetadata: vi.fn(),
+    updateMetadata: vi.fn((..._args: any[]) => Promise.resolve()),
+    updateSubagent: vi.fn(),
     sendSessionDeath: vi.fn(),
     flush: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
@@ -37,6 +43,9 @@ const mocks = vi.hoisted(() => {
     setModelCalls: [] as string[],
     startSessionMessages: [] as any[],
     startSessionCalls: 0,
+    startSessionOptions: [] as Array<{ resumeSessionId?: string } | undefined>,
+    failStartSessionWhenResuming: false,
+    failStartSessionAttempts: 0,
     cancelCalls: [] as string[],
     disposeCalls: 0,
     constructorArgs: null as any,
@@ -52,7 +61,15 @@ const mocks = vi.hoisted(() => {
     mockGetOrCreateSession: vi.fn(async () => ({ id: 'session-1' })),
     mockSetupOfflineReconnection: vi.fn(),
     mockNotifyDaemonSessionStarted: vi.fn(async () => ({ error: null })),
+    mockResolveDaemonProfile: vi.fn(async () => null),
+    mockSelectDaemonSmartProfileDetailed: vi.fn(async (): Promise<any> => null),
     mockStartHappyServer: vi.fn(),
+    mockBridgeConstructor: vi.fn(),
+    mockBridgeStart: vi.fn(),
+    mockBridgeStop: vi.fn(async () => {}),
+    mockBridgeTurnStarted: vi.fn(),
+    mockBridgeTurnCompleted: vi.fn(),
+    mockBridgeTurnFailed: vi.fn(),
     mockProjectPath: vi.fn(() => '/tmp/happy'),
     mockSetBackend: vi.fn(),
     mockKillRegister: vi.fn((_rpc: unknown, handler: () => Promise<void>) => {
@@ -62,6 +79,7 @@ const mocks = vi.hoisted(() => {
     mockReportLanDelivery: vi.fn(),
     getAgentState: () => agentState,
     resetAgentState: () => { agentState = {}; },
+    setSessionMetadata: (metadata: Record<string, unknown> | null) => { sessionMetadata = metadata; },
     mockLoggerDebug: vi.fn(),
     mockConsoleLog: vi.spyOn(console, 'log').mockImplementation(() => {}),
     sessionHandlers,
@@ -107,6 +125,8 @@ vi.mock('@/daemon/controlClient', () => ({
 vi.mock('@/daemon/unixSocketClient', () => ({
   startUnixSocketClient: mocks.mockStartUnixSocketClient,
   reportLanDelivery: mocks.mockReportLanDelivery,
+  resolveDaemonProfile: mocks.mockResolveDaemonProfile,
+  selectDaemonSmartProfileDetailed: mocks.mockSelectDaemonSmartProfileDetailed,
 }));
 
 vi.mock('@/claude/registerKillSessionHandler', () => ({
@@ -115,6 +135,22 @@ vi.mock('@/claude/registerKillSessionHandler', () => ({
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
   startHappyServer: mocks.mockStartHappyServer,
+}));
+
+vi.mock('@/bridge/adapter', () => ({
+  BridgeSessionAdapter: class MockBridgeSessionAdapter {
+    token: string | null = 'bridge-token';
+
+    constructor(options: any) {
+      mocks.mockBridgeConstructor(options);
+    }
+
+    start = mocks.mockBridgeStart;
+    stop = mocks.mockBridgeStop;
+    turnStarted = mocks.mockBridgeTurnStarted;
+    turnCompleted = mocks.mockBridgeTurnCompleted;
+    turnFailed = mocks.mockBridgeTurnFailed;
+  },
 }));
 
 vi.mock('@/projectPath', () => ({
@@ -147,14 +183,26 @@ vi.mock('./AcpBackend', () => ({
       mocks.backendState.listeners = mocks.backendState.listeners.filter((item) => item !== handler);
     }
 
-    async startSession() {
+    async startSession(_initialPrompt?: string, options?: { resumeSessionId?: string }) {
       mocks.backendState.startSessionCalls += 1;
+      mocks.backendState.startSessionOptions.push(options);
+      if (options?.resumeSessionId && mocks.backendState.failStartSessionWhenResuming) {
+        throw new Error('resume failed');
+      }
+      if (mocks.backendState.failStartSessionAttempts > 0) {
+        mocks.backendState.failStartSessionAttempts -= 1;
+        const error = new Error('Authentication required — Antigravity needs GEMINI_API_KEY in its profile, or a Google login in agy');
+        for (const listener of mocks.backendState.listeners) {
+          listener({ type: 'status', status: 'error', detail: error.message });
+        }
+        throw error;
+      }
       for (const message of mocks.backendState.startSessionMessages) {
         for (const listener of mocks.backendState.listeners) {
           listener(message);
         }
       }
-      return { sessionId: 'acp-session-1' };
+      return { sessionId: options?.resumeSessionId ?? 'acp-session-1' };
     }
 
     async sendPrompt(sessionId: string, prompt: string) {
@@ -203,6 +251,7 @@ vi.mock('./AcpBackend', () => ({
   },
 }));
 
+import { configuration } from '@/configuration';
 import { isAcpAutoApproveMode, runAcp } from './runAcp';
 
 describe('runAcp', () => {
@@ -218,6 +267,7 @@ describe('runAcp', () => {
     mocks.setUserMessageHandler(null);
     mocks.setKillHandler(null);
     mocks.resetAgentState();
+    mocks.setSessionMetadata(null);
     mocks.backendState.listeners = [];
     mocks.backendState.prompts = [];
     mocks.backendState.setConfigOptionCalls = [];
@@ -225,6 +275,9 @@ describe('runAcp', () => {
     mocks.backendState.setModelCalls = [];
     mocks.backendState.startSessionMessages = [];
     mocks.backendState.startSessionCalls = 0;
+    mocks.backendState.startSessionOptions = [];
+    mocks.backendState.failStartSessionWhenResuming = false;
+    mocks.backendState.failStartSessionAttempts = 0;
     mocks.backendState.cancelCalls = [];
     mocks.backendState.disposeCalls = 0;
     mocks.backendState.constructorArgs = null;
@@ -414,10 +467,15 @@ describe('runAcp', () => {
     // Let the interrupted sendPrompt unwind; the queued steering prompt then becomes a turn.
     mocks.backendState.releasePrompt?.();
     await vi.waitFor(() => {
-      expect(mocks.backendState.prompts.map((prompt) => prompt.prompt)).toEqual([
-        'First prompt',
-        'Steering prompt',
-      ]);
+      const prompts = mocks.backendState.prompts.map((prompt) => prompt.prompt);
+      expect(prompts).toHaveLength(2);
+      // Antigravity has no generic system-prompt field; the first turn carries the memory
+      // preamble. Steering cancelled and restarted the ACP session, so the new session gets
+      // its own preamble with the steering prompt.
+      expect(prompts[0]).toContain('Happy memory');
+      expect(prompts[0]).toContain('First prompt');
+      expect(prompts[1]).toContain('Happy memory');
+      expect(prompts[1]).toContain('Steering prompt');
       const statuses = mocks.mockSession.sendSessionProtocolMessage.mock.calls
         .map((call: any[]) => call[0]?.ev)
         .filter((ev: any) => ev?.t === 'turn-end')
@@ -426,6 +484,112 @@ describe('runAcp', () => {
     });
 
     mocks.backendState.releasePrompt?.();
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
+  it('registers Antigravity with the bridge and queues inbound turns through ACP', async () => {
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      expect(mocks.mockStartHappyServer).toHaveBeenCalled();
+    });
+
+    const serverOptions = mocks.mockStartHappyServer.mock.calls[0][1] as any;
+    const adapterOptions = mocks.mockBridgeConstructor.mock.calls[0][0];
+    expect(adapterOptions).toMatchObject({
+      peerId: expect.any(String),
+      agent: 'agy',
+      inboundUrl: 'http://127.0.0.1:9876',
+      directory: process.cwd(),
+    });
+    expect(serverOptions.bridge).toMatchObject({ peerId: adapterOptions.peerId });
+    expect(mocks.mockBridgeStart).toHaveBeenCalledTimes(1);
+
+    const turn = {
+      msgId: 'bridge-msg-1',
+      from: { peerId: 'claude-peer', agent: 'claude', directory: '/repo' },
+      text: 'Check the build',
+    };
+    const accepted = await serverOptions.bridge.onTurn(turn);
+    expect(accepted).toEqual({ accepted: true, queued: true });
+    const duplicate = await serverOptions.bridge.onTurn(turn);
+    expect(duplicate).toEqual({ accepted: true, queued: false });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+      expect(mocks.mockBridgeTurnCompleted).toHaveBeenCalledWith('bridge-msg-1');
+    });
+    expect(mocks.backendState.prompts[0].prompt).toContain(
+      '[Happy bridge] message bridge-msg-1 from claude at /repo (peer claude-peer).'
+    );
+    expect(mocks.backendState.prompts[0].prompt).toContain('Check the build');
+    expect(mocks.mockBridgeTurnStarted).toHaveBeenCalledWith('bridge-msg-1');
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.prompts).toHaveLength(1);
+    expect(mocks.mockBridgeStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed bridge turn when its Antigravity turn is cancelled', async () => {
+    mocks.backendState.holdPrompt = true;
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      expect(mocks.mockStartHappyServer).toHaveBeenCalled();
+    });
+    const serverOptions = mocks.mockStartHappyServer.mock.calls[0][1] as any;
+    await serverOptions.bridge.onTurn({
+      msgId: 'bridge-msg-2',
+      from: { peerId: 'claude-peer', agent: 'claude' },
+      text: 'Cancel me',
+    });
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.sessionHandlers.get('abort')!({});
+    mocks.backendState.releasePrompt?.();
+
+    await vi.waitFor(() => {
+      expect(mocks.mockBridgeTurnFailed).toHaveBeenCalledWith('bridge-msg-2', 'agy turn cancelled');
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
+  it('does not attach non-Antigravity ACP runners to the bridge', async () => {
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'opencode',
+      command: 'opencode',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      expect(mocks.mockStartHappyServer).toHaveBeenCalled();
+    });
+    const serverOptions = mocks.mockStartHappyServer.mock.calls[0][1] as any;
+    expect(serverOptions.bridge).toBeUndefined();
+    expect(mocks.mockBridgeConstructor).not.toHaveBeenCalled();
+    expect(mocks.mockBridgeStart).not.toHaveBeenCalled();
+
     await mocks.getKillHandler()!();
     await runPromise;
   });
@@ -834,6 +998,324 @@ describe('runAcp', () => {
     ]);
   });
 
+  it('selects Antigravity mode even when model config option is listed first', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'gemini-4-neon',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'thought_level',
+              name: 'Thinking Level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'default',
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'accept-edits', name: 'Accept edits' },
+                { value: 'plan', name: 'Plan' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Edit this' },
+      meta: { permissionMode: 'acceptEdits', model: 'gemini-4-carbon' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+      { configId: 'model', value: 'gemini-4-carbon' },
+    ]);
+  });
+
+  it('persists Antigravity yolo in metadata and does not let native accept-edits overwrite it', async () => {
+    const configOptions = [
+      {
+        type: 'select',
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+        ],
+      },
+      {
+        type: 'select',
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: { configOptions },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Run freely' },
+      meta: { permissionMode: 'yolo' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    const metadataHandlers = () => mocks.mockSession.updateMetadata.mock.calls.map((call: any[]) => call[0]);
+    const applyMetadata = () => {
+      let metadata: Record<string, unknown> = {
+        path: '/repo',
+        host: 'host',
+        homeDir: '/home/user',
+        happyHomeDir: '/home/user/.happy',
+        happyLibDir: '/repo/.happy/lib',
+        happyToolsDir: '/repo/.happy/tools',
+      };
+      for (const handler of metadataHandlers()) {
+        metadata = handler(metadata);
+      }
+      return metadata;
+    };
+
+    await vi.waitFor(() => {
+      expect(applyMetadata().currentOperatingModeCode).toBe('yolo');
+    });
+
+    for (const listener of mocks.backendState.listeners) {
+      listener({
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: configOptions.map((option) =>
+            option.id === 'mode' ? { ...option, currentValue: 'accept-edits' } : option,
+          ),
+        },
+      });
+    }
+
+    expect(applyMetadata().currentOperatingModeCode).toBe('yolo');
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+    ]);
+  });
+
+  it.each(['yolo', 'safe-yolo'] as const)(
+    'restores Antigravity %s permission mode from session metadata after restart',
+    async (restoredMode) => {
+      mocks.setSessionMetadata({ currentOperatingModeCode: restoredMode });
+      mocks.backendState.startSessionMessages = [
+        {
+          type: 'event',
+          name: 'config_options_update',
+          payload: {
+            configOptions: [
+              {
+                type: 'select',
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  { value: 'gemini-4-neon', name: 'Gemini Neon' },
+                ],
+              },
+              {
+                type: 'select',
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                currentValue: 'default',
+                options: [
+                  { value: 'default', name: 'Default' },
+                  { value: 'accept-edits', name: 'Accept edits' },
+                  { value: 'plan', name: 'Plan' },
+                ],
+              },
+            ],
+          },
+        },
+      ];
+
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.setConfigOptionCalls).toEqual([
+          { configId: 'mode', value: 'accept-edits' },
+        ]);
+      });
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Continue after restart' },
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(1);
+      });
+
+      let metadata: Record<string, unknown> = {
+        path: '/repo',
+        host: 'host',
+        homeDir: '/home/user',
+        happyHomeDir: '/home/user/.happy',
+        happyLibDir: '/repo/.happy/lib',
+        happyToolsDir: '/repo/.happy/tools',
+      };
+      for (const call of mocks.mockSession.updateMetadata.mock.calls) {
+        metadata = call[0](metadata);
+      }
+      expect(metadata.currentOperatingModeCode).toBe(restoredMode);
+
+      await mocks.getKillHandler()!();
+      await runPromise;
+
+      expect(mocks.backendState.setConfigOptionCalls).toEqual([
+        { configId: 'mode', value: 'accept-edits' },
+      ]);
+    },
+  );
+
+  it('selects uncategorized mode config option without confusing it with model', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'model',
+              name: 'Model',
+              currentValue: 'claude-sonnet',
+              options: [
+                { value: 'claude-sonnet', name: 'Claude Sonnet' },
+                { value: 'claude-opus', name: 'Claude Opus' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'mode',
+              name: 'Mode',
+              currentValue: 'default',
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'accept-edits', name: 'Accept edits' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Edit this' },
+      meta: { permissionMode: 'acceptEdits' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+    ]);
+  });
+
   it('treats yolo and bypass permissions as Happy-level auto-approval', () => {
     expect(isAcpAutoApproveMode('force')).toBe(true);
     expect(isAcpAutoApproveMode('yolo')).toBe(true);
@@ -1200,6 +1682,335 @@ describe('runAcp', () => {
     } finally {
       if (previous === undefined) delete process.env.HAPPY_LOCAL_FIRST;
       else process.env.HAPPY_LOCAL_FIRST = previous;
+    }
+  });
+
+  it('keeps an Antigravity session alive when the first ACP start lacks auth and applies the profile route when started', async () => {
+    const savedEnv = {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      HAPPY_INITIAL_PROFILE_ID: process.env.HAPPY_INITIAL_PROFILE_ID,
+      HAPPY_PROFILE_ENV_KEYS: process.env.HAPPY_PROFILE_ENV_KEYS,
+      HAPPY_HOME_DIR: process.env.HAPPY_HOME_DIR,
+      HAPPY_PROXY_ROUTE: process.env.HAPPY_PROXY_ROUTE,
+      ALL_PROXY: process.env.ALL_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      NO_PROXY: process.env.NO_PROXY,
+    };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_GEMINI_BASE_URL;
+    delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+    delete process.env.HAPPY_INITIAL_PROFILE_ID;
+    delete process.env.HAPPY_PROFILE_ENV_KEYS;
+    delete process.env.HAPPY_PROXY_ROUTE;
+    delete process.env.ALL_PROXY;
+    delete process.env.HTTPS_PROXY;
+    delete process.env.HTTP_PROXY;
+    delete process.env.NO_PROXY;
+    const home = mkdtempSync(join(tmpdir(), 'happy-acp-route-'));
+    writeFileSync(join(home, 'proxy-routes.json'), JSON.stringify({ 'Relay Direct': 57999 }));
+    process.env.HAPPY_HOME_DIR = home;
+    mocks.backendState.failStartSessionAttempts = 1;
+
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.backendState.startSessionCalls).toBe(1);
+        expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      });
+      // The runner stayed alive after the startup auth failure instead of exiting before a
+      // message could carry the profile.
+      expect(mocks.getKillHandler()).toBeTypeOf('function');
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'First prompt' },
+        meta: {
+          profileId: 'profile-a',
+          environmentVariables: {
+            GEMINI_API_KEY: 'key-a',
+            HAPPY_PROXY_ROUTE: 'Relay Direct',
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(1);
+      });
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+      expect(process.env.GEMINI_API_KEY).toBe('key-a');
+      // The profile's named route must reach the managed ACP process's environment.
+      expect(process.env.ALL_PROXY).toBe('http://127.0.0.1:57999');
+      expect(process.env.HTTPS_PROXY).toBe('http://127.0.0.1:57999');
+      expect(process.env.HTTP_PROXY).toBe('http://127.0.0.1:57999');
+      expect(process.env.HAPPY_PROXY_ROUTE).toBeUndefined();
+
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('applies a profile carried by user messages and restarts the ACP backend only when it changes', async () => {
+    const savedEnv = {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      HAPPY_INITIAL_PROFILE_ID: process.env.HAPPY_INITIAL_PROFILE_ID,
+      HAPPY_PROFILE_ENV_KEYS: process.env.HAPPY_PROFILE_ENV_KEYS,
+    };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_GEMINI_BASE_URL;
+    delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+    delete process.env.HAPPY_INITIAL_PROFILE_ID;
+    delete process.env.HAPPY_PROFILE_ENV_KEYS;
+
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      });
+      expect(mocks.backendState.startSessionCalls).toBe(1);
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'First prompt' },
+        meta: { profileId: 'profile-a', environmentVariables: { GEMINI_API_KEY: 'key-a' } },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(1);
+        expect((mocks.mockNotifyDaemonSessionStarted.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toMatchObject({ profileId: 'profile-a' });
+      });
+      expect(process.env.GEMINI_API_KEY).toBe('key-a');
+      expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('profile-a');
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+
+      // The App repeats the active profile on every message; the unchanged profile must not
+      // replace the backend again.
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Second prompt' },
+        meta: { profileId: 'profile-a', environmentVariables: { GEMINI_API_KEY: 'key-a' } },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(2);
+      });
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Third prompt' },
+        meta: { profileId: 'profile-b', environmentVariables: { GEMINI_API_KEY: 'key-b' } },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(3);
+        expect((mocks.mockNotifyDaemonSessionStarted.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toMatchObject({ profileId: 'profile-b' });
+      });
+      expect(process.env.GEMINI_API_KEY).toBe('key-b');
+      expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('profile-b');
+      expect(mocks.backendState.startSessionCalls).toBe(3);
+
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('resumes the persisted Agy ACP session after a daemon process restart', async () => {
+    const savedHome = process.env.HAPPY_HOME_DIR;
+    const savedLocalFirst = process.env.HAPPY_LOCAL_FIRST;
+    const home = mkdtempSync(join(tmpdir(), 'happy-acp-resume-'));
+    process.env.HAPPY_HOME_DIR = home;
+    delete process.env.HAPPY_LOCAL_FIRST;
+    rmSync(join(configuration.happyHomeDir, 'acp', 'resume-tag-1.json'), { force: true });
+    try {
+      const first = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+        startedBy: 'daemon',
+        resumeSessionTag: 'resume-tag-1',
+      });
+      await vi.waitFor(() => expect(mocks.getUserMessageHandler()).toBeTypeOf('function'));
+      expect(mocks.backendState.startSessionOptions[0]).toBeUndefined();
+      await mocks.getKillHandler()!();
+      await first;
+
+      mocks.setUserMessageHandler(null);
+      mocks.setKillHandler(null);
+      mocks.backendState.listeners = [];
+      const second = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+        startedBy: 'daemon',
+        resumeSessionTag: 'resume-tag-1',
+      });
+      await vi.waitFor(() => expect(mocks.getUserMessageHandler()).toBeTypeOf('function'));
+      expect(mocks.backendState.startSessionOptions[0]).toBeUndefined();
+      expect(mocks.backendState.startSessionOptions[1]).toEqual({ resumeSessionId: 'acp-session-1' });
+      await mocks.getKillHandler()!();
+      await second;
+    } finally {
+      if (savedHome === undefined) delete process.env.HAPPY_HOME_DIR;
+      else process.env.HAPPY_HOME_DIR = savedHome;
+      if (savedLocalFirst === undefined) delete process.env.HAPPY_LOCAL_FIRST;
+      else process.env.HAPPY_LOCAL_FIRST = savedLocalFirst;
+      rmSync(join(configuration.happyHomeDir, 'acp', 'resume-tag-1.json'), { force: true });
+    }
+  });
+
+  it('resolves a Smart Profile member on message and resumes the ACP session on switch', async () => {
+    const savedEnv = {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      HAPPY_INITIAL_PROFILE_ID: process.env.HAPPY_INITIAL_PROFILE_ID,
+      HAPPY_INITIAL_SMART_PROFILE_ID: process.env.HAPPY_INITIAL_SMART_PROFILE_ID,
+      HAPPY_PROFILE_ENV_KEYS: process.env.HAPPY_PROFILE_ENV_KEYS,
+    };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.HAPPY_INITIAL_PROFILE_ID;
+    delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+    delete process.env.HAPPY_PROFILE_ENV_KEYS;
+    mocks.mockSelectDaemonSmartProfileDetailed.mockResolvedValue({
+      ok: true,
+      selection: {
+        groupId: 'group-1',
+        harness: 'agy',
+        tier: 'opus',
+        profile: {
+          id: 'profile-b',
+          name: 'Personal',
+          environmentVariables: { GEMINI_API_KEY: 'key-b' },
+        },
+        reason: 'priority',
+        blocked: [],
+      },
+    });
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+      await vi.waitFor(() => expect(mocks.getUserMessageHandler()).toBeTypeOf('function'));
+      expect(mocks.backendState.startSessionCalls).toBe(1);
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Switch me' },
+        meta: { smartProfileId: 'group-1', model: 'opus' },
+      });
+      await vi.waitFor(() => expect(mocks.backendState.prompts).toHaveLength(1));
+      expect(mocks.mockSelectDaemonSmartProfileDetailed).toHaveBeenCalledWith({
+        groupId: 'group-1',
+        harness: 'agy',
+        tier: 'opus',
+        currentProfileId: null,
+        mode: 'human',
+      });
+      expect(process.env.GEMINI_API_KEY).toBe('key-b');
+      expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBe('profile-b');
+      expect(process.env.HAPPY_INITIAL_SMART_PROFILE_ID).toBe('group-1');
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+      expect(mocks.backendState.startSessionOptions[1]).toEqual({ resumeSessionId: 'acp-session-1' });
+      await vi.waitFor(() => {
+        expect((mocks.mockNotifyDaemonSessionStarted.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toMatchObject({
+          profileId: 'profile-b',
+          currentSmartProfileId: 'group-1',
+        });
+      });
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('rolls back the profile and keeps the old ACP backend when resume fails', async () => {
+    const savedEnv = {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      HAPPY_INITIAL_PROFILE_ID: process.env.HAPPY_INITIAL_PROFILE_ID,
+      HAPPY_INITIAL_SMART_PROFILE_ID: process.env.HAPPY_INITIAL_SMART_PROFILE_ID,
+      HAPPY_PROFILE_ENV_KEYS: process.env.HAPPY_PROFILE_ENV_KEYS,
+    };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.HAPPY_INITIAL_PROFILE_ID;
+    delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+    delete process.env.HAPPY_PROFILE_ENV_KEYS;
+    mocks.mockSelectDaemonSmartProfileDetailed.mockResolvedValue({
+      ok: true,
+      selection: {
+        groupId: 'group-1',
+        harness: 'agy',
+        tier: 'opus',
+        profile: {
+          id: 'profile-b',
+          name: 'Personal',
+          environmentVariables: { GEMINI_API_KEY: 'key-b' },
+        },
+        reason: 'priority',
+        blocked: [],
+      },
+    });
+    mocks.backendState.failStartSessionWhenResuming = true;
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+      await vi.waitFor(() => expect(mocks.getUserMessageHandler()).toBeTypeOf('function'));
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Switch should fail' },
+        meta: { smartProfileId: 'group-1', model: 'opus' },
+      });
+      await vi.waitFor(() => expect(mocks.backendState.startSessionCalls).toBe(2));
+      await vi.waitFor(() => expect(mocks.mockSession.sendSessionEvent).toHaveBeenCalledWith({
+        type: 'ready',
+      }));
+      expect(mocks.backendState.prompts).toHaveLength(0);
+      expect(process.env.GEMINI_API_KEY).toBeUndefined();
+      expect(process.env.HAPPY_INITIAL_PROFILE_ID).toBeUndefined();
+      expect(process.env.HAPPY_INITIAL_SMART_PROFILE_ID).toBeUndefined();
+      // The old backend stays attached; only the failed replacement was disposed.
+      expect(mocks.backendState.listeners).toHaveLength(1);
+      expect(mocks.backendState.disposeCalls).toBe(1);
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });

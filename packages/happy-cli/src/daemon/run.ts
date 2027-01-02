@@ -5,8 +5,8 @@ import { promisify } from 'node:util';
 import * as tmp from 'tmp';
 
 import { ApiClient } from '@/api/api';
-import { TrackedSession, type SessionLifecycleResult, type RestartSessionResult, type RestartProfileAsk } from './types';
-import { MachineMetadata, DaemonState, Metadata } from '@/api/types';
+import { TrackedSession, type SessionLifecycleResult, type RestartSessionResult, type RestartProfileAsk, type UpdateSessionRequirementsResult } from './types';
+import { MachineMetadata, DaemonState, Metadata, Machine } from '@/api/types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
 import { appendResumeAfterSeqCliArgs } from '@/utils/resumeAfterSeq';
 import { logger } from '@/ui/logger';
@@ -16,6 +16,14 @@ import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { getHappyCliLaunchSpec, spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { readBridgeState, stopBridge, waitForBridgeState } from '@/bridge/control';
+import { BRIDGE_PROTOCOL_VERSION } from '@/bridge/types';
+import { readServicesState } from '@/services/control';
+import {
+  getServicesProxyRoutes,
+  replaceServicesNamedRoutes,
+  replaceServicesProxyRoutes,
+  setServicesProxyRoute,
+} from '@/services/controlClient';
 import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readSettings, validateProfileForAgent, getProfileEnvironmentVariables, SandboxConfigSchema, PersistedSession, PendingSpawnSpec, migrateLegacySessionState } from '@/persistence';
 
 import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './controlClient';
@@ -26,19 +34,35 @@ import { SessionStateSink, type MirroredSessionState } from './sessionStateSink'
 import { SessionExpectedStatusReconciler } from './sessionExpectedStatus';
 import { listSessionMirrors, removeSessionMirror, writeSessionMirror, type SessionMirrorRecord } from './sessionMirrorPersistence';
 import { loadSessionCreateRecord, removeSessionCreateRecord } from '@/api/sessionCreateRecord';
-import { readFileSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
 import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
+import { normalizeWorkspaceDirectory } from '@/utils/userPath';
 import { stripProfileManagedEnv } from '@/utils/profileEnv';
-import { fetchSessionProfileMeta, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
+import { fetchSessionProfileMeta, recoverProfileWithVault, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
 import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSessionSummary } from './lanServer';
 import { createFederationService, type FederationService } from '@/federation/service';
 import { deriveFederationIdentity } from '@/federation/identity';
 import { SidecarHub } from './sidecarHub';
+import { CliProxyClient } from './cliProxyClient';
+import { CliProxyProfileProjector, type CliProxyCodexAuthContext } from './cliProxyProjection';
+import {
+  CapabilityRegistry,
+  DAEMON_PROVIDER_ID,
+  GUI_CAPABILITY_ID,
+  activationsForSpawn,
+  capabilityErrorFor,
+  guiProviderId,
+  requirementsFromLegacyRequiresDesktop,
+  resolveSessionCapabilityView,
+  type CapabilityActivation,
+  type CapabilityError,
+  type SessionRequirement,
+} from './machineCapabilities';
 import { RESTARTING_TTL_MS, expiredRestarting } from './restartTracker';
 import { restartDecision } from './restartDecision';
 import { foldLifecycleSpecs, LifecycleLog, type LifecycleSpec } from './lifecycleLog';
@@ -50,25 +74,36 @@ import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
 import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
+import { memoryScopeInputForSession } from '@/memory/sessionScope';
+import type { MemoryScopeInput } from '@/memory/scope';
+import type { MemorySource } from '@/memory/model';
+import { callMemoryService, subscribeMemoryChanges } from '@/memory/serviceClient';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
 import { BUILD_VERSION } from '../version';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { readSessionKey } from '@/api/sessionKeyPersistence';
+import { persistSessionKey, readLegacySessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
+import { detectWorktree } from '@/utils/createSessionMetadata';
 import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
 import { c as createTar } from 'tar';
 import { run as runRipgrep } from '@/modules/ripgrep/index';
 import { collapseSessionLogEntries, hasSessionLog, listSessionSubagents, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange } from '@/api/sessionLog';
-import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/encryption';
+import { decodeBase64, encodeBase64, encrypt, libsodiumEncryptForPublicKey } from '@/api/encryption';
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
+import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { startLocalProxy, type LocalProxyHandle } from './proxy/httpProxy';
-import { loadLocalRoutes } from './proxy/routes';
+import { getProviderUsage, observeProviderUsage, peekCachedProviderUsage, type ProviderUsageObservation, type ProviderUsageProfile } from '@/usage/providerUsage';
+import { createProviderUsageRelayManager, type UsageRelayManager } from '@/usage/providerUsageRelay';
+import { isSmartProfileCompatibleWithHarness, normalizeSmartProfileHarness, resolveSmartProfileFromVault, resolveSmartProfileGroupForRequest } from '@/smartProfile/resolve';
+import { getHarnessSupport } from '@/harnessSupport';
+import { getUsageActivity } from '@/usage/usageActivity';
+import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
 import { directoryRows, type DirectorySession } from './relay/directory';
+import { filterLanSnapshotState, type LanSnapshotKnownVersions } from './lanSnapshot';
 import { buildSessionScopeUnitName, resolveSessionScopeMode, scopeUnitFromProcCgroup, signalSession, spawnHappyCLIInSessionScope } from './linux/sessionScope';
 
 /**
@@ -190,6 +225,37 @@ function cursorCliMaxModeArg(extraEnv: Record<string, string | undefined>): '--m
   return '--max-mode';
 }
 
+/** The first boolean among the candidates, so a deliberate `false` still wins over an older `true`. */
+function firstDefinedBoolean(...values: Array<boolean | undefined>): boolean | undefined {
+  for (const value of values) {
+    if (typeof value === 'boolean') return value;
+  }
+  return undefined;
+}
+
+/**
+ * Apply the session's requirement and activation facts to a persisted row without letting an
+ * old `true` survive an explicit move back into the daemon's domain. A row that has never been
+ * desktop stays without the field; clearing writes `false` so a spread of the previous row cannot
+ * restore it. Activation evidence is only overwritten when the caller has a newer spawn's facts.
+ */
+function withCapabilityFields(
+  row: PersistedSession,
+  requiresDesktop: boolean | undefined,
+  activations?: CapabilityActivation[],
+): PersistedSession {
+  let next = row;
+  if (requiresDesktop === true) {
+    if (next.requiresDesktop !== true) next = { ...next, requiresDesktop: true };
+  } else if (requiresDesktop === false && next.requiresDesktop === true) {
+    next = { ...next, requiresDesktop: false };
+  }
+  if (activations !== undefined && JSON.stringify(next.capabilityActivations) !== JSON.stringify(activations)) {
+    next = { ...next, capabilityActivations: activations };
+  }
+  return next;
+}
+
 function isRunningUnderSystemdService(): boolean {
   return typeof process.env.INVOCATION_ID === 'string' && process.env.INVOCATION_ID.length > 0;
 }
@@ -293,39 +359,66 @@ function versionArtifacts(): string[] {
  * Deliberately a start-time check, not a watchdog: a bridge stopped on purpose stays stopped, and
  * the next daemon start is what brings it back.
  */
-async function ensureBridgeRunning(): Promise<void> {
-  const existing = readBridgeState();
-  if (existing) {
-    if (existing.version === BUILD_VERSION) {
-      logger.debug(`[DAEMON RUN] Bridge already running (pid ${existing.pid}, port ${existing.port})`);
-      return;
-    }
-    logger.info(`[DAEMON RUN] Replacing stale bridge (pid ${existing.pid}, version ${existing.version}, expected ${BUILD_VERSION})`);
-    const stopped = await stopBridge();
-    if (!stopped.stopped) {
-      logger.warn(`[DAEMON RUN] Could not stop stale bridge: ${stopped.error ?? 'unknown error'}`);
-      return;
-    }
-  }
+function sessionOutputLogPath(sessionTag: string): string {
+  const safe = sessionTag.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'session';
+  return join(configuration.happyHomeDir, 'logs', `session-${safe}.out.log`);
+}
 
+function openSessionOutputLog(sessionTag: string): { path: string; fd: number } | undefined {
+  const path = sessionOutputLogPath(sessionTag);
   try {
-    logger.info('[DAEMON RUN] Starting bridge');
-    const child = spawnHappyCLI(['bridge', 'start-sync'], {
-      detached: true,
-      stdio: 'ignore',
-      env: process.env,
-    });
-    child.unref();
-    void waitForBridgeState(5_000).then((state) => {
-      if (state) {
-        logger.info(`[DAEMON RUN] Bridge running (pid ${state.pid}, port ${state.port})`);
-      } else {
-        logger.warn('[DAEMON RUN] Bridge did not report a state; check its log');
-      }
-    });
+    mkdirSync(join(configuration.happyHomeDir, 'logs'), { recursive: true, mode: 0o700 });
+    const fd = openSync(path, 'a', 0o600);
+    return { path, fd };
   } catch (error) {
-    logger.warn(`[DAEMON RUN] Could not start the bridge: ${error instanceof Error ? error.message : String(error)}`);
+    logger.debug('[DAEMON RUN] Could not open session output log; discarding session output', error);
+    return undefined;
   }
+}
+
+function readLogTail(path: string, maxBytes = 8192): string {
+  try {
+    const stat = statSync(path);
+    const length = Math.min(maxBytes, stat.size);
+    if (length <= 0) return '';
+    const start = stat.size - length;
+    const fd = openSync(path, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, start);
+      return buffer.toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+async function ensureBridgeRunning(): Promise<void> {
+  // Bridge and memory now live in the independent local services OS unit. Daemon restarts must
+  // never stop, replace or spawn that process; only report what is observable.
+  const services = readServicesState();
+  const bridge = readBridgeState();
+  if (services && bridge) {
+    const protocol = bridge.protocol ?? BRIDGE_PROTOCOL_VERSION;
+    logger.debug(
+      `[DAEMON RUN] Local services running (pid ${services.pid}, bridge port ${bridge.port}, protocol ${protocol})`,
+    );
+    if (protocol !== BRIDGE_PROTOCOL_VERSION) {
+      logger.warn(
+        `[DAEMON RUN] Local services bridge protocol ${protocol} differs from daemon protocol ${BRIDGE_PROTOCOL_VERSION}; restart happy services when upgrading`,
+      );
+    }
+    return;
+  }
+  if (bridge) {
+    logger.warn(
+      `[DAEMON RUN] Standalone bridge running (pid ${bridge.pid}); local services unit is not running. Start happy services to serve memory too.`,
+    );
+    return;
+  }
+  logger.warn('[DAEMON RUN] Local services (bridge + memory) are not running. Start happy services or install the OS service unit.');
 }
 
 export async function startDaemon(): Promise<void> {
@@ -425,12 +518,53 @@ export async function startDaemon(): Promise<void> {
     const { credentials, machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[DAEMON RUN] Auth and machine setup complete');
 
+    const providerUsageContext = () => {
+      const encryption = credentials.encryption;
+      return {
+        happyHomeDir: configuration.happyHomeDir,
+        relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+        ...(encryption.type === 'dataKey'
+          ? {
+              machineKey: encryption.machineKey,
+              accountSigningPublicKey: encryption.signPublicKey,
+              accountContentPublicKey: encryption.publicKey,
+              machineId,
+            }
+          : {}),
+      };
+    };
+
+    // Machine SSH identity is served by the independent local services process; sessions get
+    // its stable socket path while it exists, and daemon restarts do not invalidate it.
+    const sshAgentSocketPath = join(configuration.happyHomeDir, 'ssh-agent.sock');
+
     // The bridge is this machine's companion: present whenever the daemon is, independent of its
     // restarts. Start one only when nothing is already serving.
     await ensureBridgeRunning();
 
     // Setup state - key by PID
     const pidToTrackedSession = new Map<number, TrackedSession>();
+    // The machine's live capability registry. Provider presence is wired in below (the GUI
+    // sidecar registers when it connects); requirements/activations are recorded per session.
+    const capabilityRegistry = new CapabilityRegistry();
+    const cliProxyService = new CliProxyClient({
+      onProviderChange: (provider) => capabilityRegistry.setProvider(provider),
+      log: (message) => logger.debug(`[CLI-PROXY] ${message}`),
+    });
+    const cliProxyProjection = new CliProxyProfileProjector({
+      log: (message) => logger.debug(`[CLI-PROXY] ${message}`),
+    });
+    capabilityRegistry.setProvider(cliProxyService.providerRegistration());
+    void cliProxyService.refreshProvider().catch((error) => {
+      logger.debug('[CLI-PROXY] provider refresh failed:', error instanceof Error ? error.message : String(error));
+    });
+    const cliProxyProviderTimer = setInterval(() => {
+      void cliProxyService.refreshProvider().catch((error) => {
+        logger.debug('[CLI-PROXY] provider refresh failed:', error instanceof Error ? error.message : String(error));
+      });
+    }, 15_000);
+    (cliProxyProviderTimer as unknown as { unref?: () => void }).unref?.();
+    const localUid = typeof process.getuid === 'function' ? process.getuid() : -1;
     /**
      * The latest `update-session` state each session has mirrored to us, so a LAN reader that
      * connects late still gets the current agentState/metadata instead of waiting for the server.
@@ -629,13 +763,56 @@ export async function startDaemon(): Promise<void> {
       pendingSpawnTimers.set(tag, timer);
     };
 
+    /**
+     * Wraps the lineage's content key to the account, minting the key file before the child
+     * starts when the credential is a dataKey. The child reads the same write-once file, so the
+     * accepted answer can hand the App a usable key immediately instead of making it wait for a
+     * roster or history read.
+     */
+    const earlyWrappedSessionKeys = new Map<string, string>();
+    const ensureWrappedSessionKey = (tag: string, allowLegacyKey = false, agent?: string): string | undefined => {
+      if (credentials.encryption.type !== 'dataKey') {
+        return undefined;
+      }
+      const cached = earlyWrappedSessionKeys.get(tag);
+      if (cached) {
+        return cached;
+      }
+      try {
+        let key = readSessionKey(tag);
+        if (!key && allowLegacyKey) {
+          // A session resumed from an older CLI may have its plaintext key only in the legacy
+          // `<agent>-session-key*` files. Reusing it keeps the server's wrapped key and this
+          // process's ciphertext on the same secret instead of minting a second one.
+          key = readLegacySessionKey(tag, agent);
+          if (key) {
+            persistSessionKey(tag, key);
+          }
+        }
+        if (!key) {
+          key = new Uint8Array(randomBytes(32));
+          persistSessionKey(tag, key);
+        }
+        const wrapped = libsodiumEncryptForPublicKey(key, credentials.encryption.publicKey);
+        const blob = new Uint8Array(wrapped.length + 1);
+        blob[0] = 0;
+        blob.set(wrapped, 1);
+        const encoded = encodeBase64(blob);
+        earlyWrappedSessionKeys.set(tag, encoded);
+        return encoded;
+      } catch {
+        return undefined;
+      }
+    };
+
     /** Record the desired state before the process is launched. */
-    const expectSpawn = (spec: PendingSpawnSpec): void => {
+    const expectSpawn = (spec: PendingSpawnSpec, allowLegacyKey = false): void => {
       // Mint the lineage's public name before any process exists. The session process resolves the
       // same write-once file when it starts its metadata, so this is the uid it will use — and it
       // means a scheduled row can be named by something other than the CLI's private tag from the
       // moment it is listed. A failed write still leaves the row keyed the older way.
       const sessionUid = resolveSessionUid(spec.tag);
+      ensureWrappedSessionKey(spec.tag, allowLegacyKey, spec.agent);
       pendingSpawns.set(spec.tag, { ...spec, sessionUid });
       armPendingSpawnExpiry(spec.tag, PENDING_SPAWN_GRACE_MS);
       persistNow();
@@ -657,6 +834,7 @@ export async function startDaemon(): Promise<void> {
           agent: spec.agent,
           lifecycle: 'running',
           generation: spec.generation,
+          ...(typeof spec.requiresDesktop === 'boolean' ? { requiresDesktop: spec.requiresDesktop } : {}),
         });
         announceLifecycle();
       }
@@ -938,7 +1116,7 @@ export async function startDaemon(): Promise<void> {
     const persistSessionTagBeforeRemove = (session: TrackedSession) => {
       if (session.happySessionId && session.sessionTag) {
         const existing = sessions[session.happySessionId];
-        sessions[session.happySessionId] = {
+        sessions[session.happySessionId] = withCapabilityFields({
           sessionId: session.happySessionId,
           directory: session.directory ?? existing?.directory ?? '',
           sessionTag: session.sessionTag,
@@ -952,11 +1130,9 @@ export async function startDaemon(): Promise<void> {
           // leave the record looking like it never observed the want it did, and the reconciler
           // would read an ordinary exit as a restart that never happened.
           generation: session.generation ?? existing?.generation,
-          // Losing this here would turn a desktop session into a daemon one the moment it exits.
-          ...(session.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
           exitReason: session.exitReason ?? existing?.exitReason,
           exitTime: session.exitTime ?? existing?.exitTime,
-        };
+        }, firstDefinedBoolean(session.requiresDesktop, existing?.requiresDesktop), session.capabilityActivations);
       }
     };
     const markSessionArchived = (sessionId: string) => {
@@ -1337,6 +1513,11 @@ export async function startDaemon(): Promise<void> {
         existingSession.sessionUid = sessionUid;
         existingSession.localFirst = localFirst;
         existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;
+        // The process is authoritative about the mode it was launched in; a spawn's explicit
+        // false was already put on the tracked record, so only a reported true needs applying.
+        if (sessionMetadata.requiresDesktop === true) {
+          existingSession.requiresDesktop = true;
+        }
         if (tag) {
           existingSession.sessionTag = tag;
         }
@@ -1376,8 +1557,14 @@ export async function startDaemon(): Promise<void> {
           scopeUnit: scopeUnitFromProcCgroup(pid) ?? undefined,
           lastHeartbeat: Date.now(),
           // A session restarted into the desktop keeps that mode across a daemon restart; the
-          // flag is in the persisted record, and this is where a surviving process rejoins.
-          ...(sessions[wireId]?.requiresDesktop ? { requiresDesktop: true } : {}),
+          // flag is in the persisted record (and now in the session's own metadata), and this is
+          // where a surviving process rejoins.
+          ...(sessionMetadata.requiresDesktop === true || sessions[wireId]?.requiresDesktop === true
+            ? { requiresDesktop: true }
+            : {}),
+          ...(sessions[wireId]?.capabilityActivations !== undefined
+            ? { capabilityActivations: sessions[wireId].capabilityActivations }
+            : {}),
         };
         pidToTrackedSession.set(pid, trackedSession);
         logger.debug(`[DAEMON RUN] Registered session ${wireId} (started by: ${trackedSession.startedBy})`);
@@ -1394,6 +1581,12 @@ export async function startDaemon(): Promise<void> {
         if (!existingSession.directory && sessionMetadata.path) existingSession.directory = sessionMetadata.path;
         if (!existingSession.sessionTag && tag) existingSession.sessionTag = tag;
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
+        if (sessionMetadata.requiresDesktop === true) existingSession.requiresDesktop = true;
+        if (existingSession.capabilityActivations === undefined) {
+          const storedActivations = sessions[wireId]?.capabilityActivations
+            ?? sessions[knownServerSessionId ?? '']?.capabilityActivations;
+          if (storedActivations !== undefined) existingSession.capabilityActivations = storedActivations;
+        }
       }
       const s = pidToTrackedSession.get(pid);
       const mirrorTag = s?.sessionTag ?? tag ?? identity.sessionTag;
@@ -1435,6 +1628,11 @@ export async function startDaemon(): Promise<void> {
         const alreadyWritten = knownLifecycle.some((entry) => entry.op === 'created'
           && entry.tag === s.sessionTag
           && entry.sessionId === s.happySessionId);
+        const desktopRequirement = firstDefinedBoolean(
+          s.requiresDesktop,
+          typeof sessionMetadata.requiresDesktop === 'boolean' ? sessionMetadata.requiresDesktop : undefined,
+          sessions[storeKey]?.requiresDesktop ?? sessions[s.happySessionId]?.requiresDesktop,
+        );
         if (s.sessionTag && !alreadyWritten) {
           const uid = sessionUidOfTag(s.sessionTag);
           lifecycleLog.record({
@@ -1449,6 +1647,7 @@ export async function startDaemon(): Promise<void> {
             // the original one.
             lifecycle: 'running',
             generation: s.generation ?? sessions[storeKey]?.generation ?? 0,
+            ...(desktopRequirement !== undefined ? { requiresDesktop: desktopRequirement } : {}),
           });
           announceLifecycle();
         }
@@ -1468,7 +1667,7 @@ export async function startDaemon(): Promise<void> {
         if (staleLocalFirstRow !== undefined) {
           delete sessions[staleLocalFirstRow.sessionId];
         }
-        sessions[storeKey] = {
+        sessions[storeKey] = withCapabilityFields({
           // Spread first so what the server imported for this row — its ciphertext and versions —
           // is not thrown away by this machine running the session itself. The fields below are
           // this machine's own facts and win over whatever was recorded.
@@ -1490,8 +1689,8 @@ export async function startDaemon(): Promise<void> {
           // A row this machine runs is this machine's own answer, whatever it was before: its
           // liveness is no longer the server's word.
           origin: 'daemon',
-          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
-        };
+          ...(s.capabilityActivations !== undefined ? { capabilityActivations: s.capabilityActivations } : {}),
+        }, desktopRequirement);
         if (s.happySessionId !== storeKey) {
           delete sessions[s.happySessionId];
         }
@@ -1503,6 +1702,11 @@ export async function startDaemon(): Promise<void> {
         const alreadyWritten = knownLifecycle.some((entry) => entry.op === 'created'
           && entry.tag === s.sessionTag
           && entry.sessionId === undefined);
+        const desktopRequirement = firstDefinedBoolean(
+          s.requiresDesktop,
+          typeof sessionMetadata.requiresDesktop === 'boolean' ? sessionMetadata.requiresDesktop : undefined,
+          sessions[storeKey]?.requiresDesktop,
+        );
         if (!alreadyWritten) {
           const uid = s.sessionUid ?? sessionUidOfTag(s.sessionTag);
           lifecycleLog.record({
@@ -1513,11 +1717,12 @@ export async function startDaemon(): Promise<void> {
             agent: s.agent,
             lifecycle: 'running',
             generation: s.generation ?? sessions[storeKey]?.generation ?? 0,
+            ...(desktopRequirement !== undefined ? { requiresDesktop: desktopRequirement } : {}),
           });
           announceLifecycle();
         }
         const existing = sessions[storeKey];
-        sessions[storeKey] = {
+        sessions[storeKey] = withCapabilityFields({
           ...existing,
           sessionId: storeKey,
           ...(s.sessionUid ? { sessionUid: s.sessionUid } : {}),
@@ -1533,8 +1738,8 @@ export async function startDaemon(): Promise<void> {
           lastHeartbeat: Date.now(),
           generation: s.generation ?? existing?.generation,
           origin: 'daemon',
-          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
-        };
+          ...(s.capabilityActivations !== undefined ? { capabilityActivations: s.capabilityActivations } : {}),
+        }, desktopRequirement);
       }
       // Persist immediately so session maps survive unclean daemon kills (SIGKILL, OOM, etc.)
       // Each session reports itself every 60s, so this is at most once-per-minute per session.
@@ -1546,18 +1751,21 @@ export async function startDaemon(): Promise<void> {
     const sessionScopeMode = resolveSessionScopeMode();
     logger.info(`[DAEMON RUN] Session spawn backend: ${sessionScopeMode.enabled ? `systemd scope (${sessionScopeMode.slice})` : `direct (${sessionScopeMode.reason})`}`);
 
-    /** Route per session token, filled by the session when it resolves its profile. */
+    /** Mirror of session proxy routes, forwarded to the local services proxy process. */
     const proxyRoutes = new Map<string, ProxyRoute>();
-    /** The loopback HTTP proxy sessions are pointed at; started below, beside the control server. */
-    let localProxy: LocalProxyHandle | null = null;
-    /** One fixed-port listener per named relay route, from the machine's own configuration. */
-    const routeProxies: LocalProxyHandle[] = [];
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
+      const { sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
+      // The directory may arrive as `~/project` or `$HOME/project` from an App or an older
+      // persisted row. Resolve home prefixes once here so fs, spawn cwd, metadata and later
+      // path joins all use one absolute directory instead of treating `~` as a relative segment.
+      const directory = normalizeWorkspaceDirectory(options.directory ?? '');
+      if (!directory) {
+        return { type: 'error', errorMessage: 'Directory is required' };
+      }
       let directoryCreated = false;
       /** The tag of a spec this call recorded, so a failure after that point can take it back. */
       let pendingTag: string | undefined;
@@ -1631,18 +1839,27 @@ export async function startDaemon(): Promise<void> {
         }
 
         // Layer 2: Profile environment variables
-        // Priority: GUI-provided profile > CLI local active profile > none
+        // Priority: vault by profileId > App-provided fallback env > CLI local active profile > none
         let profileEnv: Record<string, string> = {};
         /** The local profile's relay/direct choice, when that is where the profile came from. */
         let localProfileViaRelay: boolean | undefined;
+        let explicitProfileId = typeof options.profileId === 'string' && options.profileId.trim().length > 0
+          ? options.profileId.trim()
+          : undefined;
+        const explicitNoProfile = options.profileId === null;
+        const requestedSmartProfileId = typeof options.smartProfileId === 'string' && options.smartProfileId.trim().length > 0
+          ? options.smartProfileId.trim()
+          : undefined;
+        let smartProfileEnv: Record<string, string> | undefined;
 
         if (options.environmentVariables && Object.keys(options.environmentVariables).length > 0) {
-          // GUI provided profile environment variables - highest priority for profile settings
+          // GUI provided profile environment variables - either the profile source (old callers)
+          // or the deliberate fallback when the daemon vault cannot answer.
           profileEnv = options.environmentVariables;
           logger.info(`[DAEMON RUN] Using GUI-provided profile environment variables (${Object.keys(profileEnv).length} vars)`);
           logger.debug(`[DAEMON RUN] GUI profile env var keys: ${Object.keys(profileEnv).join(', ')}`);
-        } else {
-          // Fallback to CLI local active profile
+        } else if (!explicitProfileId && !explicitNoProfile) {
+          // Fallback to CLI local active profile only when the caller did not name a profile.
           try {
             const settings = await readSettings();
             if (settings.activeProfileId) {
@@ -1667,22 +1884,85 @@ export async function startDaemon(): Promise<void> {
           }
         }
 
-        // For happy-agent, the daemon vault is the authoritative profile source when it already
-        // has this spawn's profile. Keep App-provided values as the fallback for old profiles or
-        // before the first vault refresh lands.
-        if (options.agent === 'happy-agent') {
-          const initialProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
-          const vault = happyAgentVaultProfile(initialProfileId || null);
-          if (vault) {
+        // Resolve the requested profile from the daemon vault for every runner. The App sends
+        // `profileId` as the primary input; `environmentVariables` is only the fallback when the
+        // vault cannot answer (or when an older caller carries the id inside env).
+        const carriedProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
+        let initialProfileId = explicitProfileId ?? (carriedProfileId || undefined);
+        const preferCallerEnv = options.profileEnvFallback === true;
+        if (requestedSmartProfileId) {
+          const harness = options.agent === 'codex'
+            ? 'codex'
+            : options.agent === 'agy'
+              ? 'agy'
+              : options.agent === 'claude'
+                ? 'claude'
+                : options.agent ?? 'claude';
+          const group = profileVaultClient
+            ? resolveSmartProfileGroupForRequest({
+                groupId: requestedSmartProfileId,
+                harness,
+                profiles: profileVaultClient.profiles(),
+                explicitGroups: profileVaultClient.smartProfiles(),
+              })
+            : null;
+          if (!group) {
+            return { type: 'error', errorMessage: `Smart Profile group ${requestedSmartProfileId} not found` };
+          }
+          await warmSmartProfileUsage(group, harness);
+          const resolved = resolveSmartProfileFromVault({
+            group,
+            lookupProfile: (profileId) => vaultProfileById(profileId),
+            expandEnvironment: (profile) => expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+            usageFor: (profileId) => {
+              const usage = peekCachedProviderUsage(profileId);
+              return usage
+                ? { windows: usage.windows, credits: usage.credits, exhausted: usage.exhausted }
+                : null;
+            },
+            harness,
+            tier: typeof options.smartProfileTier === 'string' ? options.smartProfileTier : null,
+            currentProfileId: initialProfileId ?? null,
+            mode: 'auto',
+          });
+          if (!resolved.ok) {
+            return { type: 'error', errorMessage: resolved.error };
+          }
+          getUsageRelayManager()?.noteProfileUsed(resolved.profile.id);
+          initialProfileId = resolved.profile.id;
+          explicitProfileId = resolved.profile.id;
+          if (resolved.profile.proxyViaRelay !== undefined) localProfileViaRelay = resolved.profile.proxyViaRelay;
+          smartProfileEnv = {
+            ...resolved.environmentVariables,
+            HAPPY_INITIAL_PROFILE_ID: resolved.profile.id,
+            HAPPY_INITIAL_SMART_PROFILE_ID: requestedSmartProfileId,
+          };
+          logger.debug(`[DAEMON RUN] Smart Profile ${requestedSmartProfileId} selected profile ${resolved.profile.id} for ${options.agent ?? 'agent'} spawn`);
+        }
+        if (initialProfileId) {
+          if (smartProfileEnv) {
             profileEnv = {
               ...stripProfileManagedEnv(profileEnv),
-              ...vault.environmentVariables,
-              ...(initialProfileId ? { HAPPY_INITIAL_PROFILE_ID: initialProfileId } : {}),
+              ...smartProfileEnv,
             };
-            if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
-            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for happy-agent spawn`);
-          } else if (initialProfileId) {
-            logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env`);
+          } else {
+            const vault = preferCallerEnv ? null : vaultProfileById(initialProfileId);
+            if (vault) {
+              profileEnv = {
+                ...stripProfileManagedEnv(profileEnv),
+                ...vault.environmentVariables,
+                HAPPY_INITIAL_PROFILE_ID: initialProfileId,
+              };
+              if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
+              logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for ${options.agent ?? 'agent'} spawn`);
+            } else {
+              profileEnv = { ...profileEnv, HAPPY_INITIAL_PROFILE_ID: initialProfileId };
+              if (options.profileEnvFallback === true || options.environmentVariables !== undefined) {
+                logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env fallback`);
+              } else {
+                logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable and no App profile env fallback for ${options.agent ?? 'agent'} spawn`);
+              }
+            }
           }
         }
 
@@ -1700,6 +1980,11 @@ export async function startDaemon(): Promise<void> {
         extraEnv = expandEnvironmentVariables(extraEnv, process.env);
         logger.debug(`[DAEMON RUN] After variable expansion: ${Object.keys(extraEnv).join(', ')}`);
 
+        // The spawn's desktop mode is daemon policy, not a profile choice. The child publishes it
+        // in session metadata, and a restart/reconcile reads the desired mode from the lifecycle
+        // log rather than inferring it again.
+        extraEnv.HAPPY_REQUIRES_DESKTOP = options.requiresDesktop ? '1' : '0';
+
         // Which of this environment came from the profile, by name only. The session needs it to
         // know what its spawn-time baseline is: without it the baseline looks like just the
         // provider variables, the first message "discovers" the rest, and the conversation pays a
@@ -1708,15 +1993,24 @@ export async function startDaemon(): Promise<void> {
 
         // One loopback proxy URL per session process, minted even when no profile names a hop
         // yet: a profile can switch to one on a later message, and the process must already know
-        // where its proxy is by then. The token is the only thing that ties a request back to
-        // this session, and the daemon learns the route from the session itself.
-        if (localProxy) {
+        // where its proxy is by then. The proxy itself lives in local services so daemon restarts
+        // do not close the port; the token ties a request back to this session.
+        const proxyPort = readServicesState()?.modules.proxy?.port;
+        if (proxyPort) {
           const token = randomBytes(16).toString('hex');
-          extraEnv.HAPPY_LOCAL_PROXY_URL = `http://${token}@127.0.0.1:${localProxy.port}`;
+          extraEnv.HAPPY_LOCAL_PROXY_URL = `http://${token}@127.0.0.1:${proxyPort}`;
           // Only a profile that opts in uses the relay; otherwise the daemon dials the hop from
           // this machine, which is what a profile naming a reachable hop always did.
           const viaRelay = options.proxyViaRelay ?? localProfileViaRelay ?? false;
           extraEnv.HAPPY_PROXY_VIA_RELAY = viaRelay ? '1' : '0';
+        } else {
+          logger.warn('[DAEMON RUN] Local services proxy is not running; sessions will have no HTTP proxy URL');
+        }
+
+        // Local services' machine SSH agent. Set after profile env so a profile cannot redirect
+        // sessions to a different agent socket. Everything else follows the user's SSH config.
+        if (existsSync(sshAgentSocketPath)) {
+          extraEnv.SSH_AUTH_SOCK = sshAgentSocketPath;
         }
 
         // Minted here rather than in the child, so the session has a name before its process
@@ -1780,11 +2074,66 @@ export async function startDaemon(): Promise<void> {
             logger.debug(`[DAEMON RUN] tmux session name specified but tmux not available, falling back to regular spawning`);
           }
         }
+        // A desktop session only exists inside the user's Aqua session; tmux would start the
+        // process in the daemon's domain, so this mode always goes through Happy Sidecar.
+        if (options.requiresDesktop && useTmux) {
+          logger.debug(`[DAEMON RUN] Desktop-required session bypasses tmux; spawning through Happy Sidecar`);
+          useTmux = false;
+        }
 
         // The desired state goes on disk before the process is launched. Everything after this
         // point is an attempt to realize it; if the attempt fails, the spec is taken back, and
         // while it exists the roster reports the session as `Scheduling` rather than as absent.
         const spawnGeneration = options.generation ?? 0;
+        const capabilityRequirements = requirementsFromLegacyRequiresDesktop(options.requiresDesktop === true);
+        let capabilityActivations: CapabilityActivation[] = activationsForSpawn(
+          capabilityRequirements,
+          { providerId: DAEMON_PROVIDER_ID, capabilities: [] },
+          spawnGeneration,
+        );
+
+        /**
+         * The facts the App needs to place a row in its list before the session process reports:
+         * identity, checkout grouping, and the profile it was started under. Everything else the
+         * child will publish in its encrypted metadata.
+         */
+        // A resumed lineage may predate the canonical tag-keyed key store and only have its
+        // plaintext in the legacy `<agent>-session-key*` files. Restore that key rather than
+        // minting a new one the server's wrapped key and existing history cannot match.
+        const restoringSession =
+          options.spawnReason === 'restart'
+          || options.replacesSessionId !== undefined
+          || sessionId !== undefined
+          || explicitResumeSessionTag !== undefined;
+        const acceptedAnswer = () => {
+          const checkout = detectWorktree(directory);
+          const profileId = extraEnv.HAPPY_INITIAL_PROFILE_ID?.trim();
+          const dataEncryptionKey = ensureWrappedSessionKey(
+            sessionTag,
+            restoringSession,
+            options.agent ?? 'claude',
+          );
+          return {
+            type: 'accepted' as const,
+            ref: sessionTag,
+            tag: sessionTag,
+            ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
+            generation: spawnGeneration,
+            phase: 'Starting' as const,
+            directory,
+            agent: options.agent ?? 'claude',
+            machineId,
+            createdAt: Date.now(),
+            homeDir: os.homedir(),
+            ...(checkout ? {
+              projectPath: checkout.projectPath,
+              ...(checkout.branchName ? { branchName: checkout.branchName } : {}),
+              isWorktree: checkout.isWorktree,
+            } : {}),
+            ...(profileId ? { profileId } : {}),
+            ...(dataEncryptionKey ? { dataEncryptionKey } : {}),
+          };
+        };
         expectSpawn({
           tag: sessionTag,
           directory,
@@ -1793,8 +2142,8 @@ export async function startDaemon(): Promise<void> {
           requestedAt: Date.now(),
           reason: options.spawnReason ?? (sessionId ? 'restart' : 'create'),
           ...(options.replacesSessionId ? { replacesSessionId: options.replacesSessionId } : {}),
-          ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
-        });
+          requiresDesktop: options.requiresDesktop === true,
+        }, restoringSession);
         pendingTag = sessionTag;
 
         if (useTmux && tmuxSessionName !== undefined) {
@@ -1877,6 +2226,7 @@ export async function startDaemon(): Promise<void> {
               sessionTag,
               agent: options.agent ?? 'cursor',
               generation: spawnGeneration,
+              capabilityActivations,
               message: directoryCreated
                 ? `The path '${directory}' did not exist. We created a new folder and spawned a new session in tmux session '${tmuxSessionName}'. Use 'tmux attach -t ${tmuxSessionName}' to view the session.`
                 : `Spawned new session in tmux session '${tmuxSessionName}'. Use 'tmux attach -t ${tmuxSessionName}' to view the session.`
@@ -1917,14 +2267,7 @@ export async function startDaemon(): Promise<void> {
                 // The process exists; registration is now a fact this machine will record, not
                 // something the caller has to wait through. The timeout above still runs, so a
                 // session that never registers loses its spec either way.
-                resolve({
-                  type: 'accepted',
-                  ref: sessionTag,
-                  tag: sessionTag,
-                  ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
-                  generation: spawnGeneration,
-                  phase: 'Starting',
-                });
+                resolve(acceptedAnswer());
               }
             });
           } else {
@@ -2009,6 +2352,7 @@ export async function startDaemon(): Promise<void> {
           // PID is unchanged either way: systemd-run execs the command in place.
           let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
           let scopeUnit: string | undefined;
+          let sessionOutputPath: string | undefined;
           /**
            * A session that needs the desktop is started by Happy Sidecar, inside the user's Aqua
            * session — the only place the login keychain exists. The daemon still owns the session:
@@ -2017,63 +2361,102 @@ export async function startDaemon(): Promise<void> {
            */
           let sidecarPid: number | undefined;
           if (options.requiresDesktop) {
-            if (!sidecarHub?.usable) {
+            const capabilityError = capabilityErrorFor(capabilityRequirements, capabilityRegistry.snapshot());
+            if (capabilityError || !sidecarHub) {
               forgetPendingSpawn(sessionTag);
+              const error: CapabilityError = capabilityError ?? {
+                code: 'capability_unavailable',
+                capability: GUI_CAPABILITY_ID,
+                reason: 'provider_lost',
+                message: 'This session needs a desktop session (the login keychain), but no user is logged in on this machine or the sidecar is not running.',
+                retryable: true,
+                action: 'login',
+              };
               return {
                 type: 'error',
-                errorMessage: 'This session needs a desktop session (the login keychain), but no user is logged in on this machine or the sidecar is not running.',
+                errorMessage: error.message,
+                capabilityError: error,
               };
             }
             const spec = getHappyCliLaunchSpec();
             const requestId = `spawn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            // The sidecar merges its own desktop environment with this delta. The session needs
+            // the profile/auth variables and daemon markers exactly as a daemon-domain child
+            // would, not only the SSH agent socket.
+            const sidecarEnv = Object.fromEntries(
+              Object.entries(extraEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+            );
             const spawned = await sidecarHub.requestSpawn({
               requestId,
               sessionId: sessionId ?? directory,
               cwd: directory,
               argv: [spec.executable, ...spec.argsPrefix, ...args],
+              ...(Object.keys(sidecarEnv).length > 0 ? { env: sidecarEnv } : {}),
             });
             if ('error' in spawned) {
               forgetPendingSpawn(sessionTag);
-              return { type: 'error', errorMessage: spawned.error };
+              return {
+                type: 'error',
+                errorMessage: spawned.error,
+                capabilityError: {
+                  code: 'capability_unavailable',
+                  capability: GUI_CAPABILITY_ID,
+                  reason: 'provider_lost',
+                  message: spawned.error,
+                  retryable: true,
+                  action: 'retry',
+                },
+              };
             }
             sidecarPid = spawned.pid;
+            const sidecarProvider = capabilityRegistry.provider(guiProviderId(localUid))
+              ?? sidecarHub.providerRegistration;
+            capabilityActivations = activationsForSpawn(
+              capabilityRequirements,
+              sidecarProvider,
+              spawnGeneration,
+            );
             logger.debug(`[DAEMON RUN] Spawned session through Happy Sidecar with PID ${sidecarPid}`);
-          } else if (sessionScopeMode.enabled) {
-            scopeUnit = buildSessionScopeUnitName(sessionId ?? directory);
-            logger.info(`[DAEMON RUN] Spawning session in systemd scope ${scopeUnit} (slice=${sessionScopeMode.slice})`);
-            happyProcess = spawnHappyCLIInSessionScope(args, {
-              cwd: directory,
-              env: spawnEnv,
-              unitName: scopeUnit,
-              slice: sessionScopeMode.slice,
-            });
           } else {
-            happyProcess = spawnHappyCLI(args, {
-              cwd: directory,
-              detached: true,  // Sessions stay alive when daemon stops
-              stdio: ['ignore', 'pipe', 'pipe'],  // Capture stdout/stderr for debugging
-              env: spawnEnv,
-            });
+            // Never attach session stdout/stderr to daemon-owned pipes: daemon shutdown must not
+            // close a file descriptor the session still writes to. A per-session log file keeps
+            // diagnostics while the session owns its inherited descriptor independently.
+            const outputLog = openSessionOutputLog(sessionTag);
+            sessionOutputPath = outputLog?.path;
+            const stdio = outputLog
+              ? ['ignore', outputLog.fd, outputLog.fd] as const
+              : ['ignore', 'ignore', 'ignore'] as const;
+            try {
+              if (sessionScopeMode.enabled) {
+                scopeUnit = buildSessionScopeUnitName(sessionId ?? directory);
+                logger.info(`[DAEMON RUN] Spawning session in systemd scope ${scopeUnit} (slice=${sessionScopeMode.slice})`);
+                happyProcess = spawnHappyCLIInSessionScope(args, {
+                  cwd: directory,
+                  env: spawnEnv,
+                  unitName: scopeUnit,
+                  slice: sessionScopeMode.slice,
+                  stdio: [...stdio],
+                });
+              } else {
+                happyProcess = spawnHappyCLI(args, {
+                  cwd: directory,
+                  detached: true,  // Sessions stay alive when daemon stops
+                  stdio: [...stdio],
+                  env: spawnEnv,
+                });
+              }
+            } finally {
+              if (outputLog) {
+                try { closeSync(outputLog.fd); } catch { /* child keeps its dup */ }
+              }
+            }
+            if (sessionOutputPath) {
+              logger.debug(`[DAEMON RUN] Session output log: ${sessionOutputPath}`);
+            }
           }
 
-          // Keep the child's last words: a scope that fails to start says why on stderr, and that
-          // is the only place the reason exists. Always attached (not just under DEBUG) so the
-          // pipe cannot fill up and stall the child.
-          let stderrTail = '';
-          happyProcess?.stderr?.on('data', (data: Buffer) => {
-            stderrTail = (stderrTail + data.toString()).slice(-8192);
-          });
+          const spawnDiagnostics = (): string => sessionOutputPath ? readLogTail(sessionOutputPath).trim() : '';
           let settleSpawn: ((result: SpawnSessionResult) => void) | null = null;
-
-          // Log output for debugging
-          if (process.env.DEBUG) {
-            happyProcess?.stdout?.on('data', (data) => {
-              logger.debug(`[DAEMON RUN] Child stdout: ${data.toString()}`);
-            });
-            happyProcess?.stderr?.on('data', (data) => {
-              logger.debug(`[DAEMON RUN] Child stderr: ${data.toString()}`);
-            });
-          }
 
           const spawnedPid = sidecarPid ?? happyProcess?.pid;
           if (!spawnedPid) {
@@ -2090,7 +2473,9 @@ export async function startDaemon(): Promise<void> {
           const trackedSession: TrackedSession = {
             startedBy: 'daemon',
             pid: spawnedPid,
-            ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
+            // Explicit for every spawn so moving out of the desktop can clear a stale true.
+            requiresDesktop: options.requiresDesktop === true,
+            capabilityActivations,
             ...(happyProcess ? { childProcess: happyProcess } : {}),
             directoryCreated,
             directory,
@@ -2131,7 +2516,7 @@ export async function startDaemon(): Promise<void> {
             // leaving the caller on the full timeout.
             settleSpawn?.({
               type: 'error',
-              errorMessage: `Session process exited before it reported itself (code=${code} signal=${signal})${stderrTail.trim() ? `: ${stderrTail.trim().slice(-1000)}` : ''}`,
+              errorMessage: `Session process exited before it reported itself (code=${code} signal=${signal})${spawnDiagnostics() ? `: ${spawnDiagnostics().slice(-1000)}` : ''}`,
             });
           });
 
@@ -2146,7 +2531,7 @@ export async function startDaemon(): Promise<void> {
               }
               onChildExited(spawnedPid, 1, null);
             }
-            settleSpawn?.({ type: 'error', errorMessage: `Failed to start session process: ${error.message}${stderrTail.trim() ? `: ${stderrTail.trim().slice(-1000)}` : ''}` });
+            settleSpawn?.({ type: 'error', errorMessage: `Failed to start session process: ${error.message}${spawnDiagnostics() ? `: ${spawnDiagnostics().slice(-1000)}` : ''}` });
           });
 
           // Wait for webhook to populate session with happySessionId
@@ -2193,14 +2578,7 @@ export async function startDaemon(): Promise<void> {
               // A process exists, which is all "accepted" promises. Registration still runs its
               // course above; the timeout and exit handler remain armed to take the spec back if
               // it never does.
-              resolve({
-                type: 'accepted',
-                ref: sessionTag,
-                tag: sessionTag,
-                ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
-                generation: spawnGeneration,
-                phase: 'Starting',
-              });
+              resolve(acceptedAnswer());
             }
           });
         }
@@ -2392,6 +2770,11 @@ export async function startDaemon(): Promise<void> {
       if (current?.lifecycle !== 'archived') {
         generation = Math.max(current?.generation ?? 0, stored?.generation ?? 0) + 1;
         const uid = sessionUidOfTag(tag);
+        const requiresDesktop = firstDefinedBoolean(
+          current?.requiresDesktop,
+          stored?.requiresDesktop,
+          tracked?.requiresDesktop,
+        );
         lifecycleLog.record({
           op: 'created',
           tag,
@@ -2399,6 +2782,7 @@ export async function startDaemon(): Promise<void> {
           ...(uid !== undefined ? { sessionUid: uid } : {}),
           lifecycle: 'archived',
           generation,
+          ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
         });
       }
       // The want is on disk; now make the facts match it. Only the process is stopped — the row
@@ -2897,6 +3281,26 @@ export async function startDaemon(): Promise<void> {
     };
 
     /**
+     * The desktop mode a want should realize.
+     *
+     * The lifecycle log is the durable desired state; a session record from before the spec
+     * carried the field still answers for it, and an explicit `false` is a move back to the
+     * daemon's own domain — not an unknown to be filled from the previous mode.
+     */
+    const desktopRequirementOfSpec = (spec: LifecycleSpec): boolean | undefined => {
+      const persisted = persistedSessionForSpec(spec);
+      const tracked = trackedSessionForSpec(spec);
+      const sessionId = sessionIdOfSpec(spec);
+      const stopped = sessionId !== undefined ? stoppedSessions.get(sessionId) : undefined;
+      return firstDefinedBoolean(
+        spec.requiresDesktop,
+        tracked?.requiresDesktop,
+        persisted?.requiresDesktop,
+        stopped?.requiresDesktop,
+      );
+    };
+
+    /**
      * Realize a `running` want that no process has observed.
      *
      * The same spawn the restart path performs, with the generation the want was stated at, so the
@@ -2948,13 +3352,17 @@ export async function startDaemon(): Promise<void> {
               fetchSessionProfileMeta(sessionId, machineId, spec.tag),
               delay(PROFILE_META_DEADLINE_MS).then(() => null),
             ]),
-        target.agent,
+        vaultProfileById,
       );
       logger.debug(`[DAEMON RUN] Reconcile: resuming ${key} at generation ${spec.generation}`);
+      const requiresDesktop = desktopRequirementOfSpec(spec);
       const result = await spawnSession({
         directory: target.directory,
         agent: target.agent,
         ...(spec.tag !== undefined ? { resumeSessionTag: spec.tag } : {}),
+        ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
+        ...(recoveredProfile?.smartProfileId !== undefined ? { smartProfileId: recoveredProfile.smartProfileId } : {}),
+        ...(recoveredProfile?.smartProfileTier !== undefined ? { smartProfileTier: recoveredProfile.smartProfileTier } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -2964,9 +3372,7 @@ export async function startDaemon(): Promise<void> {
         spawnReason: 'restart',
         ...(sessionId !== undefined ? { replacesSessionId: sessionId } : {}),
         expectAccepted: true,
-        ...((persisted?.requiresDesktop ?? tracked?.requiresDesktop ?? stopped?.requiresDesktop)
-          ? { requiresDesktop: true }
-          : {}),
+        ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
       });
       if (result.type === 'error') {
         logger.debug(`[DAEMON RUN] Reconcile: resume of ${key} failed: ${result.errorMessage}`);
@@ -2994,14 +3400,18 @@ export async function startDaemon(): Promise<void> {
       logger.debug(`[DAEMON RUN] Reconcile: applied archived want for ${sessionId} (process stopped: ${applied})`);
     };
 
-    const reconcileSpecOf = (spec: LifecycleSpec, key: string): ReconcileSpec => ({
-      key,
-      lifecycle: spec.lifecycle,
-      generation: spec.generation,
-      at: spec.at,
-      ...(spec.tag !== undefined ? { tag: spec.tag } : {}),
-      ...(spec.sessionId !== undefined ? { sessionId: spec.sessionId } : {}),
-    });
+    const reconcileSpecOf = (spec: LifecycleSpec, key: string): ReconcileSpec => {
+      const requiresDesktop = desktopRequirementOfSpec(spec);
+      return {
+        key,
+        lifecycle: spec.lifecycle,
+        generation: spec.generation,
+        at: spec.at,
+        ...(spec.tag !== undefined ? { tag: spec.tag } : {}),
+        ...(spec.sessionId !== undefined ? { sessionId: spec.sessionId } : {}),
+        ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
+      };
+    };
 
     const scheduleLifecycleReconcile = (delayMs: number): void => {
       const dueAt = Date.now() + Math.max(0, delayMs);
@@ -3056,7 +3466,11 @@ export async function startDaemon(): Promise<void> {
           const reconcileSpec = reconcileSpecOf(spec, key);
           const decision = decideReconcile({
             spec: reconcileSpec,
-            observation: { phase: observation.phase, observedGeneration: observation.observedGeneration },
+            observation: {
+              phase: observation.phase,
+              observedGeneration: observation.observedGeneration,
+              desktopAvailable: capabilityRegistry.isAvailable(GUI_CAPABILITY_ID),
+            },
             ...(progress !== undefined ? { progress } : {}),
             now,
           });
@@ -3120,35 +3534,159 @@ export async function startDaemon(): Promise<void> {
     let profileVaultTimer: ReturnType<typeof setInterval> | null = null;
     let refreshProfileVault: (() => void) | null = null;
     let lastProfileVaultVersion = 0;
-    const happyAgentVaultProfile = (profileId: string | null | undefined): VaultProfile | null => {
-      if (!profileId || !profileVaultClient) return null;
+    let appliedMemoryGitRemote: string | null | undefined;
+    let memoryRemoteApplyPending = false;
+    const applyVaultMemoryRemote = (vault: { payload: { memoryGitRemote?: unknown } } | null): void => {
+      if (!vault || !Object.prototype.hasOwnProperty.call(vault.payload, 'memoryGitRemote')) return;
+      const raw = vault.payload.memoryGitRemote;
+      const next = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+      if (next === appliedMemoryGitRemote) return;
+      if (next === null && (appliedMemoryGitRemote === undefined || appliedMemoryGitRemote === null)) {
+        // No account-level remote configured: leave a local CLI remote alone.
+        appliedMemoryGitRemote = null;
+        return;
+      }
+      if (memoryRemoteApplyPending) return;
+      memoryRemoteApplyPending = true;
+      void callMemoryService({ type: 'setRemote', url: next })
+        .then((result) => {
+          if (result?.ok === true) appliedMemoryGitRemote = next;
+          else logger.debug('[profile-vault] memory remote apply failed:', result?.error ?? 'memory service unavailable');
+        })
+        .catch((error) => logger.debug('[profile-vault] memory remote apply failed:', error))
+        .finally(() => { memoryRemoteApplyPending = false; });
+    };
+    const vaultProfileById = (profileId: string): VaultProfile | null => {
+      if (!profileVaultClient) return null;
       return profileVaultClient.profile(profileId);
     };
-    const recoverProfileWithVault = (
-      profile: SessionProfileMeta | { environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
-      agent: string | undefined,
-    ): SessionProfileMeta | null => {
-      if (!profile) return null;
-      const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
-      const vault = agent === 'happy-agent' && profileId ? happyAgentVaultProfile(profileId) : null;
-      if (!vault) {
-        return {
-          profileId,
-          environmentVariables: profile.environmentVariables ?? null,
-          proxyViaRelay: profile.proxyViaRelay ?? null,
-        };
-      }
-      return {
-        profileId,
-        // Vault env is raw template form; spawnSession expands it from the daemon environment.
-        environmentVariables: {
-          ...stripProfileManagedEnv(profile.environmentVariables ?? {}),
-          ...vault.environmentVariables,
-          HAPPY_INITIAL_PROFILE_ID: profileId!,
-        },
-        proxyViaRelay: vault.proxyViaRelay ?? profile.proxyViaRelay ?? null,
-      };
+    /**
+     * Refresh account usage for Smart Profile members before ranking them.
+     *
+     * Usage is cached in memory and lost on daemon restart; without this a fresh daemon has only
+     * unknown readings and could fall back to an account that cannot report quota at all. The
+     * probe is bounded/cached by providerUsage and failures leave the member unknown.
+     */
+    /** Which usage harness one vault profile represents, or null when none applies. */
+    const usageHarnessForVaultProfile = (profile: VaultProfile): 'claude' | 'codex' | 'agy' | null => {
+      const env = profile.environmentVariables ?? {};
+      const compat = profile.compatibility ?? {};
+      const has = (key: string) => typeof env[key] === 'string' && env[key].trim().length > 0;
+      const codexAuth = has('CODEX_AUTH_ACCOUNT_ID') || has('CODEX_AUTH_JSON');
+      const agyAuth = has('AGY_AUTH_ACCOUNT_ID') || has('AGY_AUTH_JSON');
+      const agyApi = has('GEMINI_API_KEY') || has('GOOGLE_GEMINI_BASE_URL') || has('AGY_ADC_AUTH');
+      const claudeOauth = has('CLAUDE_CODE_OAUTH_TOKEN');
+      const claudeBase = has('ANTHROPIC_BASE_URL');
+      const claudeApi = has('ANTHROPIC_AUTH_TOKEN') || has('ANTHROPIC_API_KEY') || claudeBase;
+      const enabled = (['claude', 'codex', 'agy'] as const).filter((agent) => (
+        agent === 'agy' ? compat.agy === true || compat.gemini === true : compat[agent] === true
+      ));
+      const agent = enabled.length === 1
+        ? enabled[0]
+        : codexAuth ? 'codex'
+          // A multi-harness profile is Agy only with a packaged Agy login, the same rule as the App.
+          // "Gemini-compatible without a Gemini key" used to count too, which made gateway
+          // profiles (LLM Center) probe as Agy accounts. Gateways have no usage source wired up
+          // yet; one authorization per gateway (usage, model filtering) is a planned rework.
+          : agyAuth ? 'agy'
+            : (claudeOauth && !claudeBase) || (!claudeApi && (compat.claude === true || enabled.length === 0)) ? 'claude'
+              : undefined;
+      if (!agent) return null;
+      if (agent === 'codex') return codexAuth ? 'codex' : null;
+      if (agent === 'agy') return agyAuth || !agyApi ? 'agy' : null;
+      return (claudeOauth && !claudeBase) || !claudeApi ? 'claude' : null;
     };
+
+    const vaultUsageProfiles = (): ProviderUsageProfile[] => {
+      if (!profileVaultClient) return [];
+      const profiles: ProviderUsageProfile[] = [];
+      for (const profile of profileVaultClient.profiles()) {
+        const harness = usageHarnessForVaultProfile(profile);
+        if (!harness) continue;
+        profiles.push({
+          profileId: profile.id,
+          harness,
+          environmentVariables: profile.environmentVariables ?? {},
+        });
+      }
+      return profiles;
+    };
+
+    let usageRelayManager: UsageRelayManager | null = null;
+    const getUsageRelayManager = (): UsageRelayManager | null => {
+      if (usageRelayManager) return usageRelayManager;
+      if (!profileVaultClient || !configuration.relayUrl) return null;
+      const ctx = providerUsageContext();
+      if (!ctx.accountContentPublicKey) return null;
+      usageRelayManager = createProviderUsageRelayManager({
+        context: ctx,
+        getProfiles: vaultUsageProfiles,
+        getMachineKeys: () => profileVaultClient?.snapshot()?.payload.machineKeys ?? {},
+        log: (message) => logger.debug(`[usage-relay] ${message}`),
+      });
+      usageRelayManager.start();
+      return usageRelayManager;
+    };
+
+    /**
+     * Make Smart Profile members rankable. Reads the shared relay document first; a member with
+     * a recent reading is ranked on it and refreshed in the background, and only members with no
+     * reading are waited for. Probing is done by whichever daemon wins the per-profile lease.
+     */
+    const warmSmartProfileUsage = async (
+      group: { memberProfileIds: readonly string[] },
+      harness: string,
+    ): Promise<void> => {
+      const normalized = normalizeSmartProfileHarness(harness);
+      if (!profileVaultClient || !normalized) return;
+      if (normalized !== 'claude' && normalized !== 'codex' && normalized !== 'agy') return;
+      const probeHarness = normalized as 'claude' | 'codex' | 'agy';
+      const profiles = group.memberProfileIds.flatMap((profileId) => {
+        const profile = profileVaultClient?.profile(profileId);
+        if (!profile || !isSmartProfileCompatibleWithHarness(profile, normalized)) return [];
+        // Only a member whose account reports usage for this harness can be probed. An API-key
+        // profile shared by several harnesses has no usage endpoint in any of them; probing it
+        // once per harness only made the harnesses overwrite each other's relay record.
+        if (usageHarnessForVaultProfile(profile) !== probeHarness) return [];
+        return [{
+          profileId: profile.id,
+          harness: probeHarness,
+          environmentVariables: profile.environmentVariables ?? {},
+        }];
+      });
+      if (profiles.length === 0) return;
+      try {
+        const manager = getUsageRelayManager();
+        // Rank on any recent reading (refreshed in the background); wait only for members with
+        // none, since those cannot be ranked at all, and bound that wait: probes run through the
+        // profile's route and can legitimately take tens of seconds. Whatever is still running
+        // keeps going in the background and lands in the shared document for the next attempt.
+        const waitMs = 15_000;
+        if (manager) await manager.ensureUsable(profiles, { waitMs });
+        else {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            getProviderUsage({ profiles }, providerUsageContext()).catch(() => undefined),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, waitMs);
+              timer.unref?.();
+            }),
+          ]).finally(() => { if (timer) clearTimeout(timer); });
+        }
+        logger.debug(
+          '[DAEMON RUN] Smart Profile usage warm: '
+          + (profiles.map((profile) => {
+            const entry = peekCachedProviderUsage(profile.profileId);
+            return entry
+              ? `${profile.profileId.slice(0, 8)}:${entry.windows.map((window) => window.usedPercent).join('/') || '-'}:exhausted=${entry.exhausted === true}`
+              : `${profile.profileId.slice(0, 8)}:unknown`;
+          }).join(', ') || '(none)'),
+        );
+      } catch (error) {
+        logger.debug('[DAEMON RUN] Smart Profile usage warm failed:', error instanceof Error ? error.message : String(error));
+      }
+    };
+
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
 
@@ -3206,6 +3744,202 @@ export async function startDaemon(): Promise<void> {
         body,
         createdAt: Date.now(),
       });
+    };
+
+    /**
+     * Change a session's declared capability requirements without restarting it.
+     *
+     * The requirement belongs to the conversation, not to the process currently running it. This
+     * writes the new requirement to the lifecycle spec, the session record and any tracked
+     * process, and records that a running process no longer satisfies a newly added capability
+     * (so the session view reports `needs_restart`). It deliberately does not bump the generation
+     * or stop the process: satisfying the new requirement is the single Restart action's job.
+     */
+    const updateSessionRequirements = (
+      sessionId: string,
+      requirements: readonly SessionRequirement[],
+    ): UpdateSessionRequirementsResult => {
+      if (!Array.isArray(requirements)) {
+        return { success: false, reason: 'invalid', error: 'Requirements must be an array.' };
+      }
+      const normalized: SessionRequirement[] = [];
+      for (const raw of requirements) {
+        const capability = raw && typeof raw.capability === 'string' ? raw.capability : '';
+        if (!capability) {
+          return { success: false, reason: 'invalid', error: 'Each requirement needs a capability id.' };
+        }
+        const version = typeof raw.version === 'number' && Number.isFinite(raw.version) && raw.version >= 1
+          ? raw.version
+          : undefined;
+        const duplicate = normalized.findIndex((entry) => entry.capability === capability);
+        const requirement: SessionRequirement = {
+          capability,
+          ...(version !== undefined ? { version } : {}),
+          ...(raw.options && typeof raw.options === 'object' ? { options: raw.options } : {}),
+        };
+        if (duplicate === -1) {
+          normalized.push(requirement);
+        } else if ((version ?? 1) > (normalized[duplicate].version ?? 1)) {
+          normalized[duplicate] = requirement;
+        }
+      }
+      const capabilitySnapshot = capabilityRegistry.snapshot();
+      for (const requirement of normalized) {
+        const capabilityError = capabilityErrorFor([requirement], capabilitySnapshot);
+        if (capabilityError?.code === 'capability_unsupported') {
+          return {
+            success: false,
+            reason: 'capability-unsupported',
+            error: capabilityError.message,
+            capabilityError,
+          };
+        }
+        // The spawn path currently only knows how to place `gui`; accepting another requirement
+        // would promise something this daemon cannot satisfy on restart.
+        if (requirement.capability !== GUI_CAPABILITY_ID) {
+          const unsupported: CapabilityError = {
+            code: 'capability_unsupported',
+            capability: requirement.capability,
+            reason: 'version_unsupported',
+            message: `This daemon cannot place a session that requires "${requirement.capability}".`,
+            retryable: false,
+          };
+          return {
+            success: false,
+            reason: 'capability-unsupported',
+            error: unsupported.message,
+            capabilityError: unsupported,
+          };
+        }
+      }
+
+      const resolved = resolveSession(sessionId);
+      const tracked = resolved.tracked?.session;
+      const stopped = resolved.stopped?.session;
+      const stored = resolved.stored?.session;
+      if (!tracked && !stopped && !stored) {
+        return { success: false, reason: 'not-found', error: 'Session not found.' };
+      }
+      const tag = resolved.tag ?? stored?.sessionTag;
+      const currentSpec = tag !== undefined
+        ? (specFor(resolved.serverSessionId ?? stored?.sessionId ?? sessionId, tag) ?? specFor(sessionId, tag))
+        : undefined;
+      const previousRequiresDesktop = firstDefinedBoolean(
+        currentSpec?.requiresDesktop,
+        tracked?.requiresDesktop,
+        stopped?.requiresDesktop,
+        stored?.requiresDesktop,
+      );
+      const requiresDesktop = normalized.some((requirement) => requirement.capability === GUI_CAPABILITY_ID);
+      const requirementUnchanged = previousRequiresDesktop === requiresDesktop;
+      const names = new Set<string>([
+        sessionId,
+        resolved.tag,
+        resolved.uid,
+        resolved.serverSessionId,
+        tracked?.happySessionId,
+        tracked?.wireId,
+        tracked?.sessionUid,
+        tracked?.sessionTag,
+        stopped?.happySessionId,
+        stopped?.wireId,
+        stopped?.sessionUid,
+        stopped?.sessionTag,
+        stored?.sessionId,
+        stored?.serverSessionId,
+        stored?.sessionUid,
+        stored?.sessionTag,
+      ].filter((name): name is string => typeof name === 'string' && name.length > 0));
+      const matches = (record: { sessionId?: string; serverSessionId?: string; sessionUid?: string; sessionTag?: string }): boolean =>
+        (record.sessionId !== undefined && names.has(record.sessionId))
+        || (record.serverSessionId !== undefined && names.has(record.serverSessionId))
+        || (record.sessionUid !== undefined && names.has(record.sessionUid))
+        || (record.sessionTag !== undefined && names.has(record.sessionTag));
+
+      const activationFor = (existing: CapabilityActivation[] | undefined): CapabilityActivation[] | undefined => {
+        // Re-declaring an unchanged requirement changes nothing about the process that is
+        // already running. In particular, a legacy session without activation evidence must
+        // not suddenly acquire a synthetic `missing` record — it may already be running inside
+        // the GUI domain.
+        if (requirementUnchanged) return existing;
+        if (!requiresDesktop) return existing;
+        const current = existing ?? [];
+        const gui = current.find((entry) => entry.capability === GUI_CAPABILITY_ID);
+        if (gui?.state === 'active' || (previousRequiresDesktop === true && gui?.state === 'missing')) {
+          return existing;
+        }
+        return [
+          ...current.filter((entry) => entry.capability !== GUI_CAPABILITY_ID),
+          {
+            capability: GUI_CAPABILITY_ID,
+            providerId: DAEMON_PROVIDER_ID,
+            state: 'missing',
+            evidence: 'spawn',
+            reason: {
+              code: 'activation_missing',
+              message: 'This session was not started in an environment that provides the GUI capability; restart it to satisfy the new requirement.',
+              retryable: false,
+            },
+          },
+        ];
+      };
+
+      const updatedAt = Date.now();
+      for (const [key, row] of Object.entries(sessions)) {
+        if (!matches(row)) continue;
+        const activations = activationFor(row.capabilityActivations);
+        sessions[key] = withCapabilityFields(
+          { ...row, updatedAt },
+          requiresDesktop,
+          activations,
+        );
+      }
+      if (tracked) {
+        tracked.requiresDesktop = requiresDesktop;
+        const activations = activationFor(tracked.capabilityActivations);
+        if (activations !== undefined) tracked.capabilityActivations = activations;
+      }
+      for (const [key, row] of stoppedSessions) {
+        if (!(key === sessionId || names.has(key) || matches(row))) continue;
+        row.requiresDesktop = requiresDesktop;
+        const activations = activationFor(row.capabilityActivations);
+        if (activations !== undefined) row.capabilityActivations = activations;
+      }
+
+      if (tag !== undefined) {
+        const uid = resolved.uid ?? sessionUidOfTag(tag);
+        const directory = tracked?.directory ?? stopped?.directory ?? stored?.directory;
+        const agent = tracked?.agent ?? stopped?.agent ?? stored?.agent;
+        lifecycleLog.record({
+          op: 'created',
+          tag,
+          ...(uid !== undefined ? { sessionUid: uid } : {}),
+          ...(resolved.serverSessionId ?? stored?.serverSessionId ?? stored?.sessionId
+            ? { sessionId: resolved.serverSessionId ?? stored?.serverSessionId ?? stored?.sessionId }
+            : {}),
+          ...(directory ? { directory } : {}),
+          ...(agent ? { agent } : {}),
+          lifecycle: currentSpec?.lifecycle ?? 'running',
+          generation: currentSpec?.generation ?? tracked?.generation ?? stored?.generation ?? 0,
+          requiresDesktop,
+        });
+        announceLifecycle();
+      }
+      persistNow();
+
+      const resolvedRequirements = requirementsFromLegacyRequiresDesktop(requiresDesktop);
+      const storedAfter = stored ? sessions[stored.sessionId] ?? Object.values(sessions).find(matches) : Object.values(sessions).find(matches);
+      const activations = tracked?.capabilityActivations
+        ?? storedAfter?.capabilityActivations
+        ?? stopped?.capabilityActivations;
+      const capability = resolveSessionCapabilityView(resolvedRequirements, capabilityRegistry.snapshot(), activations);
+      logger.debug(`[DAEMON RUN] Requirements updated for ${sessionId}: gui=${requiresDesktop} status=${capability.status}`);
+      return {
+        success: true,
+        sessionId: resolved.serverSessionId ?? stored?.sessionId ?? sessionId,
+        requirements: resolvedRequirements,
+        capability,
+      };
     };
 
     /**
@@ -3271,10 +4005,28 @@ export async function startDaemon(): Promise<void> {
         stoppedRecord?.generation ?? 0,
         trackedGeneration ?? 0,
       );
-      const desiredGeneration = specFor(
+      const priorSpec = specFor(
         sessionId,
         restartRecord?.sessionTag ?? stoppedRecord?.sessionTag,
-      )?.generation ?? 0;
+      );
+      const desiredGeneration = priorSpec?.generation ?? 0;
+      const desktopLookupTag = restartRecord?.sessionTag ?? stoppedRecord?.sessionTag;
+      const trackedForDesktop = Array.from(pidToTrackedSession.values()).find((session) =>
+        session.happySessionId === sessionId
+        || session.wireId === sessionId
+        || session.sessionUid === sessionId
+        || session.sessionTag === sessionId
+        || (desktopLookupTag !== undefined && session.sessionTag === desktopLookupTag));
+      // Explicit wins (including false, a move out of the desktop); otherwise the existing desired
+      // state, then the session's own records. The resolved value goes into the lifecycle log so
+      // a failed/interrupted restart is resumed in the same mode, not silently as a daemon one.
+      const requiresDesktopForRestart = firstDefinedBoolean(
+        requiresDesktop,
+        priorSpec?.requiresDesktop,
+        trackedForDesktop?.requiresDesktop,
+        restartRecord?.requiresDesktop,
+        stoppedRecord?.requiresDesktop,
+      );
 
       const finished = lastRestartFinishedAt.get(sessionId);
       const decision = restartDecision({
@@ -3349,6 +4101,28 @@ export async function startDaemon(): Promise<void> {
       if (finished !== undefined) {
         lastRestartFinishedAt.delete(sessionId);
       }
+      // Requirements are checked before the machine accepts the restart or touches the running
+      // process: if no provider can satisfy the session's declared capability, the caller gets a
+      // structured refusal instead of a stopped session that later fails to start. The check is
+      // repeated at spawn because a provider can disappear between acceptance and launch.
+      const capabilityErrorBeforeRestart = capabilityErrorFor(
+        requirementsFromLegacyRequiresDesktop(requiresDesktopForRestart),
+        capabilityRegistry.snapshot(),
+      );
+      if (capabilityErrorBeforeRestart) {
+        logger.debug(`[DAEMON RUN] Restart refused for ${sessionId}: ${capabilityErrorBeforeRestart.code}/${capabilityErrorBeforeRestart.reason}`);
+        return {
+          success: false,
+          accepted: false,
+          stage: 'refused',
+          ref: sessionId,
+          generation: currentGeneration,
+          phase: restartingStartedAt.has(sessionId) ? 'Restarting' : 'Stopped',
+          reason: capabilityErrorBeforeRestart.code,
+          error: capabilityErrorBeforeRestart.message,
+          capabilityError: capabilityErrorBeforeRestart,
+        };
+      }
       const nextGeneration = decision.generation;
       const startedAt = Date.now();
       // The want is written before the work begins, for the same reason a spawn is: when the
@@ -3369,6 +4143,7 @@ export async function startDaemon(): Promise<void> {
           ...(restartRecord.agent ? { agent: restartRecord.agent } : {}),
           lifecycle: 'running',
           generation: nextGeneration,
+          ...(requiresDesktopForRestart !== undefined ? { requiresDesktop: requiresDesktopForRestart } : {}),
         });
         announceLifecycle();
       }
@@ -3389,16 +4164,19 @@ export async function startDaemon(): Promise<void> {
       // told "accepted" must not be answered before the machine has taken responsibility.
       const work = (async (): Promise<RestartSessionResult> => {
         try {
-          const result = await performRestart(sessionId, sandboxConfig, requiresDesktop, nextGeneration, profile);
+          const result = await performRestart(sessionId, sandboxConfig, requiresDesktopForRestart, nextGeneration, profile);
           // Only a restart that happened arms the repeat window and moves the record: one that
           // failed has nothing for a repeat ask to be a repeat of, and a bumped generation would
           // make the retry look like it had already happened.
           if (result.success) {
             succeeded = true;
             lastRestartFinishedAt.set(sessionId, Date.now());
-            const record = sessions[sessionId];
+            const record = sessions[recordKey ?? sessionId];
             if (record) {
-              sessions[sessionId] = { ...record, generation: nextGeneration };
+              sessions[recordKey ?? sessionId] = withCapabilityFields(
+                { ...record, generation: nextGeneration },
+                requiresDesktopForRestart,
+              );
               persistNow();
             }
           }
@@ -3420,6 +4198,7 @@ export async function startDaemon(): Promise<void> {
                 generation: currentGeneration,
                 phase: 'Stopped',
                 error: result.error,
+                ...(result.capabilityError !== undefined ? { capabilityError: result.capabilityError } : {}),
                 ...(result.error ? { message: result.error } : {}),
               };
         } catch (error) {
@@ -3474,7 +4253,7 @@ export async function startDaemon(): Promise<void> {
     };
 
     // Kill existing process and spawn a new one reconnecting to the same server session
-    const performRestart = async (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, generation?: number, profile?: RestartProfileAsk): Promise<{ success: boolean; newSessionId?: string; generation?: number; error?: string }> => {
+    const performRestart = async (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, generation?: number, profile?: RestartProfileAsk): Promise<{ success: boolean; newSessionId?: string; generation?: number; error?: string; capabilityError?: CapabilityError }> => {
       logger.debug(`[DAEMON RUN] Restart session: ${sessionId}`);
       const persistedState = await readDaemonState();
 
@@ -3545,7 +4324,7 @@ export async function startDaemon(): Promise<void> {
               persistedAgent === 'acp-cursor' ||
               persistedAgent === 'happy-agent'
             ) ? persistedAgent : 'cursor',
-            ...(persisted?.requiresDesktop ? { requiresDesktop: true } : {}),
+            ...(typeof persisted?.requiresDesktop === 'boolean' ? { requiresDesktop: persisted.requiresDesktop } : {}),
           };
           logger.debug(`[DAEMON RUN] Restart: session ${sessionId} restored from persisted session record`);
         } else {
@@ -3568,6 +4347,19 @@ export async function startDaemon(): Promise<void> {
       if (!sessionTag) {
         logger.debug(`[DAEMON RUN] Restart: session ${sessionId} is missing its own session tag`);
         return { success: false, error: 'Session tag unknown for this session; cannot safely restart' };
+      }
+
+      const capabilityError = capabilityErrorFor(
+        requirementsFromLegacyRequiresDesktop(requiresDesktop),
+        capabilityRegistry.snapshot(),
+      );
+      if (capabilityError) {
+        logger.debug(`[DAEMON RUN] Restart stopped before replacing ${sessionId}: ${capabilityError.code}/${capabilityError.reason}`);
+        return {
+          success: false,
+          error: capabilityError.message,
+          capabilityError,
+        };
       }
 
       // Kill tracked processes. Unix socket's isSessionConnected prevents
@@ -3603,24 +4395,54 @@ export async function startDaemon(): Promise<void> {
       // daemon's baseline env and learns the profile from the next user message -- so giving
       // up early costs nothing that the unbounded wait was buying.
       //
-      // The caller's own copy wins. A restart is asked for after an edit and before any message
-      // exists to carry the new environment; the last message would hand the child the old route
-      // and the old credentials, which is exactly the injection gap this closes.
-      const recoveredProfile = recoverProfileWithVault(
-        profile && (profile.environmentVariables !== undefined || profile.proxyViaRelay !== undefined)
-          ? profile
-          : await Promise.race([
-              fetchSessionProfileMeta(sessionId, machineId, sessionTag),
-              delay(PROFILE_META_DEADLINE_MS).then(() => null),
-            ]),
-        agent,
-      );
+      // The caller names the profile first; its vault is authoritative. The caller's env is only
+      // the fallback (old daemon/App or a profile edit not yet published), and older daemons still
+      // recover a profile from the last message when no caller value is present.
+      const callerProfile = profile && (
+        profile.profileId !== undefined
+        || profile.environmentVariables !== undefined
+        || profile.proxyViaRelay !== undefined
+      ) ? profile : null;
+      const profileToRecover = callerProfile ?? await Promise.race([
+        fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+        delay(PROFILE_META_DEADLINE_MS).then(() => null),
+      ]);
+      let recoveredProfile = recoverProfileWithVault(profileToRecover, vaultProfileById);
+      if (callerProfile
+        && recoveredProfile?.environmentVariables == null
+        && callerProfile.profileId !== null
+        && callerProfile.profileId !== undefined) {
+        // The caller named a profile the vault could not resolve (and sent no fallback env). Try
+        // the session's own last-message profile before giving up.
+        const fallback = await Promise.race([
+          fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+          delay(PROFILE_META_DEADLINE_MS).then(() => null),
+        ]);
+        const recoveredFallback = recoverProfileWithVault(fallback, vaultProfileById);
+        if (recoveredFallback?.environmentVariables) {
+          recoveredProfile = {
+            profileId: recoveredProfile?.profileId ?? recoveredFallback.profileId,
+            environmentVariables: recoveredFallback.environmentVariables,
+            proxyViaRelay: recoveredProfile?.proxyViaRelay ?? recoveredFallback.proxyViaRelay,
+          };
+        }
+      }
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
+      const smartProfileIdForSpawn = profile?.smartProfileId !== undefined
+        ? profile.smartProfileId
+        : recoveredProfile?.smartProfileId;
+      const smartProfileTierForSpawn = profile?.smartProfileTier !== undefined
+        ? profile.smartProfileTier
+        : recoveredProfile?.smartProfileTier;
       const result = await spawnSession({
         directory,
         agent,
         resumeSessionTag: sessionTag,
+        ...(recoveredProfile?.profileId !== undefined ? { profileId: recoveredProfile.profileId } : {}),
+        ...(smartProfileIdForSpawn !== undefined ? { smartProfileId: smartProfileIdForSpawn } : {}),
+        ...(smartProfileTierForSpawn !== undefined ? { smartProfileTier: smartProfileTierForSpawn } : {}),
+        ...(callerProfile?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
         environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
         ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
           ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
@@ -3650,46 +4472,199 @@ export async function startDaemon(): Promise<void> {
         return {
           success: false,
           error: result.type === 'error' ? result.errorMessage : 'Spawn failed',
+          ...(result.type === 'error' && result.capabilityError !== undefined
+            ? { capabilityError: result.capabilityError }
+            : {}),
         };
       }
     };
 
-    // Starts before the control server that can spawn a session, because the proxy URL has to be
-    // in that session's environment from its very first moment. A profile can name a hop on a
-    // later message too, and the process must already have the URL by then.
-    try {
-      localProxy = await startLocalProxy({
-        getRoute: (token) => proxyRoutes.get(token) ?? null,
-        relay: () => relayClient,
-      });
-      logger.debug(`[DAEMON RUN] Session proxy listening on 127.0.0.1:${localProxy.port}`);
-    } catch (error) {
-      // Not fatal: a session whose profile names a hop refuses its requests instead of dialling
-      // the hop directly, which is the safe half of the feature and no worse than no proxy.
-      logger.warn('[DAEMON RUN] Session proxy not started; SOCKS5 profiles will be refused', { error: String(error) });
-    }
-
-    // Named routes, on the fixed ports this machine assigned them. These belong to no session:
-    // any process that points at the port uses the route, and a route that fails to start is
-    // reported and skipped rather than taking the others down.
-    for (const route of localRouteConfig) {
-      try {
-        routeProxies.push(await startLocalProxy({
-          fixedRoute: {
-            relayRoute: route.name,
-            viaRelay: true,
-            label: `route:${route.name}`,
-            ...(route.only ? { only: route.only } : {}),
-          },
-          port: route.port,
-          relay: () => relayClient,
-        }));
-        logger.debug(`[DAEMON RUN] Route "${route.name}" listening on 127.0.0.1:${route.port}`);
-      } catch (error) {
-        logger.warn(`[DAEMON RUN] Route "${route.name}" not started on port ${route.port}`, { error: String(error) });
+    // Proxy route mirror sync with local services: seed from services after a daemon restart,
+    // and push the mirror back after a services restart so live sessions keep their routes.
+    let lastProxyServicesPid: number | null | undefined;
+    let proxyRouteSyncDirty = false;
+    let proxyRouteSyncTimer: ReturnType<typeof setInterval> | null = null;
+    const syncProxyRoutesWithServices = async (): Promise<void> => {
+      const state = readServicesState();
+      if (!state?.modules.proxy) return;
+      const pidChanged = lastProxyServicesPid !== state.pid;
+      if (!pidChanged && !proxyRouteSyncDirty) return;
+      if (pidChanged) {
+        lastProxyServicesPid = state.pid;
+        const remote = await getServicesProxyRoutes();
+        if (remote) {
+          for (const [token, route] of Object.entries(remote)) {
+            if (!proxyRoutes.has(token)) proxyRoutes.set(token, route);
+          }
+          if (proxyRoutes.size > MAX_PROXY_ROUTES) {
+            for (const token of [...proxyRoutes.keys()].slice(0, proxyRoutes.size - MAX_PROXY_ROUTES)) {
+              proxyRoutes.delete(token);
+            }
+          }
+        }
       }
+      const pushed = await replaceServicesProxyRoutes(Object.fromEntries(proxyRoutes));
+      if (pushed) {
+        proxyRouteSyncDirty = false;
+      } else {
+        logger.debug('[DAEMON RUN] Could not sync proxy routes to local services');
+        lastProxyServicesPid = undefined;
+        proxyRouteSyncDirty = true;
+      }
+    };
+    void syncProxyRoutesWithServices();
+    proxyRouteSyncTimer = setInterval(() => { void syncProxyRoutesWithServices(); }, 5_000);
+    proxyRouteSyncTimer.unref?.();
+
+    /**
+     * Memory is served by the merged local services process (`happy services serve`). The daemon
+     * only resolves session scopes from its registry for old session RPCs and debug/live-session
+     * routes, then forwards requests to the memory service socket.
+     */
+    let memoryEventsStop: { stop: () => void } | null = null;
+    const memoryScopeInputForAddress = (
+      address: { sessionId: string | null; sessionTag: string | null },
+      options: { omitSession?: boolean } = {},
+    ) => {
+      const resolved = resolveSession(address.sessionId ?? address.sessionTag ?? '');
+      const tracked = resolved.tracked?.session ?? resolved.stopped?.session;
+      const stored = resolved.stored?.session;
+      const metadata = tracked?.happySessionMetadataFromLocalWebhook;
+      const tag = resolved.tag ?? address.sessionTag ?? stored?.sessionTag ?? tracked?.sessionTag;
+      const sessionUid = metadata?.sessionUid ?? resolved.uid ?? sessionUidOfTag(tag);
+      const addressSessionId = address.sessionId ?? undefined;
+      return memoryScopeInputForSession({
+        // An internal child agent is not the main session: it gets the repository/worktree scope
+        // from its workspace, without inheriting the main session's session anchor.
+        ...(options.omitSession ? {} : {
+          sessionUid: sessionUid ?? (addressSessionId && !addressSessionId.startsWith('session:') ? addressSessionId : undefined),
+          sessionTag: tag,
+          sessionName: metadata?.summary?.text,
+        }),
+        workspacePath: metadata?.path ?? tracked?.directory ?? stored?.directory,
+        projectPath: metadata?.projectPath,
+        branchName: metadata?.branchName,
+        isWorktree: metadata?.isWorktree,
+        machineId: metadata?.machineId ?? machineId,
+        host: metadata?.host,
+      });
+    };
+    const memoryDebugScopeInput = (target?: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+    }): MemoryScopeInput | undefined => {
+      if (target?.scope) return target.scope;
+      const addresses = [target?.sessionId, target?.sessionTag].filter((value): value is string => !!value);
+      if (addresses.length === 0) return undefined;
+      const found = addresses.find((address) => {
+        const resolved = resolveSession(address);
+        return !!(resolved.tracked || resolved.stopped || resolved.stored);
+      });
+      if (!found) {
+        throw new Error(`Session ${addresses[0]} not found on this daemon`);
+      }
+      return memoryScopeInputForAddress({
+        sessionId: found === target?.sessionId ? target.sessionId ?? null : null,
+        sessionTag: target?.sessionTag ?? null,
+      });
+    };
+    const memoryServiceRequest = async (
+      scopeInput: MemoryScopeInput,
+      rawRequest: unknown,
+      source?: { kind: 'system' | 'agent' | 'user'; id: string | null },
+    ): Promise<Record<string, unknown>> => {
+      const raw = rawRequest && typeof rawRequest === 'object' && !Array.isArray(rawRequest)
+        ? rawRequest as { op?: unknown; childAgentId?: unknown }
+        : undefined;
+      const op = typeof raw?.op === 'string' ? raw.op : 'unknown';
+      const result = await callMemoryService({
+        type: 'request',
+        scope: scopeInput,
+        request: rawRequest,
+        ...(source ? { source } : {}),
+      });
+      if (!result) {
+        logger.debug(`[MEMORY] op=${op} failed: memory service is unavailable`);
+        return { ok: false, error: 'memory service is unavailable' };
+      }
+      if (result.ok === true) {
+        logger.debug(
+          `[MEMORY] op=${op} ok`
+          + (raw?.childAgentId ? ` child=${String(raw.childAgentId)}` : '')
+          + (result.warning ? ` warning=${String(result.warning)}` : ''),
+        );
+      } else {
+        logger.debug(`[MEMORY] op=${op} failed: ${String(result.error ?? 'unknown')}`);
+      }
+      return result;
+    };
+    const memoryDebugStatus = async (target?: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+    }): Promise<Record<string, unknown>> => {
+      const scopeInput = memoryDebugScopeInput(target);
+      const response = await callMemoryService({
+        type: 'status',
+        ...(scopeInput ? { scope: scopeInput } : {}),
+      });
+      if (!response) return { ok: false, error: 'memory service is unavailable' };
+      return {
+        ...response,
+        daemonVersion: BUILD_VERSION,
+        daemonPid: process.pid,
+      };
+    };
+    try {
+      memoryEventsStop = subscribeMemoryChanges((revision) => {
+        lanServer?.broadcast('memory.changed', { revision });
+      });
+    } catch (error) {
+      logger.debug('[MEMORY] failed to start memory event subscription:', error);
     }
 
+    // Shared by the loopback control server and the authenticated LAN surface: both resolve a
+    // session target to its scope and write through the same resident memory service.
+    const memoryRequestHandlers = {
+      request: async ({ scope, sessionId, sessionTag, request, source }: {
+        scope?: MemoryScopeInput;
+        sessionId?: string;
+        sessionTag?: string;
+        request: unknown;
+        source?: MemorySource;
+      }) => {
+        const scopeInput = memoryDebugScopeInput({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) });
+        if (!scopeInput) throw new Error('memory request scope is unavailable');
+        return await memoryServiceRequest(scopeInput, request, source);
+      },
+      createEntity: async (body: {
+        scope?: MemoryScopeInput;
+        sessionId?: string;
+        sessionTag?: string;
+        key?: string;
+        type: string;
+        name: string;
+        source?: MemorySource;
+      }) => {
+        const scopeInput = memoryDebugScopeInput({
+          ...(body.scope ? { scope: body.scope } : {}),
+          ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+          ...(body.sessionTag ? { sessionTag: body.sessionTag } : {}),
+        });
+        if (!scopeInput) throw new Error('memory entity scope is unavailable');
+        const response = await callMemoryService({
+          type: 'createEntity',
+          scope: scopeInput,
+          ...(body.key ? { key: body.key } : {}),
+          entityType: body.type,
+          name: body.name,
+          ...(body.source ? { source: body.source } : {}),
+        });
+        if (!response) throw new Error('memory service is unavailable');
+        return response;
+      },
+    };
     // Start control server
     const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
       getChildren: getCurrentChildren,
@@ -3704,25 +4679,64 @@ export async function startDaemon(): Promise<void> {
       requestShutdown: () => requestShutdown('happy-cli'),
       onHappySessionWebhook,
       onSessionEnding,
+      memory: {
+        status: (target) => memoryDebugStatus(target),
+        graph: async (options) => {
+          const response = await callMemoryService({
+            type: 'graph',
+            ...(options?.truncated ? { truncated: true } : {}),
+          });
+          if (!response) throw new Error('memory service is unavailable');
+          if (response.ok === false) throw new Error(String(response.error ?? 'memory graph failed'));
+          return response.graph;
+        },
+        entity: async (entityId) => {
+          const response = await callMemoryService({ type: 'entity', entityId });
+          if (!response) throw new Error('memory service is unavailable');
+          if (response.ok === false) return undefined;
+          return response.entity;
+        },
+        journal: async ({ limit = 50, offset = 0 } = {}) => {
+          const response = await callMemoryService({ type: 'journal', limit, offset });
+          if (!response) throw new Error('memory service is unavailable');
+          if (response.ok === false) throw new Error(String(response.error ?? 'memory journal failed'));
+          return (response.entries ?? []) as unknown[];
+        },
+        ...memoryRequestHandlers,
+      },
+      cliProxy: cliProxyService,
       onProxyConfig: (token, config) => {
         if (!config) {
           proxyRoutes.delete(token);
+          void setServicesProxyRoute(token, null).then((ok) => {
+            if (!ok) {
+              proxyRouteSyncDirty = true;
+              logger.debug('[DAEMON RUN] Could not clear proxy route in local services');
+            }
+          });
           return;
         }
         // Sessions re-register on every message, so recency is liveness: the eviction order
         // below only ever discards routes whose session has stopped reporting.
-        proxyRoutes.delete(token);
-        proxyRoutes.set(token, {
+        const route: ProxyRoute = {
           // Absent when the profile names no hop: the relay dials the target itself.
           ...(config.socks5 ? { socks5: config.socks5 } : {}),
           viaRelay: config.viaRelay,
           ...(config.only && config.only.length > 0 ? { only: config.only } : {}),
           ...(config.label ? { label: config.label } : {}),
-        });
+        };
+        proxyRoutes.delete(token);
+        proxyRoutes.set(token, route);
         if (proxyRoutes.size > MAX_PROXY_ROUTES) {
           const oldest = proxyRoutes.keys().next().value;
           if (oldest !== undefined) proxyRoutes.delete(oldest);
         }
+        void setServicesProxyRoute(token, route).then((ok) => {
+          if (!ok) {
+            proxyRouteSyncDirty = true;
+            logger.debug('[DAEMON RUN] Could not set proxy route in local services');
+          }
+        });
       },
     });
 
@@ -3765,7 +4779,11 @@ export async function startDaemon(): Promise<void> {
         }
         const key = tracked?.wireId ?? (localFirst ? record.sessionUid : serverSessionId);
         const existing = sessions[key] ?? sessions[serverSessionId];
-        sessions[key] = {
+        const desktopRequirement = firstDefinedBoolean(
+          tracked?.requiresDesktop,
+          existing?.requiresDesktop,
+        );
+        sessions[key] = withCapabilityFields({
           ...(existing ?? {
             directory: tracked?.directory ?? '',
             sessionTag: record.tag,
@@ -3785,7 +4803,7 @@ export async function startDaemon(): Promise<void> {
           serverAgentState: existing?.serverAgentState
             ?? (record.agentState ? { version: record.agentStateVersion, value: record.agentState } : null),
           dataEncryptionKey: existing?.dataEncryptionKey ?? record.dataEncryptionKey,
-        };
+        }, desktopRequirement, tracked?.capabilityActivations);
         if (serverSessionId !== key) {
           delete sessions[serverSessionId];
         }
@@ -3802,7 +4820,18 @@ export async function startDaemon(): Promise<void> {
     // Start Unix Domain Socket server for real-time daemon ↔ session IPC.
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
-    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc } = startUnixSocketServer({
+    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc, requestAgentApi } = startUnixSocketServer({
+      onMemoryRequest: async (address, request) => {
+        const raw = request.request as { op?: unknown; childAgentId?: unknown } | null | undefined;
+        const childAgentId = typeof raw?.childAgentId === 'string' && raw.childAgentId.trim()
+          ? raw.childAgentId.trim()
+          : undefined;
+        return await memoryServiceRequest(
+          memoryScopeInputForAddress(address, { omitSession: childAgentId !== undefined }),
+          request.request,
+          childAgentId ? { kind: 'agent', id: childAgentId } : undefined,
+        );
+      },
       onProfileRequest: async (_address, request) => {
         if (!profileVaultClient) return { ok: false, error: 'profile vault is not available' };
         if (!profileVaultClient.snapshot()) {
@@ -3810,7 +4839,16 @@ export async function startDaemon(): Promise<void> {
             logger.debug('[profile-vault] refresh on request failed:', error);
           });
         }
-        const profiles = profileVaultClient.profiles();
+        const client = profileVaultClient;
+        const profileResponse = (profile: VaultProfile) => ({
+          id: profile.id,
+          name: profile.name,
+          ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
+          environmentVariables: expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+          ...(profile.proxyRoute ? { proxyRoute: profile.proxyRoute } : {}),
+          ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+        });
+        const profiles = client.profiles();
         if (request.method === 'list') {
           return {
             ok: true,
@@ -3822,21 +4860,81 @@ export async function startDaemon(): Promise<void> {
           };
         }
         if (request.method === 'resolve' && typeof request.profileId === 'string') {
-          const profile = profileVaultClient.profile(request.profileId);
+          const profile = client.profile(request.profileId);
           if (!profile) return { ok: false, error: 'profile not found' };
+          getUsageRelayManager()?.noteProfileUsed(profile.id);
+          return { ok: true, profile: profileResponse(profile) };
+        }
+        if (request.method === 'smart-select' && typeof request.smartProfileId === 'string') {
+          const requestedHarness = typeof request.harness === 'string' ? request.harness : '';
+          const group = resolveSmartProfileGroupForRequest({
+            groupId: request.smartProfileId,
+            harness: requestedHarness,
+            profiles: client.profiles(),
+            explicitGroups: client.smartProfiles(),
+          });
+          if (!group) return { ok: false, error: 'smart profile group not found' };
+          await warmSmartProfileUsage(group, requestedHarness || (group.harness ?? ''));
+          const resolved = resolveSmartProfileFromVault({
+            group,
+            lookupProfile: (profileId) => client.profile(profileId),
+            expandEnvironment: (profile) => expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+            usageFor: (profileId) => {
+              const usage = peekCachedProviderUsage(profileId);
+              return usage
+                ? { windows: usage.windows, credits: usage.credits, exhausted: usage.exhausted }
+                : null;
+            },
+            harness: requestedHarness || (group.harness ?? ''),
+            tier: typeof request.tier === 'string' ? request.tier : null,
+            currentProfileId: typeof request.currentProfileId === 'string' ? request.currentProfileId : null,
+            mode: request.selectionMode === 'auto' ? 'auto' : 'human',
+          });
+          if (!resolved.ok) {
+            return {
+              ok: false,
+              error: resolved.error,
+              ...(resolved.blocked ? { blocked: resolved.blocked } : {}),
+            };
+          }
+          getUsageRelayManager()?.noteProfileUsed(resolved.profile.id);
           return {
             ok: true,
-            profile: {
-              id: profile.id,
-              name: profile.name,
-              ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
-              environmentVariables: expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
-              ...(profile.proxyRoute ? { proxyRoute: profile.proxyRoute } : {}),
-              ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+            selection: {
+              groupId: group.id,
+              harness: resolved.harness,
+              tier: resolved.tier,
+              profile: profileResponse(resolved.profile),
+              reason: resolved.selection.reason,
+              blocked: resolved.selection.blocked,
             },
           };
         }
         return { ok: false, error: 'invalid profile request' };
+      },
+      onProviderUsage(_sessionId, raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+        const observation = raw as Partial<ProviderUsageObservation>;
+        if (typeof observation.profileId !== 'string' || observation.profileId.length === 0) return;
+        if (observation.harness !== 'claude' && observation.harness !== 'codex') return;
+        const profile = profileVaultClient?.profile(observation.profileId);
+        if (!profile) {
+          logger.debug(`[provider-usage] live observation for profile ${observation.profileId.slice(0, 8)} ignored: not in vault`);
+          return;
+        }
+        const entry = observeProviderUsage(
+          {
+            profileId: observation.profileId,
+            harness: observation.harness,
+            usage: observation.usage as ProviderUsageObservation['usage'],
+          },
+          providerUsageContext(),
+          profile.environmentVariables ?? {},
+        );
+        if (entry) {
+          logger.debug(`[provider-usage] live ${entry.harness}:${(entry.profileId ?? '').slice(0, 8)} windows=${entry.windows.length}`);
+          getUsageRelayManager()?.observeLive(entry.profileId ?? observation.profileId);
+        }
       },
       onSessionEvent(sessionId, event) {
         // The fan-out point for the LAN socket: a session forwarding one of its own server-shaped
@@ -3946,6 +5044,13 @@ export async function startDaemon(): Promise<void> {
         lanServer?.broadcast('delivered', { sessionId, localId, delivered });
         if (!delivered) {
           logger.debug(`[DAEMON RUN] LAN user message ${localId} rejected by ${sessionId}`);
+        }
+      },
+      onAgentApiEvent(sessionId, event) {
+        // Live Happy Harness Agent API events are only produced by happy-agent session processes;
+        // the LAN server resolves the session summary and fans out to `/v0/events/stream`.
+        if (sessionId) {
+          lanServer?.broadcastAgentApiEvent(sessionId, event);
         }
       },
       onSessionHello(_sock, msg) {
@@ -4058,11 +5163,114 @@ export async function startDaemon(): Promise<void> {
     let lanDiscovery: LanDiscoveryHandle | null = null;
     let endpointPublisher: EndpointPublisherHandle | null = null;
     let relayEndpoint: LanEndpoint | null = null;
+    // The LAN machine route answers while a client bootstraps without the server. The daemon's
+    // machine record is created later in startup; until then the route says "not ready" (503).
+    let currentMachine: Machine | null = null;
     // The endpoint publisher needs the machine socket, but that client is created later in
     // startup (it depends on a network round trip). Referencing `apiMachine` directly here
     // would hit the temporal dead zone the moment the first tick ran; this indirection is
     // assigned once the client exists.
     let apiMachineRef: ApiMachineClient | null = null;
+
+    // Named relay routes: the relay owns the list, this machine owns the ports. Fetch the list on
+    // startup, whenever the relay connection comes back, and periodically; reconcile
+    // `proxy-routes.json`, ask local services to serve the listeners, and publish the names in
+    // machine metadata so the App's profile picker offers them.
+    const RELAY_ROUTES_REFRESH_MS = 5 * 60_000;
+    const RELAY_ROUTES_RETRY_MS = 30_000;
+    let relayRoutesTimer: ReturnType<typeof setInterval> | null = null;
+    let relayRoutesInFlight = false;
+    let relayRoutesRerun = false;
+    let relayRoutesRerunForce = false;
+    let relayRoutesLastAttemptAt = 0;
+    let relayRoutesLastSuccessAt = 0;
+    let relayRoutesKnown: ReturnType<typeof reconcileLocalRoutes>['routes'] | null = null;
+    let relayRoutesServicesPid: number | null | undefined;
+    let relayRoutesMetadataDirty = false;
+    let relayRoutesServicesSynced = false;
+    const syncRelayRoutes = async (options: { force?: boolean } = {}): Promise<void> => {
+      if (!configuration.relayUrl || credentials.encryption.type !== 'dataKey') return;
+      if (relayRoutesInFlight) {
+        relayRoutesRerun = true;
+        relayRoutesRerunForce = relayRoutesRerunForce || options.force === true;
+        return;
+      }
+      const now = Date.now();
+      const servicesPid = readServicesState()?.pid;
+      const servicesChanged = servicesPid !== undefined && servicesPid !== relayRoutesServicesPid;
+      const needsFetch = options.force
+        || relayRoutesKnown === null
+        || now - relayRoutesLastSuccessAt >= RELAY_ROUTES_REFRESH_MS;
+      const fetchAllowed = options.force
+        || relayRoutesLastAttemptAt === 0
+        || now - relayRoutesLastAttemptAt >= (relayRoutesKnown === null ? RELAY_ROUTES_RETRY_MS : RELAY_ROUTES_REFRESH_MS);
+      const shouldFetch = needsFetch && fetchAllowed;
+      const needsMetadata = relayRoutesMetadataDirty && relayRoutesServicesSynced && apiMachineRef !== null;
+      if (!shouldFetch && !servicesChanged && !needsMetadata) return;
+      relayRoutesInFlight = true;
+      try {
+        let routes = relayRoutesKnown;
+        let routesChanged = false;
+        if (shouldFetch) {
+          relayRoutesLastAttemptAt = Date.now();
+          let names: string[];
+          try {
+            names = await fetchRelayRoutes({
+              relayUrl: configuration.relayUrl,
+              machineKey: credentials.encryption.machineKey,
+            });
+          } catch (error) {
+            logger.debug('[DAEMON RUN] relay routes unavailable:', error);
+            return;
+          }
+          const reconciled = reconcileLocalRoutes(
+            join(configuration.happyHomeDir, 'proxy-routes.json'),
+            names,
+          );
+          routes = reconciled.routes;
+          routesChanged = reconciled.changed;
+          relayRoutesLastSuccessAt = Date.now();
+          relayRoutesKnown = routes;
+          if (routesChanged) {
+            relayRoutesMetadataDirty = true;
+            logger.info(`[DAEMON RUN] relay routes synced: ${routes.map((route) => route.name).join(', ') || '(none)'}`);
+          }
+        }
+        if (routes && (shouldFetch || servicesChanged)) {
+          const applied = await replaceServicesNamedRoutes(routes);
+          if (applied === null) {
+            logger.debug('[DAEMON RUN] Could not sync named routes to local services');
+            relayRoutesServicesPid = null;
+            relayRoutesServicesSynced = false;
+            return;
+          }
+          relayRoutesServicesPid = readServicesState()?.pid ?? null;
+          relayRoutesServicesSynced = true;
+        }
+        if (relayRoutesMetadataDirty && relayRoutesServicesSynced && apiMachineRef) {
+          try {
+            await apiMachineRef.syncStaticMachineMetadata();
+            relayRoutesMetadataDirty = false;
+          } catch (error) {
+            logger.debug('[DAEMON RUN] Could not publish relay routes in machine metadata:', error);
+          }
+        }
+      } catch (error) {
+        logger.debug('[DAEMON RUN] relay routes sync failed:', error);
+      } finally {
+        relayRoutesInFlight = false;
+        if (relayRoutesRerun) {
+          relayRoutesRerun = false;
+          const force = relayRoutesRerunForce;
+          relayRoutesRerunForce = false;
+          void syncRelayRoutes(force ? { force: true } : {});
+        }
+      }
+    };
+    void syncRelayRoutes();
+    relayRoutesTimer = setInterval(() => { void syncRelayRoutes(); }, 30_000);
+    relayRoutesTimer.unref?.();
+
     if (configuration.enableLan) {
       if (credentials.encryption.type !== 'dataKey') {
         // LAN auth is a challenge-response keyed on the machine key, which only dataKey
@@ -4127,6 +5335,42 @@ export async function startDaemon(): Promise<void> {
         };
         const sessionSummaries = (): LanSessionSummary[] => {
           const now = Date.now();
+          const capabilitySnapshot = capabilityRegistry.snapshot();
+          const guiCapabilityAvailable = capabilityRegistry.isAvailable(GUI_CAPABILITY_ID);
+          const capabilityActivationsFor = (summary: LanSessionSummary): CapabilityActivation[] | undefined => {
+            const names = new Set(
+              [summary.happySessionId, summary.serverSessionId, summary.sessionUid, summary.tag]
+                .filter((name): name is string => typeof name === 'string' && name.length > 0),
+            );
+            if (names.size === 0) return undefined;
+            const matches = (record: {
+              happySessionId?: string;
+              wireId?: string;
+              sessionUid?: string;
+              sessionTag?: string;
+            }): boolean => [record.happySessionId, record.wireId, record.sessionUid, record.sessionTag]
+              .some((name) => name !== undefined && names.has(name));
+            for (const tracked of pidToTrackedSession.values()) {
+              if (matches(tracked) && tracked.capabilityActivations !== undefined) {
+                return tracked.capabilityActivations;
+              }
+            }
+            for (const name of names) {
+              const stored = sessions[name];
+              if (stored?.capabilityActivations !== undefined) return stored.capabilityActivations;
+              const stopped = stoppedSessions.get(name);
+              if (stopped?.capabilityActivations !== undefined) return stopped.capabilityActivations;
+            }
+            for (const stored of Object.values(sessions)) {
+              if (stored.capabilityActivations === undefined) continue;
+              if ((stored.sessionUid !== undefined && names.has(stored.sessionUid))
+                || (stored.serverSessionId !== undefined && names.has(stored.serverSessionId))
+                || (stored.sessionTag !== undefined && names.has(stored.sessionTag))) {
+                return stored.capabilityActivations;
+              }
+            }
+            return undefined;
+          };
           // One projection for every row, whichever source it came from. `statusFor` is only the
           // lookup: the rules live in `sessionStatusOf`, so the live list, the persisted roster
           // and a control result cannot drift apart.
@@ -4177,6 +5421,28 @@ export async function startDaemon(): Promise<void> {
               now,
             });
           };
+          /**
+           * Project the desktop requirement from the same hierarchy the reconciler acts on.
+           *
+           * The lifecycle spec is the durable desired state, so an explicit false can move a row
+           * out of the desktop; without a spec value the live record and persisted session answer.
+           */
+          const withDesktopState = (summary: LanSessionSummary): LanSessionSummary => {
+            const spec = specFor(
+              summary.happySessionId ?? summary.serverSessionId ?? summary.sessionUid,
+              summary.tag,
+            );
+            const required = firstDefinedBoolean(
+              spec?.requiresDesktop,
+              summary.desktop?.required,
+            ) === true;
+            if (!required) {
+              if (summary.desktop === undefined && summary.capabilities === undefined) return summary;
+              const { desktop: _drop, capabilities: _dropCapabilities, ...rest } = summary;
+              return rest;
+            }
+            return { ...summary, desktop: { required: true, available: guiCapabilityAvailable } };
+          };
           // The restart timestamp, with the grace readers apply. Expiry is normally removed
           // elsewhere; checking here as well is what keeps the list and a control result from
           // disagreeing during the sweep.
@@ -4207,6 +5473,9 @@ export async function startDaemon(): Promise<void> {
               });
               const wireId = session.wireId ?? session.happySessionId;
               const mirrored = wireId ? lanSessionState.get(wireId) : undefined;
+              const storedDesktop = (wireId ? sessions[wireId] : undefined)
+                ?? (session.happySessionId ? sessions[session.happySessionId] : undefined)
+                ?? (session.sessionUid ? sessions[session.sessionUid] : undefined);
               // A row with no server id, or one whose stable wire address is its uid, is local-first
               // for the reader: the App must key it by uid and, once adopted, read the server id as
               // an attribute rather than moving the row.
@@ -4230,9 +5499,8 @@ export async function startDaemon(): Promise<void> {
               // process that survived a daemon restart is re-registered on a path that has not
               // read the flag back, and the roster must not start claiming it is not a desktop
               // session just because the daemon was restarted.
-              ...((session.requiresDesktop ||
-                (session.happySessionId && sessions[session.happySessionId]?.requiresDesktop))
-                ? { desktop: { required: true, available: sidecarHub?.usable ?? false } }
+              ...(firstDefinedBoolean(session.requiresDesktop, storedDesktop?.requiresDesktop)
+                ? { desktop: { required: true, available: guiCapabilityAvailable } }
                 : {}),
               ...(mirrored?.metadata
                 ? {
@@ -4272,7 +5540,9 @@ export async function startDaemon(): Promise<void> {
           // changes whether a session is alive, not whether it exists — only archiving means that
           // — so the durable store is what this list is of, and the live index above is what says
           // which of them are running. See `mergeSessionRoster` for what a reboot did without it.
-          const roster = mergeSessionRoster(summaries, sessions, archivedSessionIds);
+          const roster = mergeSessionRoster(summaries, sessions, archivedSessionIds, {
+            desktopAvailable: guiCapabilityAvailable,
+          });
           summaries.length = 0;
           summaries.push(...roster.map((summary): LanSessionSummary => {
             // The lineage's public name rides with every row that has a tag, whichever store the
@@ -4321,6 +5591,9 @@ export async function startDaemon(): Promise<void> {
                 startedBy: 'daemon',
                 isAlive: false,
                 restartingSince: at,
+                ...(sessions[id]?.requiresDesktop
+                  ? { desktop: { required: true, available: guiCapabilityAvailable } }
+                  : {}),
                 ...statusFor(id, tag, { restartingSince: at }),
               });
             }
@@ -4345,14 +5618,28 @@ export async function startDaemon(): Promise<void> {
               agent: spec.agent,
               startedBy: 'daemon',
               isAlive: false,
-              ...(spec.requiresDesktop ? { desktop: { required: true, available: sidecarHub?.usable ?? false } } : {}),
+              ...(spec.requiresDesktop ? { desktop: { required: true, available: guiCapabilityAvailable } } : {}),
               ...statusFor(spec.replacesSessionId, spec.tag, {
                 schedulingSince: spec.requestedAt,
                 generation: spec.generation,
               }),
             });
           }
-          return summaries;
+          return summaries.map((summary): LanSessionSummary => {
+            const normalized = withDesktopState(summary);
+            // Publish the capability comparison for every row, including the empty requirement
+            // set. Readers need to tell "this session declares no requirements" from an older
+            // daemon that never sent a capability view — otherwise withdrawing a requirement
+            // would be overridden by stale session metadata.
+            return {
+              ...normalized,
+              capabilities: resolveSessionCapabilityView(
+                requirementsFromLegacyRequiresDesktop(normalized.desktop?.required === true),
+                capabilitySnapshot,
+                capabilityActivationsFor(normalized),
+              ),
+            };
+          });
         };
 
         /**
@@ -4368,9 +5655,10 @@ export async function startDaemon(): Promise<void> {
         // The sidecar control channel. Started here because this block already establishes the
         // daemon's local identity (account key, home directory); the sidecar itself is not tied to
         // the LAN, and this moves out of this block once the client half exists.
+        const sidecarProviderId = guiProviderId(localUid);
         sidecarHub = new SidecarHub({
           socketPath: join(configuration.happyHomeDir, 'sidecar.sock'),
-          expectedUid: typeof process.getuid === 'function' ? process.getuid() : -1,
+          expectedUid: localUid,
           // The client half does not exist yet: a spawn is recorded and refused, never silently
           // dropped, so the protocol can be exercised before sessions can be started through it.
           onSpawn: (request) => {
@@ -4383,6 +5671,13 @@ export async function startDaemon(): Promise<void> {
             if (frame.t === 'exit') {
               // The sidecar was the parent; the daemon still owns the record and its cleanup.
               onChildExited(frame.pid, frame.code, frame.signal);
+            }
+          },
+          onCapabilityProvider: (provider) => {
+            if (provider) {
+              capabilityRegistry.setProvider(provider);
+            } else {
+              capabilityRegistry.removeProvider(sidecarProviderId);
             }
           },
           log: (message) => logger.debug(message),
@@ -4414,12 +5709,38 @@ export async function startDaemon(): Promise<void> {
         });
         federationService = federation;
 
+        const machineKey = credentials.encryption.machineKey;
+        const wrappedMachineKeyBytes = libsodiumEncryptForPublicKey(machineKey, accountPublicKey);
+        const wrappedMachineKeyBlob = new Uint8Array(wrappedMachineKeyBytes.length + 1);
+        wrappedMachineKeyBlob[0] = 0; // version byte, matching api.ts and /lan/history
+        wrappedMachineKeyBlob.set(wrappedMachineKeyBytes, 1);
+        const wrappedMachineDataKey = encodeBase64(wrappedMachineKeyBlob);
+
         const started = await startLanServer({
-            secret: credentials.encryption.machineKey,
+            secret: machineKey,
             machineId,
             accountFingerprint,
+            getMachine: () => {
+              const machine = currentMachine;
+              if (!machine) {
+                return null;
+              }
+              return {
+                dataEncryptionKey: wrappedMachineDataKey,
+                ...(machine.metadata
+                  ? {
+                      metadata: encodeBase64(encrypt(machineKey, 'dataKey', machine.metadata)),
+                      metadataVersion: machine.metadataVersion,
+                    }
+                  : { metadataVersion: machine.metadataVersion }),
+                daemonState: machine.daemonState
+                  ? encodeBase64(encrypt(machineKey, 'dataKey', machine.daemonState))
+                  : null,
+                daemonStateVersion: machine.daemonStateVersion,
+              };
+            },
             port: configuration.lanPort,
-            getSnapshot: () => {
+            getSnapshot: (known?: LanSnapshotKnownVersions) => {
               // The mirror is keyed by the address readers use, which for a local-first session
               // is the uid even after the server names it. Collecting only `happySessionId`
               // made the snapshot prune exactly those rows, so a connecting reader lost the
@@ -4437,16 +5758,22 @@ export async function startDaemon(): Promise<void> {
                   lanSessionState.delete(id);
                   continue;
                 }
-                const { activity, ...stateOnly } = state;
-                frames.push({
-                  event: 'update',
-                  payload: {
-                    id: `lan-${++lanEventCounter}`,
-                    seq: 0,
-                    body: { t: 'update-session', id, ...stateOnly },
-                    createdAt: Date.now(),
-                  },
-                });
+                const { activity } = state;
+                // A reader that told us which versions it already holds gets only what moved.
+                // Nothing left to send means no update frame at all; its activity, when present,
+                // is still delivered as the tiny ephemeral below.
+                const stateToSend = filterLanSnapshotState(state, known?.[id]);
+                if (stateToSend.metadata || stateToSend.agentState) {
+                  frames.push({
+                    event: 'update',
+                    payload: {
+                      id: `lan-${++lanEventCounter}`,
+                      seq: 0,
+                      body: { t: 'update-session', id, ...stateToSend },
+                      createdAt: Date.now(),
+                    },
+                  });
+                }
                 // The activity is an ephemeral on the live channel, so a late reader gets it in
                 // the same shape and the App's existing handler applies it unchanged.
                 if (activity) {
@@ -4473,6 +5800,23 @@ export async function startDaemon(): Promise<void> {
               return frames;
             },
             getSessions: sessionSummaries,
+            getCapabilities: () => capabilityRegistry.snapshot(),
+            cliProxyService,
+            memory: {
+              graph: async () => {
+                const response = await callMemoryService({ type: 'graph' });
+                if (!response) throw new Error('memory service is unavailable');
+                if (response.ok === false) throw new Error(String(response.error ?? 'memory graph failed'));
+                return response.graph;
+              },
+              entityDetail: async (entityId) => {
+                const response = await callMemoryService({ type: 'entity', entityId });
+                if (!response) throw new Error('memory service is unavailable');
+                if (response.ok === false) return undefined;
+                return response.entity;
+              },
+              ...memoryRequestHandlers,
+            },
             getTombstones,
             // Starting a session is a machine operation; the server's RPC is one route to it, not
             // the only one. Same handler, same refusals, whichever channel the App reaches.
@@ -4486,6 +5830,7 @@ export async function startDaemon(): Promise<void> {
             // thing however it was asked for — including every refusal, which is where the rules
             // about archived sessions and sessions with live processes live.
             restartSession,
+            updateSessionRequirements,
             // Control calls that act *inside* a running session, forwarded to its own process over
             // the socket it already holds open. The daemon adds nothing but the routing: it cannot
             // read the parameters, and the handlers are the same ones the server's rpc-call reaches,
@@ -4546,6 +5891,31 @@ export async function startDaemon(): Promise<void> {
                 return { ok: false, error: 'no live session by that id on this machine', reason: 'absent' };
               }
               return requestSessionRpc(target, method, params);
+            },
+            onAgentApiRequest: async ({ sessionId, request }) => {
+              const target = namesOfLiveSession(sessionId).find((name) => isSessionConnected(name));
+              if (!target) {
+                return { ok: false, error: 'no live happy-agent session by that id on this machine', reason: 'absent' };
+              }
+              return requestAgentApi(target, request);
+            },
+            onMachineRpc: async ({ method, params }) => {
+              const client = apiMachineRef;
+              if (!client) {
+                return { ok: false, error: 'machine is not ready' };
+              }
+              try {
+                return { ok: true, result: await client.handleRpc(method, params) };
+              } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+              }
+            },
+            onMachineMetadataUpdate: async (request) => {
+              const client = apiMachineRef;
+              if (!client) {
+                return { result: 'error', message: 'machine is not ready' };
+              }
+              return await client.updateMachineMetadataFromLan(request);
             },
             // The daemon is the only party that knows both what it is running and what is on disk,
             // and the two differ whenever the bundle was rebuilt under it. Read per request, since
@@ -4630,6 +6000,7 @@ export async function startDaemon(): Promise<void> {
                 before: query.before,
                 maxEntries: query.maxEntries,
                 subagent: query.subagent,
+                mainThread: query.mainThread,
               });
               return {
                 tag,
@@ -4890,6 +6261,28 @@ export async function startDaemon(): Promise<void> {
                   machineKey: credentials.encryption.machineKey,
                   happyHomeDir: configuration.happyHomeDir,
                 });
+                const syncProfileCodexProjection = () => {
+                  if (!profileVaultClient) return;
+                  void cliProxyProjection.syncProfileCodexAuths().catch((error) => {
+                    logger.debug('[CLI-PROXY] profile codex projection failed:', error);
+                  });
+                };
+                cliProxyProjection.configureProfileCodexAuths({
+                  getProfileVault: () => {
+                    const vault = profileVaultClient?.snapshot();
+                    return vault ? { profiles: vault.profiles } : null;
+                  },
+                  getCodexAuthContext: (): CliProxyCodexAuthContext | null => {
+                    const context = providerUsageContext();
+                    if (!context.machineKey || !context.accountSigningPublicKey) return null;
+                    return {
+                      happyHomeDir: context.happyHomeDir,
+                      relayUrl: context.relayUrl,
+                      machineKey: context.machineKey,
+                      accountSigningPublicKey: context.accountSigningPublicKey,
+                    };
+                  },
+                });
                 refreshProfileVault = () => {
                   const client = profileVaultClient;
                   if (!client) return;
@@ -4899,9 +6292,13 @@ export async function startDaemon(): Promise<void> {
                         lastProfileVaultVersion = vault.version;
                         logger.debug(`[profile-vault] loaded version=${vault.version} profiles=${vault.profiles.length}`);
                       }
+                      if (vault) applyVaultMemoryRemote(vault);
                     })
-                    .catch((error) => logger.debug('[profile-vault] refresh failed:', error));
+                    .catch((error) => logger.debug('[profile-vault] refresh failed:', error))
+                    .finally(() => syncProfileCodexProjection());
                 };
+                applyVaultMemoryRemote(profileVaultClient.snapshot());
+                syncProfileCodexProjection();
                 refreshProfileVault();
                 profileVaultTimer = setInterval(() => refreshProfileVault?.(), 30_000);
                 (profileVaultTimer as unknown as { unref?: () => void }).unref?.();
@@ -4914,6 +6311,9 @@ export async function startDaemon(): Promise<void> {
               relayUrl: configuration.relayUrl,
               machineKey: credentials.encryption.machineKey,
               lanPort: started.port,
+              // The local services proxy owns the egress lanes now; the daemon control lane
+              // carries directory/App routes only, avoiding slot/replace conflicts.
+              egressLanes: 0,
               // What the relay's directory says about this machine, so an App can list this
               // machine's sessions without asking it, or holding a connection to it. Narrowed to
               // the directory's own fields on this side: see `sessionDirectory`.
@@ -4935,7 +6335,10 @@ export async function startDaemon(): Promise<void> {
               // Republish as soon as the relay is (un)available rather than at the next slow tick.
               onStatus: (connected) => {
                 void endpointPublisher?.tick();
-                if (connected) refreshProfileVault?.();
+                if (connected) {
+                  refreshProfileVault?.();
+                  void syncRelayRoutes({ force: true });
+                }
               },
             });
             relayEndpoint = {
@@ -5149,7 +6552,11 @@ export async function startDaemon(): Promise<void> {
 
     // Populate stoppedSessions runtime map from sessions entries with status 'stopped'.
     // pidToTrackedSession is populated later when sessions reconnect via socket/webhook.
+    // Archived rows are tombstones, not stopped sessions: re-adding them here made a deleted
+    // session reappear in `/list` after every daemon restart even though its lifecycle had
+    // already been committed as archived.
     for (const [id, entry] of Object.entries(sessions)) {
+      if (archivedSessionIds[id]) continue;
       if (entry.status === 'stopped' && entry.directory && entry.sessionTag) {
         stoppedSessions.set(id, {
           startedBy: 'daemon',
@@ -5164,7 +6571,8 @@ export async function startDaemon(): Promise<void> {
           sandbox: entry.sandbox,
           scopeUnit: entry.scopeUnit,
           ...(entry.generation !== undefined ? { generation: entry.generation } : {}),
-          ...(entry.requiresDesktop ? { requiresDesktop: true } : {}),
+          ...(typeof entry.requiresDesktop === 'boolean' ? { requiresDesktop: entry.requiresDesktop } : {}),
+          ...(entry.capabilityActivations !== undefined ? { capabilityActivations: entry.capabilityActivations } : {}),
         });
       }
     }
@@ -5189,6 +6597,8 @@ export async function startDaemon(): Promise<void> {
           agent: entry.agent as any,
           scopeUnit: entry.scopeUnit,
           ...(entry.generation !== undefined ? { generation: entry.generation } : {}),
+          ...(typeof entry.requiresDesktop === 'boolean' ? { requiresDesktop: entry.requiresDesktop } : {}),
+          ...(entry.capabilityActivations !== undefined ? { capabilityActivations: entry.capabilityActivations } : {}),
         });
         stoppedFallbackCount++;
       }
@@ -5199,13 +6609,12 @@ export async function startDaemon(): Promise<void> {
     const syncStoppedToSessions = () => {
       for (const [id, s] of stoppedSessions) {
         const existing = sessions[id];
-        sessions[id] = {
+        sessions[id] = withCapabilityFields({
           // The server's ciphertext for this row is still worth keeping: a session that stopped
           // has not stopped having a name, and a reader that opens the catalog should find it.
           ...existing,
           sessionId: id,
           directory: s.directory ?? existing?.directory ?? '',
-          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
           sessionTag: s.sessionTag ?? existing?.sessionTag ?? '',
           agent: s.agent ?? existing?.agent ?? 'cursor',
           sandbox: (s as any).sandbox ?? existing?.sandbox,
@@ -5218,7 +6627,7 @@ export async function startDaemon(): Promise<void> {
           lastHeartbeat: s.lastHeartbeat ?? existing?.lastHeartbeat,
           // It ran here, so this machine is the one that can answer for it.
           origin: 'daemon',
-        };
+        }, firstDefinedBoolean(s.requiresDesktop, existing?.requiresDesktop), s.capabilityActivations);
       }
     };
 
@@ -5262,7 +6671,7 @@ export async function startDaemon(): Promise<void> {
       for (const [, tracked] of pidToTrackedSession) {
         const id = tracked.happySessionId;
         if (!id || !sessions[id]) continue;
-        sessions[id] = {
+        sessions[id] = withCapabilityFields({
           ...sessions[id],
           directory: tracked.directory ?? sessions[id].directory,
           sessionTag: tracked.sessionTag ?? sessions[id].sessionTag,
@@ -5271,8 +6680,7 @@ export async function startDaemon(): Promise<void> {
           pid: tracked.pid,
           status: 'running',
           lastHeartbeat: tracked.lastHeartbeat ?? sessions[id].lastHeartbeat,
-          ...(tracked.requiresDesktop ? { requiresDesktop: true } : {}),
-        };
+        }, firstDefinedBoolean(tracked.requiresDesktop, sessions[id].requiresDesktop), tracked.capabilityActivations);
       }
       writeDaemonState({
         pid: process.pid,
@@ -5314,6 +6722,8 @@ export async function startDaemon(): Promise<void> {
       httpPort: controlPort,
       startedAt: Date.now(),
       startedWithCliVersion: BUILD_VERSION,
+      profileIdResolution: true,
+      smartProfile: true,
       restartRequired: versionStateOf(BUILD_VERSION, versionArtifacts(), (path) => {
         try {
           return readFileSync(path, 'utf-8');
@@ -5332,6 +6742,7 @@ export async function startDaemon(): Promise<void> {
       metadata: initialMachineMetadata,
       daemonState: initialDaemonState
     });
+    currentMachine = machine;
     logger.debug(`[DAEMON RUN] Machine registered: ${machine.id}`);
 
     // Create realtime machine session.
@@ -5346,6 +6757,27 @@ export async function startDaemon(): Promise<void> {
       deleteSession,
       archiveSession,
       restartSession,
+      updateSessionRequirements,
+      cliProxyService,
+      getProviderUsage: async (request) => {
+        const requested = Array.isArray(request?.profiles) ? request.profiles : [];
+        const manager = getUsageRelayManager();
+        if (manager && requested.length > 0) {
+          await manager.ensureFresh(requested).catch((error) => {
+            logger.debug('[usage-relay] ensure before getProviderUsage failed:', error instanceof Error ? error.message : String(error));
+          });
+        }
+        return await getProviderUsage(request, providerUsageContext());
+      },
+      getUsageActivity: async (request) => {
+        return await getUsageActivity(request, {
+          token: credentials.token,
+          serverUrl: configuration.serverUrl,
+        });
+      },
+      getHarnessSupport: async (request) => {
+        return await getHarnessSupport(request);
+      },
       requestShutdown: () => requestShutdown('happy-app')
     });
 
@@ -5380,7 +6812,11 @@ export async function startDaemon(): Promise<void> {
         const now = Date.now();
         for (const record of changedSessions) {
           const { id, seq, active } = record;
-          const prevSeq = sessions[id]?.lastSeq ?? -1;
+          // A local-first session is stored under its uid, not the server's id, so the sequence
+          // baseline and every row below have to resolve the alias or the wake silently skips
+          // the very sessions that use the local-first startup path.
+          const beforeMerge = resolveSession(id);
+          const prevSeq = (sessions[id] ?? beforeMerge.stored?.session)?.lastSeq ?? -1;
           // The catalog is fed by the same poll: a session created on another machine, or one
           // this daemon has never run, becomes visible to its own readers even while the server
           // and this machine disagree about whether it is active.
@@ -5393,7 +6829,11 @@ export async function startDaemon(): Promise<void> {
           if (!initialPollDone) continue;
           if (seq <= prevSeq) continue;
 
-          const daemonManagedStopped = stoppedSessions.get(id)?.startedBy === 'daemon';
+          const resolved = resolveSession(id);
+          const sessionEntry = resolved.stored?.session ?? sessions[id];
+          const trackedEntry = resolved.tracked?.session;
+          const stoppedEntry = resolved.stopped?.session ?? stoppedSessions.get(id);
+          const daemonManagedStopped = stoppedEntry?.startedBy === 'daemon';
           if (active && !daemonManagedStopped) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for ${id}: server active=true (local process still online or external session)`);
             continue;
@@ -5406,7 +6846,8 @@ export async function startDaemon(): Promise<void> {
           // `created` spec with lifecycle archived and deliberately keeps the row (so it can be
           // resumed), which leaves `archivedSessionIds` empty. Without asking the log here the
           // poll saw the session as merely stopped and respawned it seconds after archiving.
-          const wantedArchived = specFor(id, sessions[id]?.sessionTag)?.lifecycle === 'archived';
+          const sessionSpec = specFor(id, resolved.tag ?? sessionEntry?.sessionTag);
+          const wantedArchived = sessionSpec?.lifecycle === 'archived';
           if (archivedSessionIds[id] || wantedArchived) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for archived session ${id}`);
             continue;
@@ -5418,16 +6859,17 @@ export async function startDaemon(): Promise<void> {
           //    whose socket hasn't reconnected yet after daemon restart.
           // 3. Unix socket connected? (in-memory set, instant) — ground truth once
           //    the old session binary reconnects.
-          const inMemory = Array.from(pidToTrackedSession.values()).some(s => s.happySessionId === id);
-          if (inMemory || isSessionConnected(id)) continue;
-          const stoppedEntry = stoppedSessions.get(id);
+          const inMemory = trackedEntry !== undefined;
+          if (inMemory
+            || isSessionConnected(id)
+            || (resolved.uid !== undefined && isSessionConnected(resolved.uid))
+            || (resolved.serverSessionId !== undefined && isSessionConnected(resolved.serverSessionId))) continue;
           if (stoppedEntry && stoppedEntry.pid > 0 && await isPidRunningAndNotZombie(stoppedEntry.pid)) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for ${id}: PID ${stoppedEntry.pid} still alive (awaiting socket reconnect)`);
             continue;
           }
 
-          const sessionEntry = sessions[id];
-          const directory = sessionEntry?.directory;
+          const directory = sessionEntry?.directory ?? stoppedEntry?.directory;
           if (!directory) continue;
 
           const lastAttempt = lastSpawnAttemptBySessionId[id] ?? 0;
@@ -5436,13 +6878,13 @@ export async function startDaemon(): Promise<void> {
             continue;
           }
 
-          const tag = sessionEntry.sessionTag;
+          const tag = resolved.tag ?? sessionEntry?.sessionTag ?? stoppedEntry?.sessionTag;
           if (!tag) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for session ${id}: no session-specific tag is known`);
             continue;
           }
 
-          const agent = (sessionEntry.agent as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
+          const agent = ((stoppedEntry?.agent ?? sessionEntry?.agent) as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
           // Avoid resumeAfterSeq=0 on first poll (prevSeq=-1, seq=1): tag-respawn often loads an older session.
           const resumeAfterSeq = prevSeq >= 0 ? prevSeq : (seq > 1 ? seq - 1 : undefined);
           logger.debug(
@@ -5450,7 +6892,15 @@ export async function startDaemon(): Promise<void> {
           );
 
           lastSpawnAttemptBySessionId[id] = now;
-          const autoSandbox = sessionEntry.sandbox ?? undefined;
+          const autoSandbox = sessionEntry?.sandbox ?? stoppedEntry?.sandbox ?? undefined;
+          // The desired mode is part of the wake: a session that was moved into the desktop must
+          // not come back as a daemon-domain process. A missing sidecar is a failed attempt, not
+          // a reason to quietly spawn the wrong mode.
+          const autoRequiresDesktop = firstDefinedBoolean(
+            sessionSpec?.requiresDesktop,
+            sessionEntry?.requiresDesktop,
+            stoppedEntry?.requiresDesktop,
+          );
           // Recover the profile the session was last using, the same way a user-initiated restart
           // does. Without it the child starts with the daemon's baseline environment and *no*
           // ANTHROPIC credentials, and an inbox turn that arrives before the next user message is
@@ -5463,19 +6913,26 @@ export async function startDaemon(): Promise<void> {
                 fetchSessionProfileMeta(id, machineId, tag),
                 delay(PROFILE_META_DEADLINE_MS).then(() => null),
               ]),
-              agent,
+              vaultProfileById,
             );
-            await spawnSession({
+            const spawned = await spawnSession({
               directory,
               agent,
               resumeSessionTag: tag,
               resumeAfterSeq,
+              ...(recoveredProfile?.profileId ? { profileId: recoveredProfile.profileId } : {}),
+              ...(recoveredProfile?.smartProfileId !== undefined ? { smartProfileId: recoveredProfile.smartProfileId } : {}),
+              ...(recoveredProfile?.smartProfileTier !== undefined ? { smartProfileTier: recoveredProfile.smartProfileTier } : {}),
               environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
               ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
                 ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
                 : {}),
               sandboxConfig: autoSandbox,
+              ...(autoRequiresDesktop !== undefined ? { requiresDesktop: autoRequiresDesktop } : {}),
             });
+            if (spawned.type === 'error') {
+              logger.debug(`[DAEMON RUN] Auto-respawn failed for session ${id}: ${spawned.errorMessage}`);
+            }
           })().catch((err: unknown) => {
             logger.debug(`[DAEMON RUN] Auto-respawn failed for session ${id}:`, err);
           });
@@ -5611,15 +7068,18 @@ export async function startDaemon(): Promise<void> {
       await new Promise(resolve => setTimeout(resolve, 100));
 
       apiMachine.shutdown();
+      memoryEventsStop?.stop();
+      memoryEventsStop = null;
       await stopSocketServer();
       await stopControlServer();
       // Withdraw the advertisement before the listener goes away, so peers do not keep a
       // stale record pointing at a closed port.
       endpointPublisher?.stop();
-      await localProxy?.stop().catch(() => undefined);
-      localProxy = null;
-      await Promise.all(routeProxies.map((proxy) => proxy.stop().catch(() => undefined)));
-      routeProxies.length = 0;
+      if (proxyRouteSyncTimer) clearInterval(proxyRouteSyncTimer);
+      proxyRouteSyncTimer = null;
+      if (relayRoutesTimer) clearInterval(relayRoutesTimer);
+      relayRoutesTimer = null;
+      clearInterval(cliProxyProviderTimer);
       relayClient?.stop();
       await federationService?.stop().catch(() => undefined);
       federationService = null;

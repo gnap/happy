@@ -18,7 +18,6 @@ import {
 } from '@/codex/modelTiers';
 
 export const DEFAULT_CLAUDE_MODEL = 'anthropic/sonnet-5';
-export const DEFAULT_CODEX_MODEL = 'openai/gpt-6.2-sol';
 export const DEFAULT_GROK_MODEL = 'grok-4.5';
 export const GROK_MODEL_IDS = [
     'grok-4.7',
@@ -56,6 +55,8 @@ type HappyModelRuntime = {
     readonly defaultModelCode: string;
     /** Provider-specific tier resolution, when the runtime's kind alone cannot answer it. */
     readonly resolveModel?: (requested?: string | null) => string;
+    /** The profile spelling before provider normalization, used for context resolution. */
+    readonly contextModelFor?: (requested?: string | null) => string;
 };
 
 function nonEmpty(value: string | undefined | null): string | undefined {
@@ -69,16 +70,62 @@ function claudeTierCode(value: string | null | undefined): string | undefined {
     return CLAUDE_MODEL_OPTIONS.find((option) => option.code.toLowerCase() === normalized.toLowerCase())?.code;
 }
 
+function claudeTierModel(env: NodeJS.ProcessEnv, code: string): string | undefined {
+    if (code === 'sonnet') return nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL);
+    if (code === 'opus') return nonEmpty(env.ANTHROPIC_DEFAULT_OPUS_MODEL);
+    if (code === 'fable') return nonEmpty(env.ANTHROPIC_DEFAULT_FABLE_MODEL);
+    return undefined;
+}
+
+/**
+ * Whether the profile explicitly overrides Claude's model selection.
+ *
+ * Native Claude Code already understands the tier aliases (`sonnet`, `opus`, `fable`) and
+ * resolves them against the signed-in account, so a profile that names no model at all should
+ * pass the selected tier straight through. Profiles that configure a concrete model (for
+ * example an LLM Center or gateway profile) keep their override: an unmapped tier falls back
+ * to that primary model rather than sending an alias the endpoint may not understand.
+ */
+function claudeProfileOverridesModel(env: NodeJS.ProcessEnv): boolean {
+    return Boolean(
+        nonEmpty(env.ANTHROPIC_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_OPUS_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_FABLE_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_HAIKU_MODEL),
+    );
+}
+
+function claudePrimaryModel(env: NodeJS.ProcessEnv): string {
+    const raw = nonEmpty(env.ANTHROPIC_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
+        ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL);
+    if (raw) {
+        const tier = claudeTierCode(raw);
+        if (tier === 'sonnet' || tier === 'opus' || tier === 'fable') {
+            // Profiles may set ANTHROPIC_MODEL to a tier alias (`opus`) while naming the real
+            // model in ANTHROPIC_DEFAULT_<TIER>_MODEL, as Claude Code does. Resolve the alias so
+            // both the provider request and context-window lookup see the concrete model.
+            return claudeTierModel(env, tier) ?? raw;
+        }
+        return raw;
+    }
+    return DEFAULT_CLAUDE_MODEL;
+}
+
 /** Resolve a Claude tier key to the concrete model named by this profile environment. */
 export function claudeModelForEnv(env: NodeJS.ProcessEnv, requested?: string | null): string {
     const code = claudeTierCode(requested) ?? 'default';
-    const primary = nonEmpty(env.ANTHROPIC_MODEL)
-        ?? nonEmpty(env.ANTHROPIC_DEFAULT_MODEL)
-        ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL)
-        ?? DEFAULT_CLAUDE_MODEL;
-    if (code === 'sonnet') return nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL) ?? primary;
-    if (code === 'opus') return nonEmpty(env.ANTHROPIC_DEFAULT_OPUS_MODEL) ?? primary;
-    if (code === 'fable') return nonEmpty(env.ANTHROPIC_DEFAULT_FABLE_MODEL) ?? primary;
+    const primary = claudePrimaryModel(env);
+    if (code === 'sonnet' || code === 'opus' || code === 'fable') {
+        const mapped = claudeTierModel(env, code);
+        if (mapped) return mapped;
+        // No model override in the profile: let Claude Code resolve its own current tier,
+        // instead of pinning every tier to the primary/default Sonnet model.
+        if (!claudeProfileOverridesModel(env)) return code;
+        return primary;
+    }
     return primary;
 }
 
@@ -137,19 +184,30 @@ export function grokModelOptions(defaultModel: string): HappyModelOption[] {
 
 /** Pick the model option key for one message, preserving the session's tier when still valid. */
 export function selectHappyModelCode(
-    runtime: Pick<HappyModelRuntime, 'modelOptions' | 'defaultModelCode'>,
+    runtime: HappyModelRuntime,
     requested?: string | null,
     previousCode?: string | null,
 ): string {
     const matches = (code: string | null | undefined): boolean =>
         !!code && runtime.modelOptions.some((option) => option.code === code);
+    const matchesConcrete = (code: string | null | undefined, wanted: string): boolean => {
+        if (!matches(code)) return false;
+        const resolved = resolveHappyHarnessModel(runtime, code);
+        const contextModel = runtime.contextModelFor?.(code)?.trim() || resolved;
+        return resolved.toLowerCase() === wanted || contextModel.toLowerCase() === wanted;
+    };
     const req = nonEmpty(requested);
     if (req && matches(req)) return req;
     if (req) {
+        const wanted = req.toLowerCase();
         const caseInsensitive = runtime.modelOptions.find(
-            (option) => option.code.toLowerCase() === req.toLowerCase(),
+            (option) => option.code.toLowerCase() === wanted,
         );
         if (caseInsensitive) return caseInsensitive.code;
+        // Official clients select the concrete model ID published by GET /v0/config.
+        if (matchesConcrete(previousCode, wanted)) return previousCode!;
+        const concrete = runtime.modelOptions.find((option) => matchesConcrete(option.code, wanted));
+        if (concrete) return concrete.code;
     }
     if (previousCode && matches(previousCode)) return previousCode;
     if (matches(runtime.defaultModelCode)) return runtime.defaultModelCode;

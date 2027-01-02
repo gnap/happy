@@ -20,4 +20,8 @@ export async function install(options?: DaemonInstallOptions): Promise<void> {
     } else {
         throw new Error(`Daemon installation is not supported on ${process.platform}`);
     }
+    // Bridge + memory live in their own OS service unit, independent of the daemon.
+    const { installServices } = await import('@/services/install');
+    logger.info('Installing Happy local services (bridge + memory)...');
+    await installServices();
 }

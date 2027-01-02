@@ -8,11 +8,27 @@ export const sessionTextEventSchema = z.object({
   t: z.literal('text'),
   text: z.string(),
   thinking: z.boolean().optional(),
+  /**
+   * One streamed block's update channel. Chunks with the same `stream` accumulate into one
+   * assistant row; `reset` replaces what that stream showed so far (a provider retry can rewind
+   * tentative text without erasing earlier committed blocks).
+   */
+  stream: z.string().min(1).optional(),
+  reset: z.boolean().optional(),
 });
+
+/** Optional structured failure details beside a service `Error:` message (Happy Harness today). */
+export const sessionServiceFailureSchema = z.object({
+  kind: z.string().optional(),
+  retryable: z.boolean().optional(),
+  providerId: z.string().optional(),
+  modelId: z.string().optional(),
+}).partial().passthrough();
 
 export const sessionServiceMessageEventSchema = z.object({
   t: z.literal('service'),
   text: z.string(),
+  failure: sessionServiceFailureSchema.optional(),
 });
 
 export const sessionToolCallStartEventSchema = z.object({
@@ -230,6 +246,46 @@ export const sessionSafeguardEventSchema = z.object({
   detail: z.string().optional(),
 });
 
+/**
+ * One durable execution-mode change a turn ran under, so the App can draw the
+ * same configuration notices desktop projects from AgentWire configuration blocks.
+ */
+export const sessionConfigurationChangeSchema = z.object({
+  field: z.enum(['model', 'effort', 'permissions', 'profile', 'provider', 'account', 'speed']),
+  before: z.string().optional(),
+  after: z.string().optional(),
+});
+export type SessionConfigurationChange = z.infer<typeof sessionConfigurationChangeSchema>;
+
+export const sessionConfigurationEventSchema = z.object({
+  t: z.literal('configuration'),
+  changes: z.array(sessionConfigurationChangeSchema).min(1),
+});
+export type SessionConfigurationEvent = z.infer<typeof sessionConfigurationEventSchema>;
+
+/**
+ * One context-compaction attempt. A running row is updated in place by later statuses with the
+ * same `compactionId`, so clients keep one activity line from start to outcome.
+ */
+export const sessionCompactionStatusSchema = z.enum(['running', 'completed', 'cancelled', 'failed']);
+export type SessionCompactionStatus = z.infer<typeof sessionCompactionStatusSchema>;
+
+export const sessionCompactionTriggerSchema = z.enum(['manual', 'automatic']);
+export type SessionCompactionTrigger = z.infer<typeof sessionCompactionTriggerSchema>;
+
+export const sessionCompactionEventSchema = z.object({
+  t: z.literal('compaction'),
+  compactionId: z.string().min(1),
+  status: sessionCompactionStatusSchema,
+  trigger: sessionCompactionTriggerSchema,
+  tokensBefore: z.number().int().nonnegative().optional(),
+  tokensAfter: z.number().int().nonnegative().optional(),
+  failureReason: z.string().optional(),
+  startedAt: z.number().int().nonnegative().optional(),
+  completedAt: z.number().int().nonnegative().optional(),
+});
+export type SessionCompactionEvent = z.infer<typeof sessionCompactionEventSchema>;
+
 export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionTextEventSchema,
   sessionServiceMessageEventSchema,
@@ -245,6 +301,8 @@ export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionPermissionRequestEventSchema,
   sessionGoalStatusEventSchema,
   sessionSafeguardEventSchema,
+  sessionConfigurationEventSchema,
+  sessionCompactionEventSchema,
 ]);
 
 export type SessionEvent = z.infer<typeof sessionEventSchema>;

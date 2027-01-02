@@ -15,7 +15,7 @@
  * Linux only, and only when the switch is on; every other case falls back to the direct spawn.
  */
 
-import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, execFile, execFileSync, type ChildProcess, type StdioOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -146,7 +146,7 @@ export function buildSystemdRunArgs(params: {
  */
 export function spawnHappyCLIInSessionScope(
     args: string[],
-    options: { cwd: string; env: NodeJS.ProcessEnv; unitName: string; slice?: string },
+    options: { cwd: string; env: NodeJS.ProcessEnv; unitName: string; slice?: string; stdio?: StdioOptions },
 ): ChildProcess {
     const { executable, argv } = buildHappyCliCommand(args);
     logger.debug(`[SESSION SCOPE] Spawning ${options.unitName} in ${options.cwd}`);
@@ -157,7 +157,7 @@ export function spawnHappyCLIInSessionScope(
             cwd: options.cwd,
             env: options.env,
             detached: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
+            stdio: options.stdio ?? ['ignore', 'pipe', 'pipe'],
         },
     );
 }

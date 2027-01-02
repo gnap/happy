@@ -19,7 +19,7 @@ import {
     sendFederatedEvent,
     sendFederatedMessage,
 } from './federationClient';
-import type { BridgeState } from './types';
+import { BRIDGE_PROTOCOL_VERSION, type BridgeState } from './types';
 
 export async function runBridge(): Promise<void> {
     mkdirSync(bridgeDir(), { recursive: true });
@@ -50,6 +50,7 @@ export async function runBridge(): Promise<void> {
         socketPath: bridgeSocketPath(),
         startedAt,
         version: BUILD_VERSION,
+        protocol: BRIDGE_PROTOCOL_VERSION,
     };
     writeFileAtomic(bridgeStateFile(), JSON.stringify(state, null, 2));
     logger.info(`[bridge] started pid=${process.pid} port=${port} version=${BUILD_VERSION}`);

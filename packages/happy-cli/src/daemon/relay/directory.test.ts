@@ -27,6 +27,17 @@ describe('directoryRows', () => {
     ]);
   });
 
+  it('carries the desktop requirement and its live availability', () => {
+    expect(directoryRows([full({ desktop: { required: true, available: false } })])).toEqual([
+      {
+        happySessionId: 'session-1',
+        tag: 'tag-1',
+        isAlive: true,
+        desktop: { required: true, available: false },
+      },
+    ]);
+  });
+
   it('keeps origin when the row is an import of the server record', () => {
     expect(directoryRows([full({ origin: 'server' })])).toEqual([
       { happySessionId: 'session-1', tag: 'tag-1', isAlive: true, origin: 'server' },
@@ -82,10 +93,16 @@ describe('directoryRows: the machine projection', () => {
         phase: 'Scheduling',
         generation: 2,
         observedGeneration: 1,
-        observedAt: 1_500,
         reason: 'spawn-pending',
       },
     ]);
+  });
+
+  it('omits the observation timestamp, which moves even while the row says nothing new', () => {
+    const first = directoryRows([full({ phase: 'Running', generation: 2, observedGeneration: 2, observedAt: 1_000 })]);
+    const second = directoryRows([full({ phase: 'Running', generation: 2, observedGeneration: 2, observedAt: 2_000 })]);
+    expect(first).toEqual(second);
+    expect(JSON.stringify(first)).not.toContain('observedAt');
   });
 
   it('leaves the projection off a row that has none, so an older daemon publishes as before', () => {

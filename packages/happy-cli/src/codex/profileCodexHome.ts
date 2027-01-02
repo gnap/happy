@@ -48,7 +48,10 @@ export type ProfileCodexConfig = {
     baseUrl?: string;
     apiKey?: string;
     model?: string;
+    /** Legacy inline login snapshot from before account documents. */
     auth?: ProfileCodexAuth;
+    /** Reference to a shared Codex login document; the token lives on the relay / locally. */
+    authAccountId?: string;
 };
 
 const PROVIDER_ID = 'happy-profile';
@@ -98,6 +101,25 @@ function authAccountId(authJson: string): string | undefined {
 }
 
 /**
+ * An older App build reads `codexConfig.auth.authJson` and forwards it as CODEX_AUTH_JSON. New
+ * profiles keep a non-secret placeholder there for that build's schema, so recover the account id
+ * from the placeholder when the explicit CODEX_AUTH_ACCOUNT_ID variable is absent.
+ */
+function readReferencePlaceholderAccountId(env: Record<string, string | undefined>): string | undefined {
+    const encoded = nonEmpty(env.CODEX_AUTH_JSON);
+    if (!encoded) return undefined;
+    try {
+        const parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as {
+            happyCodexAuthReference?: { accountId?: unknown };
+        };
+        const accountId = parsed?.happyCodexAuthReference?.accountId;
+        return typeof accountId === 'string' && accountId ? accountId : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
  * The login a profile put on the session process, if it carries one.
  *
  * The wire form is base64 so the value survives an environment record unchanged. A malformed value
@@ -120,6 +142,13 @@ function readAuth(env: Record<string, string | undefined>): ProfileCodexAuth | u
 
 /** The endpoint or login a profile put on the session process, if it named any part of one. */
 export function readProfileCodexConfig(env: Record<string, string | undefined>): ProfileCodexConfig | null {
+    const authAccountId = nonEmpty(env.CODEX_AUTH_ACCOUNT_ID) ?? readReferencePlaceholderAccountId(env);
+    if (authAccountId) {
+        return {
+            authAccountId,
+            ...(nonEmpty(env.CODEX_MODEL) ? { model: nonEmpty(env.CODEX_MODEL) } : {}),
+        };
+    }
     const auth = readAuth(env);
     if (auth) {
         // A login is the stronger statement: it is the whole credential file. Leaving a base URL or
@@ -145,6 +174,12 @@ export function profileCodexHomeDir(happyHomeDir: string, sessionKey: string): s
     return join(happyHomeDir, 'codex', safe);
 }
 
+/** The per-account directory that holds a Codex login's canonical `auth.json`. */
+export function codexAuthAccountDir(happyHomeDir: string, accountId: string): string {
+    const key = accountId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'account';
+    return join(happyHomeDir, 'codex', 'auth', key);
+}
+
 /**
  * Where a ChatGPT login's canonical `auth.json` lives: one per account on this machine.
  *
@@ -153,9 +188,8 @@ export function profileCodexHomeDir(happyHomeDir: string, sessionKey: string): s
  */
 export function profileCodexAuthHomeDir(happyHomeDir: string, authJson: string): string {
     const account = authAccountId(authJson);
-    const key = account
-        ? account.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64)
-        : createHash('sha256').update(authJson).digest('hex').slice(0, 16);
+    if (account) return codexAuthAccountDir(happyHomeDir, account);
+    const key = createHash('sha256').update(authJson).digest('hex').slice(0, 16);
     return join(happyHomeDir, 'codex', 'auth', key || 'account');
 }
 
@@ -168,7 +202,7 @@ export function renderProfileCodexToml(config: ProfileCodexConfig): string {
     // A login is complete on its own: no provider may be named, or Codex would use the provider
     // and its env key instead of the auth file. The model is sent per turn, so nothing belongs in
     // the shared file (which two sessions on one account may open at the same time).
-    if (config.auth) {
+    if (config.auth || config.authAccountId) {
         return '';
     }
     const lines: string[] = [];
@@ -326,7 +360,16 @@ export function findCodexHomeForThread(happyHomeDir: string, threadId: string): 
 export function writeProfileCodexHome(happyHomeDir: string, sessionKey: string, config: ProfileCodexConfig): string {
     const homeDir = profileCodexHomeDir(happyHomeDir, sessionKey);
     mkdirSync(homeDir, { recursive: true, mode: 0o700 });
-    if (config.auth) {
+    if (config.authAccountId) {
+        const authHome = codexAuthAccountDir(happyHomeDir, config.authAccountId);
+        mkdirSync(authHome, { recursive: true, mode: 0o700 });
+        const lockPath = join(authHome, 'auth.lock');
+        if (!existsSync(lockPath)) {
+            writeFileSync(lockPath, '', { mode: 0o600 });
+        }
+        linkAuthFile(join(authHome, 'auth.json'), join(homeDir, 'auth.json'));
+        linkAuthFile(lockPath, join(homeDir, 'auth.lock'));
+    } else if (config.auth) {
         const authHome = profileCodexAuthHomeDir(happyHomeDir, config.auth.authJson);
         mkdirSync(authHome, { recursive: true, mode: 0o700 });
         seedAuthFile(authHome, config.auth);

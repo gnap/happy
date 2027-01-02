@@ -30,6 +30,9 @@ import { stopDaemonSession } from './daemon/controlClient'
 import { handleAuthCommand } from './commands/auth'
 import { handleConnectCommand } from './commands/connect'
 import { handleSandboxCommand } from './commands/sandbox'
+import { handleMemoryCommand } from './commands/memory'
+import { handleCliProxyCommand } from './commands/cliProxy'
+import { handleServicesCommand } from './services/cli'
 import { parseResumeAfterSeqValue } from '@/utils/resumeAfterSeq'
 import { spawnHappyCLI } from './utils/spawnHappyCLI'
 import { claudeCliPath } from './claude/claudeLocal'
@@ -90,6 +93,17 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
         console.error(error)
       }
       process.exit(1)
+    }
+    return;
+  } else if (subcommand === 'memory') {
+    try {
+      await handleMemoryCommand(args.slice(1));
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+      if (process.env.DEBUG) {
+        console.error(error);
+      }
+      process.exit(1);
     }
     return;
   } else if (subcommand === 'sandbox') {
@@ -701,8 +715,19 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
 
       try {
         const { restartDaemonSession, spawnDaemonSession } = await import('./daemon/controlClient');
-        let result = await restartDaemonSession(sessionId);
+        let result = await restartDaemonSession(sessionId, { accepted: true });
         if (result.success) {
+          if (result.accepted) {
+            console.log(
+              `Session restart accepted`
+              + `${result.generation !== undefined ? ` (generation ${result.generation})` : ''}`
+              + `${result.phase ? ` — ${result.phase}` : ''}`,
+            );
+            if (result.stage || result.reason) {
+              console.log(`Status: ${[result.stage, result.reason].filter(Boolean).join(' / ')}`);
+            }
+            return;
+          }
           console.log(`Session restarted successfully`);
           if (result.newSessionId && result.newSessionId !== sessionId) {
             console.log(`New session ID: ${result.newSessionId}`);
@@ -896,6 +921,18 @@ ${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('happy doctor c
 `)
     }
     return;
+  } else if (subcommand === 'services') {
+    try {
+      await handleServicesCommand(args.slice(1));
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+      if (process.env.DEBUG) console.error(error);
+      process.exit(1);
+    }
+    return;
+  } else if (subcommand === 'cli-proxy') {
+    await handleCliProxyCommand(args.slice(1));
+    return;
   } else if (subcommand === 'bridge') {
     const bridgeSubcommand = args[1];
     const { readBridgeState, waitForBridgeState, stopBridge, bridgeStatus, bridgePeers, bridgeMessages } = await import('./bridge/control');
@@ -930,6 +967,12 @@ ${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('happy doctor c
       }
       process.exit(0);
     } else if (bridgeSubcommand === 'stop') {
+      const services = (await import('./services/control')).readServicesState();
+      const bridge = readBridgeState();
+      if (services && bridge && services.pid === bridge.pid) {
+        console.error('Bridge is hosted by happy services; use "happy services restart" or "happy services stop" instead.');
+        process.exit(1);
+      }
       const result = await stopBridge();
       if (!result.stopped) {
         console.error(result.error ?? 'Failed to stop bridge');
@@ -1138,6 +1181,9 @@ ${chalk.bold('Usage:')}
   happy acp               Start a generic ACP-compatible agent
   happy connect           Connect AI vendor API keys
   happy sandbox           Configure and manage OS-level sandboxing
+  happy memory            Inspect and debug local project memory
+  happy services          Manage local bridge + memory + proxy + SSH agent services
+  happy cli-proxy         Deploy and manage the optional CLIProxyAPI machine service
   happy notify            Send push notification
   happy daemon            Manage background service that allows
                             to spawn new sessions away from your computer

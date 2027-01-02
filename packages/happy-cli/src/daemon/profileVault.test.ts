@@ -46,6 +46,7 @@ function fixture(home: string) {
         vaultId,
         version: 1,
         sourceSettingsVersion: 42,
+        memoryGitRemote: 'git@ssh.bitbucket.org:gnap/mymemory.git',
         profiles: [{
             id: 'profile-a',
             name: 'Profile A',
@@ -94,6 +95,7 @@ describe('profile vault decryption', () => {
         });
         expect(decrypted.version).toBe(1);
         expect(decrypted.payload.sourceSettingsVersion).toBe(42);
+        expect(decrypted.payload.memoryGitRemote).toBe('git@ssh.bitbucket.org:gnap/mymemory.git');
         expect(decrypted.profiles).toEqual(f.payload.profiles);
     });
 

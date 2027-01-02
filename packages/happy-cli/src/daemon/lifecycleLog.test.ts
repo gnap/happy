@@ -249,4 +249,33 @@ describe('LifecycleLog', () => {
         expect(lines).toHaveLength(2);
         expect(lines.every((line) => JSON.parse(line).rev >= 1)).toBe(true);
     });
+
+    it('carries the desktop requirement as desired state, preserving it when a later entry is silent', () => {
+        // A restart into the desktop must survive the next fact written about the same session
+        // (registration, archive, etc.): the log is what the reconciler replays after a crash.
+        const log = logAt();
+        log.record({ op: 'created', tag: 'a', sessionId: 's1', lifecycle: 'running', generation: 1, requiresDesktop: true });
+        log.record({ op: 'created', tag: 'a', sessionId: 's1', lifecycle: 'running', generation: 2 });
+
+        expect(foldLifecycleSpecs(log.read()).get('a')).toMatchObject({
+            lifecycle: 'running',
+            generation: 2,
+            requiresDesktop: true,
+        });
+    });
+
+    it('lets an explicit false move the session back out of the desktop', () => {
+        const log = logAt();
+        log.record({ op: 'created', tag: 'a', sessionId: 's1', lifecycle: 'running', generation: 1, requiresDesktop: true });
+        log.record({ op: 'created', tag: 'a', sessionId: 's1', lifecycle: 'running', generation: 2, requiresDesktop: false });
+
+        expect(foldLifecycleSpecs(log.read()).get('a')?.requiresDesktop).toBe(false);
+    });
+
+    it('reads an entry whose desktop requirement is not a boolean as torn', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happy-lifecycle-'));
+        const file = join(dir, 'lifecycle.jsonl');
+        writeFileSync(file, '{"rev":1,"at":1,"op":"created","tag":"a","requiresDesktop":"yes"}\n', 'utf8');
+        expect(new LifecycleLog(file).read()).toEqual([]);
+    });
 });

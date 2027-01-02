@@ -433,6 +433,14 @@ export type SessionLogQuery = {
    * matching ones — the anchors still move, so the next read continues rather than repeating.
    */
   subagent?: string;
+  /**
+   * Read the main conversation without any sub-agent streams embedded in the same log.
+   *
+   * Agent API history projects this main thread. A busy sub-agent writes far more entries than
+   * the conversation that started it; counting those entries against the reader's page budget
+   * hides every earlier main-thread run.
+   */
+  mainThread?: boolean;
   maxBytes?: number;
   /**
    * How many entries a page may carry, newest first for a tail read.
@@ -481,9 +489,15 @@ export function readSessionLogPage(query: SessionLogQuery): SessionLogPage {
 
   const before = parseAnchor(query.before);
   if (before !== null || (query.since === undefined && query.before === undefined)) {
-    return readBackwards(dir, names, indices, before, maxBytes, maxEntries, query.subagent);
+    return readBackwards(dir, names, indices, before, maxBytes, maxEntries, query.subagent, query.mainThread === true);
   }
-  return readForwards(dir, names, indices, since, reset, maxBytes, maxEntries, query.subagent);
+  return readForwards(dir, names, indices, since, reset, maxBytes, maxEntries, query.subagent, query.mainThread === true);
+}
+
+function matchesLogThread(entry: SessionLogEntry, subagent: string | undefined, mainThread: boolean): boolean {
+  if (subagent !== undefined) return entry.subagent === subagent;
+  if (mainThread) return entry.subagent === undefined || entry.subagent === null;
+  return true;
 }
 
 function readForwards(
@@ -495,6 +509,7 @@ function readForwards(
   maxBytes: number,
   maxEntries?: number,
   subagent?: string,
+  mainThread = false,
 ): SessionLogPage {
   const firstIndex = indices[0];
   const from = reset || since === null ? firstIndex : since.segment;
@@ -534,7 +549,7 @@ function readForwards(
       // A filtered stream still consumes the entries it does not want: the anchor has to move
       // past them, or the same range is asked for again forever. They cost no page bytes because
       // they are never sent.
-      if (subagent !== undefined && entry.subagent !== subagent) {
+      if (!matchesLogThread(entry, subagent, mainThread)) {
         firstScanned ??= { segment: index, start: line.start };
         lastScanned = { segment: index, end: line.end };
         continue;
@@ -580,6 +595,7 @@ function readBackwards(
   maxBytes: number,
   maxEntries?: number,
   subagent?: string,
+  mainThread = false,
 ): SessionLogPage {
   const lastIndex = indices[indices.length - 1];
   // No boundary means the newest page: start at the end of the last segment.
@@ -612,7 +628,7 @@ function readBackwards(
       }
       // Entries the filter does not want are consumed too — `older` has to walk past them, or a
       // sub-agent stream whose neighbours are dense never reaches its own older entries.
-      if (subagent !== undefined && entry.subagent !== subagent) {
+      if (!matchesLogThread(entry, subagent, mainThread)) {
         firstScanned = { segment: index, byte: line.start };
         continue;
       }

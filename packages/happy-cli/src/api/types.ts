@@ -192,6 +192,14 @@ export const DaemonStateSchema = z.object({
   startedWithCliVersion: z.string().optional(),
   restartRequired: z.boolean().optional(),
   /**
+   * This daemon resolves a spawn/restart/agent profile from its vault by `profileId`, without
+   * needing the App to send the full environment as the only source. Additive capability bit:
+   * older daemons lack it and keep receiving the App's environment fallback.
+   */
+  profileIdResolution: z.boolean().optional(),
+  /** This daemon accepts legacy Smart Profile groups/fields (spawn/restart/message). */
+  smartProfile: z.boolean().optional(),
+  /**
    * Where this machine can be reached on the LAN, published so a client can cache it while
    * the server is healthy and fall back to it when the server is not. Only populated when
    * the LAN API is enabled.
@@ -231,9 +239,16 @@ export const MessageMetaSchema = z.object({
   cursorCompactTurn: z.boolean().optional(), // Internal scheduler: run one interactive cursor-agent /compress turn
   permissionMode: z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'read-only', 'safe-yolo', 'yolo', 'ask', 'force']).optional(), // Permission mode for this message
   model: z.string().nullable().optional(), // Model name for this message (null = reset)
+  /** Canonical provider entry id for this message (for example happy-profile:<id>). */
+  providerId: z.string().nullable().optional(),
+  /** Legacy alias emitted by older App builds; read as a fallback for providerId. */
+  modelProviderId: z.string().nullable().optional(),
+  serviceTier: z.string().nullable().optional(), // Provider service tier for this message
   effort: z.string().nullable().optional(), // Thinking/reasoning effort for this message (null = reset)
   maxMode: z.boolean().optional(), // Cursor max mode for this message (cli-config.json snapshot at spawn)
   environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars (${VAR} expanded at spawn), applied only when profileId changes
+  /** True when environmentVariables is an intentional fallback because the daemon vault cannot answer. */
+  profileEnvFallback: z.boolean().optional(),
   proxyViaRelay: z.boolean().optional(), // Send this profile's traffic through the relay (hop or straight out); absent keeps the current choice
   fallbackModel: z.string().nullable().optional(), // Fallback model for this message (null = reset)
   customSystemPrompt: z.string().nullable().optional(), // Custom system prompt for this message (null = reset)
@@ -241,9 +256,15 @@ export const MessageMetaSchema = z.object({
   allowedTools: z.array(z.string()).nullable().optional(), // Allowed tools for this message (null = reset)
   disallowedTools: z.array(z.string()).nullable().optional(), // Disallowed tools for this message (null = reset)
   profileId: z.string().nullable().optional(), // Env profile id (null = clear). Daemon tracks this to detect changes.
+  smartProfileId: z.string().nullable().optional(), // Smart Profile group selected by the App (null = none)
   appMessageId: z.string().optional(), // App→CLI: carried through for outbox pop echo
   echoedMessageId: z.string().optional(), // CLI→App: outbox entry to remove on pop echo
   displayText: z.string().optional(), // Optional display text
+  failureResolution: z.object({
+    messageId: z.string().min(1),
+    action: z.enum(['retried', 'switched', 'handled']),
+    model: z.string().optional(),
+  }).optional(), // Failure-card action performed by the App, applied to shared metadata
 }).passthrough()
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>
@@ -279,6 +300,11 @@ export const UserMessageSchema = z.object({
       blocks: z.array(z.discriminatedUnion('type', [
         z.object({ type: z.literal('text'), text: z.string() }),
         z.object({ type: z.literal('file'), name: z.string(), size: z.number(), mimeType: z.string(), data: z.string(), width: z.number().optional(), height: z.number().optional() }),
+        z.object({
+          type: z.literal('tool_call_request'),
+          name: z.string().min(1).max(256),
+          arguments: z.record(z.string(), z.unknown()).optional(),
+        }),
       ]))
     }),
   ]),
@@ -322,8 +348,10 @@ export type Metadata = {
    * ACP session config option value (normalized for UI metadata consumers).
    */
   // `code` = protocol value ID, `value` = human label
-  models?: Array<{ code: string; value: string; description?: string | null }>,
+  models?: Array<{ code: string; value: string; description?: string | null; contextTokens?: number }>,
   currentModelCode?: string,
+  currentModelProviderId?: string,
+  currentSmartProfileId?: string | null,
   /** Cursor max mode (cli-config.json); synced from App message meta or CLI flags. */
   currentMaxMode?: boolean,
   operatingModes?: Array<{ code: string; value: string; description?: string | null }>,
@@ -404,8 +432,22 @@ export type Metadata = {
   expectedStatus?: 'online' | 'offline',
   expectedStatusSince?: number,
   flavor?: string
+  /** Per-message failure-card resolutions shared across devices in session metadata. */
+  failureResolutions?: Record<string, {
+    action: 'retried' | 'switched' | 'handled';
+    model?: string;
+    at: number;
+  }>
   /** Active environment profile ID (synced from App message meta, persisted to session metadata). */
   profileId?: string | null
+  /**
+   * Whether this session must run inside the user's desktop session (spawned by Happy Sidecar).
+   *
+   * Published so every reader of the session's metadata knows the requirement even when the
+   * machine's live roster is not reachable; the machine's lifecycle log carries the desired mode
+   * independently so restarts and auto-respawn preserve it.
+   */
+  requiresDesktop?: boolean
   sandbox?: SandboxConfig | null
   dangerouslySkipPermissions?: boolean | null
   /**
@@ -451,6 +493,7 @@ const SESSION_STATIC_METADATA_KEYS = [
   'flavor',
   'sandbox',
   'dangerouslySkipPermissions',
+  'requiresDesktop',
 ] as const;
 
 /**
@@ -464,6 +507,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
   const {
     models,
     currentModelCode,
+    currentModelProviderId,
+    currentSmartProfileId,
     currentMaxMode,
     operatingModes,
     currentOperatingModeCode,
@@ -495,6 +540,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     sandbox,
     profileId,
     dangerouslySkipPermissions,
+    requiresDesktop,
     gitStatus,
     expectedStatus,
     expectedStatusSince,
@@ -503,6 +549,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
   return {
     ...(models !== undefined ? { models } : {}),
     ...(currentModelCode !== undefined ? { currentModelCode } : {}),
+    ...(currentModelProviderId !== undefined ? { currentModelProviderId } : {}),
+    ...(currentSmartProfileId !== undefined ? { currentSmartProfileId } : {}),
     ...(currentMaxMode !== undefined ? { currentMaxMode } : {}),
     ...(operatingModes !== undefined ? { operatingModes } : {}),
     ...(currentOperatingModeCode !== undefined ? { currentOperatingModeCode } : {}),
@@ -535,6 +583,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(flavor !== undefined ? { flavor } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(dangerouslySkipPermissions !== undefined ? { dangerouslySkipPermissions } : {}),
+    ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
     ...(gitStatus !== undefined ? { gitStatus } : {}),
     ...(expectedStatus !== undefined ? { expectedStatus } : {}),
     ...(expectedStatusSince !== undefined ? { expectedStatusSince } : {}),
@@ -559,7 +608,14 @@ export function shouldSyncSessionMetadata(current: Metadata | null, next: Metada
     return true;
   }
 
-  return SESSION_STATIC_METADATA_KEYS.some((key) => current[key] !== next[key]);
+  return SESSION_STATIC_METADATA_KEYS.some((key) => {
+    if (key === 'requiresDesktop') {
+      // Silence from a process that predates the field must not churn metadata updates; an
+      // explicit boolean (including false) is a statement and syncs when it differs.
+      return next.requiresDesktop !== undefined && current.requiresDesktop !== next.requiresDesktop;
+    }
+    return current[key] !== next[key];
+  });
 }
 
 export function buildSyncedSessionMetadata(current: Metadata | null, next: Metadata): Metadata {
@@ -584,6 +640,11 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
     flavor: next.flavor,
     sandbox: next.sandbox,
     dangerouslySkipPermissions: next.dangerouslySkipPermissions,
+    ...(next.requiresDesktop !== undefined
+      ? { requiresDesktop: next.requiresDesktop }
+      : current?.requiresDesktop !== undefined
+        ? { requiresDesktop: current.requiresDesktop }
+        : {}),
     ...(next.expectedStatus !== undefined
       ? {
           expectedStatus: next.expectedStatus,
@@ -675,6 +736,23 @@ export type AgentState = {
    * the id that is displayed rather than by a second, provider-specific key.
    */
   subagents?: SubagentState[]
+  /**
+   * Background work that is not an addressable sub-agent (shell commands, monitors, wakeups).
+   * Matches the App's `AgentStateSchema.backgroundTasks`.
+   */
+  backgroundTasks?: Array<{
+    id: string
+    type: string
+    status: string
+    description: string
+    command?: string
+    agentType?: string
+    server?: string
+    tool?: string
+    name?: string
+    deadlineAt?: number
+    startedAt?: number
+  }>
   /** Latest known status of the session's /goal condition (mirrored from goal_status attachments), so a client can query it without replaying the event stream. */
   activeGoal?: {
     condition: string

@@ -8,6 +8,7 @@ import { run as runRipgrep } from '@/modules/ripgrep/index';
 import { run as runDifftastic } from '@/modules/difftastic/index';
 import { RpcHandlerManager } from '../../api/rpc/RpcHandlerManager';
 import { validatePath } from './pathSecurity';
+import type { CapabilityError } from '@/daemon/machineCapabilities';
 
 const execAsync = promisify(exec);
 
@@ -131,6 +132,17 @@ export interface SpawnSessionOptions {
     /** Start the session in the user's desktop session (Happy Sidecar), not the daemon's domain. */
     requiresDesktop?: boolean;
     token?: string;
+    /**
+     * The selected profile. The daemon resolves it from its vault before starting the process;
+     * `environmentVariables` below is only the fallback for a vault that cannot answer.
+     */
+    profileId?: string | null;
+    /** Smart Profile group selected at spawn; the daemon resolves one concrete member. */
+    smartProfileId?: string | null;
+    /** Semantic model tier requested with the Smart Profile group. */
+    smartProfileTier?: string | null;
+    /** True when `environmentVariables` carries the caller's deliberate profile fallback. */
+    profileEnvFallback?: boolean;
     environmentVariables?: {
         // Anthropic Claude API configuration
         ANTHROPIC_BASE_URL?: string;        // Custom API endpoint (overrides default)
@@ -200,9 +212,21 @@ export type SpawnSessionResult =
         sessionUid?: string;
         generation: number;
         phase: 'Scheduling' | 'Starting';
+        /** Basic row facts, so a reader can create the session without asking for a roster. */
+        directory?: string;
+        agent?: string;
+        machineId?: string;
+        createdAt?: number;
+        homeDir?: string;
+        projectPath?: string;
+        branchName?: string;
+        isWorktree?: boolean;
+        profileId?: string;
+        /** The session content key wrapped to the account, when the machine minted it. */
+        dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
-    | { type: 'error'; errorMessage: string };
+    | { type: 'error'; errorMessage: string; capabilityError?: CapabilityError };
 
 /**
  * Register all RPC handlers with the session

@@ -27,7 +27,30 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
+import { routesReadMessage, verifyRoutesReadProof } from './routes';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
+import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
+import {
+    AccountAuthStore,
+    ACCOUNT_AUTH_DOC_ID_RE,
+    ACCOUNT_AUTH_VAULT_RE,
+    accountAuthReadMessage,
+    isAccountAuthEnvelope,
+    isAccountAuthNamespace,
+    verifyAccountAuthProof,
+    verifyAccountAuthReadProof,
+    type AccountAuthNamespace,
+    type AccountAuthProof,
+} from './accountAuth';
+import {
+    REFRESH_ID_RE,
+    RefreshLeaseStore,
+    USAGE_REFRESH_LEASE_TTL_MS,
+    refreshLeaseAcquireMessage,
+    refreshLeaseReleaseMessage,
+    verifyRefreshLeaseProof,
+    type RefreshLeaseProvider,
+} from './refreshLease';
 
 export const REGISTER_CONTEXT = 'happy-relay-v1.register.';
 
@@ -60,21 +83,58 @@ export type RelayOptions = {
      */
     vaultDir?: string;
     /**
+     * Durable directory for the account-scoped encrypted KV store. Omitted means process-local
+     * storage (tests only); production passes a directory so versions survive relay restarts.
+     */
+    kvDir?: string;
+    /**
+     * Durable directory for account-scoped provider login documents (Codex, Antigravity).
+     * Omitted means process-local storage (tests only).
+     */
+    accountAuthDir?: string;
+    /**
      * Transitional rollout switch: accept unsigned vault reads alongside signed ones.
      * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
      */
     allowUnsignedVaultReads?: boolean;
+    /** How long an App holds a provider refresh lease before another App may take over. */
+    refreshLeaseTtlMs?: number;
 };
 
 export type RelayHandle = { port: number; stop: () => void; daemonCount: () => number };
+
+/**
+ * One streamable HTTP response forwarded over the relay's independent AgentWire path.
+ *
+ * The streaming route is deliberately separate from the full-request/response `http` frame used
+ * by `/r/<tag>/lan/...`: an SSE response stays open for minutes, cannot be buffered into one
+ * base64 body, and needs its own abort and credit window. Legacy routes never touch this type.
+ */
+type PendingStream = {
+    /** Present for `/r/<tag>` streaming responses; hub streaming writes frames instead. */
+    body?: ReadableStream<Uint8Array>;
+    controller?: ReadableStreamDefaultController<Uint8Array> | null;
+    queue: Uint8Array[];
+    queuedBytes: number;
+    started: boolean;
+    ended: boolean;
+    closed: boolean;
+};
 
 /** An HTTP request awaiting its answer. One of the two consumers owns the reply. */
 type Pending = {
     timer: ReturnType<typeof setTimeout>;
     /** The `/r/<tag>/…` path answers by resolving the fetch with a Response. */
     resolve?: (res: Response) => void;
-    /** The hub path answers by sending the daemon's own response object back to its client. */
-    hub?: { client: any; clientId: number };
+    /**
+     * The hub path answers with frames on the client connection.
+     *
+     * `credit` is present for streaming responses: how many more bytes relay may send to this
+     * client before it returns credit. A unary `http` request leaves it undefined.
+     */
+    hub?: { client: any; clientId: number; credit?: number; onClosed?: () => void };
+    /** Streaming responses keep their body open until the daemon ends it. */
+    stream?: PendingStream;
     /** What was asked, so the answer can be reported without the caller having to log anything. */
     request?: { tag: string; method: string; path: string };
 };
@@ -163,7 +223,9 @@ type DirectorySession = {
     phase?: string;
     generation?: number;
     observedGeneration?: number;
-    observedAt?: number;
+    // `observedAt` from a daemon is deliberately not carried: it advances with heartbeats and
+    // with `now` for unknown rows, so it would change the directory etag without changing any
+    // fact a client can act on. Readers get the timestamp from a roster or live update.
     reason?: string;
     /**
      * What the owning machine wants the row to be, when it has stated a want.
@@ -184,6 +246,8 @@ type DirectorySession = {
         attempts?: number;
         blocked?: boolean;
     };
+    /** Whether the session needs the user's desktop session, and whether one is available now. */
+    desktop?: { required: boolean; available: boolean };
 };
 
 /**
@@ -218,9 +282,16 @@ function divergence(entry: unknown): DirectorySession['divergence'] {
     return row;
 }
 
+function desktopState(entry: unknown): DirectorySession['desktop'] {
+    if (!entry || typeof entry !== 'object') return undefined;
+    const value = entry as { required?: unknown; available?: unknown };
+    if (typeof value.required !== 'boolean' || typeof value.available !== 'boolean') return undefined;
+    return { required: value.required, available: value.available };
+}
+
 function directorySession(entry: unknown): DirectorySession | null {
     if (!entry || typeof entry !== 'object') return null;
-    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; observedAt?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown };
+    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown; desktop?: unknown };
     const row: DirectorySession = { isAlive: session.isAlive === true };
     if (typeof session.happySessionId === 'string') row.happySessionId = session.happySessionId;
     if (typeof session.tag === 'string') row.tag = session.tag;
@@ -229,7 +300,7 @@ function directorySession(entry: unknown): DirectorySession | null {
     if (session.origin === 'daemon' || session.origin === 'server') row.origin = session.origin;
     if (typeof session.restartingSince === 'number') row.restartingSince = session.restartingSince;
     if (typeof session.phase === 'string') row.phase = session.phase;
-    for (const key of ['generation', 'observedGeneration', 'observedAt'] as const) {
+    for (const key of ['generation', 'observedGeneration'] as const) {
         const value = session[key];
         if (typeof value === 'number' && Number.isFinite(value)) row[key] = value;
     }
@@ -237,6 +308,8 @@ function directorySession(entry: unknown): DirectorySession | null {
     if (typeof session.desiredLifecycle === 'string') row.desiredLifecycle = session.desiredLifecycle;
     const narrowed = divergence(session.divergence);
     if (narrowed !== undefined) row.divergence = narrowed;
+    const desktop = desktopState(session.desktop);
+    if (desktop !== undefined) row.desktop = desktop;
     return row;
 }
 
@@ -318,6 +391,8 @@ type Daemon = {
     reachable: unknown | null;
     /** Daemon vault public key + machine-key HMAC proof, verified by Apps before wrapping keys. */
     vaultKey: { publicKey: string; proof: string } | null;
+    /** Additive feature names the daemon advertised at registration (e.g. agentwire-sse). */
+    capabilities: string[];
     /**
      * The session roster this daemon last published, narrowed to what the directory is for.
      *
@@ -341,13 +416,15 @@ type Daemon = {
 };
 
 type SocketData =
-    | { kind: 'daemon'; nonce: string; tag: string | null }
+    | { kind: 'daemon'; nonce: string; tag: string | null; lane?: DaemonLane; slot?: number }
     | { kind: 'client'; tag: string; id: number; path: string; ip: string }
     | {
           kind: 'hub';
           ip: string;
-          /** Every stream this client has open, by the id *it* chose: where its frames go. */
+          /** Every websocket stream this client has open, by the id *it* chose: where its frames go. */
           streams: Map<number, { tag: string; daemonId: number }>;
+          /** Every multiplexed HTTP stream this client has open (SSE over the hub connection). */
+          httpStreams: Map<number, { tag: string; daemonId: number }>;
           /**
            * This client reads the directory over HTTP; the hub only tells it when that changed.
            *
@@ -372,6 +449,30 @@ const TAG_RE = /^[0-9a-f]{32}$/;
  */
 const DIRECTORY_BROADCAST_DELAY_MS = 50;
 const HOP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive']);
+const RELAY_FEATURES = ['agentwire-sse', 'agent-api-sse'] as const;
+/** What the hub `/client` connection itself can carry; advertised in its `ok` frame. */
+const HUB_FEATURES = ['hub-http', 'hub-http-stream'] as const;
+
+/** The Happy Harness-only path namespace; legacy `/lan/...` forwarding is untouched. */
+const AGENTWIRE_PATH_PREFIX = '/agentwire/';
+/** Official Happy Harness Agent API event stream path. */
+const AGENT_API_STREAM_PATH = '/v0/events/stream';
+type AgentStreamKind = 'agentwire' | 'agent-api';
+/** Flow-control window for one streamed response; the daemon stops sending past this credit. */
+const AGENTWIRE_STREAM_WINDOW_BYTES = 256 * 1024;
+const AGENTWIRE_STREAM_MAX_CHUNK_BYTES = 128 * 1024;
+const AGENTWIRE_MAX_STREAMS_PER_DAEMON = 32;
+
+function agentStreamKind(path: string): AgentStreamKind | null {
+    const pathname = path.split('?')[0];
+    if (pathname === '/agentwire' || pathname.startsWith(AGENTWIRE_PATH_PREFIX)) return 'agentwire';
+    if (pathname === AGENT_API_STREAM_PATH) return 'agent-api';
+    return null;
+}
+
+function agentStreamFeature(kind: AgentStreamKind): typeof RELAY_FEATURES[number] {
+    return kind === 'agentwire' ? 'agentwire-sse' : 'agent-api-sse';
+}
 
 /**
  * Limits for the raw pipes a daemon can open through this relay.
@@ -396,6 +497,38 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const rate = options.ratePerMinute ?? 600;
     const daemons = new Map<string, Daemon>();
     const vaults = new VaultStore(options.vaultDir);
+    const kvs = new KvStore(options.kvDir);
+    const accountAuthDocs = new AccountAuthStore(options.accountAuthDir);
+    const refreshLeases = new RefreshLeaseStore(options.refreshLeaseTtlMs);
+
+    const isRegisteredDaemonTag = (tag: string): boolean => {
+        for (const daemon of daemons.values()) {
+            if (daemon.tag === tag) return true;
+        }
+        return false;
+    };
+
+    /** Verify `x-happy-daemon-pub/at/sig` over `message` for a currently registered daemon. */
+    const verifyDaemonRequest = (req: Request, message: string, now: number): string | null => {
+        const daemonPub = req.headers.get('x-happy-daemon-pub');
+        const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+        const daemonSig = req.headers.get('x-happy-daemon-sig');
+        if (!daemonPub || !daemonSig || !Number.isFinite(daemonAt)) return null;
+        try {
+            const pub = Buffer.from(daemonPub, 'base64');
+            const tag = tagOfPublicKey(pub);
+            if (!isRegisteredDaemonTag(tag)) return null;
+            const ok = nacl.sign.detached.verify(
+                new TextEncoder().encode(message),
+                Buffer.from(daemonSig, 'base64'),
+                pub,
+            );
+            if (!ok || Math.abs(now - daemonAt) > 60_000) return null;
+            return tag;
+        } catch {
+            return null;
+        }
+    };
     /**
      * Route name -> hop. Parsed once at startup: a route that cannot be parsed is refused here,
      * loudly, rather than turning every request through it into a runtime failure.
@@ -450,19 +583,55 @@ export function startRelay(options: RelayOptions): RelayHandle {
      * `x-happy-client-version` rides every LAN request for observation only, and the relay answers
      * the preflight itself: omitting it here fails the whole relayed channel on desktop even when
      * the daemon behind it would allow the header. A header that is never required must still be
-     * allowed.
+     * allowed. `if-none-match` is the directory revalidation: the App sends it once it holds an
+     * etag, and a preflight that does not name it turns every revalidation into `Load failed` —
+     * the client then runs on a directory it can never refresh.
      */
     const CORS = {
         'access-control-allow-origin': '*',
         'access-control-allow-headers':
-            'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature,'
-            + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig',
-        'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
+            'authorization,content-type,last-event-id,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature,'
+            + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig,'
+            + 'if-none-match',
+        'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+        'access-control-expose-headers': 'etag',
         'access-control-max-age': '600',
     };
 
     const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...CORS } });
+
+    const forwardedRequestHeaders = (req: Request): Record<string, string> => {
+        const headers: Record<string, string> = {};
+        req.headers.forEach((v, k) => {
+            if (!HOP_HEADERS.has(k)) headers[k] = v;
+        });
+        // The path the caller actually used, before this relay stripped the `/r/<tag>` prefix.
+        // A proof an older App signed covers that path — it cannot cover the stripped one, which
+        // it never saw — and this relay is the only party that knows it. The daemon falls back to
+        // it when the newer, path-independent proof does not verify.
+        headers['x-happy-forwarded-path'] = new URL(req.url, 'http://relay.invalid').pathname;
+        return headers;
+    };
+
+    const agentWireResponseHeaders = (rawHeaders: unknown): Headers => {
+        const headers = new Headers();
+        if (rawHeaders && typeof rawHeaders === 'object') {
+            for (const [key, value] of Object.entries(rawHeaders as Record<string, unknown>)) {
+                if (typeof value !== 'string') continue;
+                try { headers.set(key, value); } catch { /* skip invalid daemon header names */ }
+            }
+        }
+        headers.set('access-control-allow-origin', '*');
+        headers.delete('content-length');
+        headers.delete('content-encoding');
+        headers.delete('transfer-encoding');
+        headers.delete('connection');
+        // Keep SSE chunks moving through common reverse proxies even if the daemon omitted it.
+        if (!headers.has('cache-control')) headers.set('cache-control', 'no-cache, no-transform');
+        if (!headers.has('x-accel-buffering')) headers.set('x-accel-buffering', 'no');
+        return headers;
+    };
 
     const server = Bun.serve<SocketData>({
         port: options.port,
@@ -484,7 +653,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
             }
 
             if (url.pathname === '/health') {
-                return json(200, { ok: true, daemons: daemons.size });
+                return json(200, { ok: true, daemons: daemons.size, features: [...RELAY_FEATURES, ...HUB_FEATURES] });
             }
             /**
              * The directory, as a plain resource.
@@ -511,6 +680,39 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     return new Response(null, { status: 304, headers });
                 }
                 return new Response(req.method === 'HEAD' ? null : snapshot.body, { status: 200, headers });
+            }
+            if (url.pathname === '/routes') {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method' });
+                const now = Date.now();
+                let authorized = false;
+                const accountPub = req.headers.get('x-happy-account-pub');
+                const accountAt = Number(req.headers.get('x-happy-account-at'));
+                const accountSig = req.headers.get('x-happy-account-sig');
+                if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                    try {
+                        authorized = verifyRoutesReadProof({
+                            at: accountAt,
+                            publicKey: Buffer.from(accountPub, 'base64'),
+                            signature: Buffer.from(accountSig, 'base64'),
+                            now,
+                        });
+                    } catch {
+                        authorized = false;
+                    }
+                }
+                if (!authorized) {
+                    const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+                    if (Number.isFinite(daemonAt)) {
+                        authorized = verifyDaemonRequest(req, routesReadMessage(daemonAt), now) !== null;
+                    }
+                }
+                if (!authorized) return json(401, { error: 'unauthorized' });
+                const names = [...routes.keys()].sort();
+                return new Response(req.method === 'HEAD' ? null : JSON.stringify({ routes: names }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json', ...CORS },
+                });
             }
             const vaultMatch = url.pathname.match(/^\/vault\/([^/]+)$/);
             if (vaultMatch) {
@@ -642,10 +844,332 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 }
                 return json(200, { version: stored.version });
             }
+            const accountAuthGenericMatch = url.pathname.match(/^\/account-auth\/([^/]+)\/([^/]+)\/([^/]+)$/);
+            const legacyCodexAuthMatch = accountAuthGenericMatch
+                ? null
+                : url.pathname.match(/^\/codex-auth\/([^/]+)\/([^/]+)$/);
+            let accountAuthNamespace: AccountAuthNamespace | null = null;
+            let accountAuthVaultId = '';
+            let accountAuthDocId = '';
+            if (accountAuthGenericMatch) {
+                if (!isAccountAuthNamespace(accountAuthGenericMatch[1])) {
+                    return json(404, { error: 'not found' });
+                }
+                accountAuthNamespace = accountAuthGenericMatch[1];
+                accountAuthVaultId = accountAuthGenericMatch[2]!;
+                accountAuthDocId = accountAuthGenericMatch[3]!;
+            } else if (legacyCodexAuthMatch) {
+                accountAuthNamespace = 'codex';
+                accountAuthVaultId = legacyCodexAuthMatch[1]!;
+                accountAuthDocId = legacyCodexAuthMatch[2]!;
+            }
+            if (accountAuthNamespace) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const namespace = accountAuthNamespace;
+                const vaultId = accountAuthVaultId;
+                const docId = accountAuthDocId;
+                if (!ACCOUNT_AUTH_VAULT_RE.test(vaultId) || !ACCOUNT_AUTH_DOC_ID_RE.test(docId)) {
+                    return json(404, { error: 'not found' });
+                }
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    let authorized = false;
+                    let requesterTag: string | null = null;
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    const now = Date.now();
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            authorized = vaultIdOf(pub) === vaultId && verifyAccountAuthReadProof({
+                                namespace,
+                                vaultId,
+                                docId,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                                now,
+                            });
+                        } catch { /* unauthorized */ }
+                    }
+                    if (!authorized) {
+                        requesterTag = verifyDaemonRequest(
+                            req,
+                            accountAuthReadMessage(namespace, vaultId, docId, Number(req.headers.get('x-happy-daemon-at'))),
+                            now,
+                        );
+                        authorized = requesterTag !== null;
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    let stored;
+                    try {
+                        stored = accountAuthDocs.get(namespace, vaultId, docId);
+                    } catch (error) {
+                        console.error(`[account-auth] get failed: ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'account-auth-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-doc' });
+                    if (requesterTag && !stored.envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === requesterTag)) {
+                        return json(403, { error: 'not-a-recipient' });
+                    }
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                const envelope = body?.envelope;
+                const proof = body?.proof;
+                if (!isAccountAuthEnvelope(envelope)
+                    || envelope.vaultId !== vaultId
+                    || envelope.docId !== docId
+                    || envelope.version !== expectedVersion + 1
+                    || !proof || typeof proof !== 'object'
+                    || typeof proof.publicKey !== 'string'
+                    || typeof proof.signature !== 'string') {
+                    return json(400, { error: 'bad-account-auth-body' });
+                }
+                const writer = proof as Partial<AccountAuthProof> & { publicKey: string; signature: string };
+                let authorized = false;
+                let storedProof: AccountAuthProof | null = null;
+                try {
+                    const pub = Buffer.from(writer.publicKey, 'base64');
+                    const sig = Buffer.from(writer.signature, 'base64');
+                    if (writer.kind === 'account') {
+                        authorized = vaultIdOf(pub) === vaultId && verifyAccountAuthProof(namespace, envelope, pub, sig);
+                        storedProof = { kind: 'account', publicKey: writer.publicKey, signature: writer.signature };
+                    } else if (writer.kind === 'daemon') {
+                        const tag = tagOfPublicKey(pub);
+                        authorized = (typeof writer.tag !== 'string' || writer.tag === tag)
+                            && isRegisteredDaemonTag(tag)
+                            && envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === tag)
+                            && verifyAccountAuthProof(namespace, envelope, pub, sig);
+                        storedProof = {
+                            kind: 'daemon',
+                            tag,
+                            publicKey: writer.publicKey,
+                            signature: writer.signature,
+                        };
+                    }
+                } catch { /* malformed proof is unauthorized */ }
+                if (!authorized || !storedProof) return json(403, { error: 'bad-proof' });
+                let stored;
+                try {
+                    stored = accountAuthDocs.put(namespace, vaultId, docId, expectedVersion, envelope, storedProof);
+                } catch (error) {
+                    console.error(`[account-auth] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'account-auth-store' });
+                }
+                if (!stored) {
+                    const current = accountAuthDocs.get(namespace, vaultId, docId);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        ...(current ? { envelope: current.envelope, proof: current.proof } : {}),
+                    });
+                }
+                return json(200, { version: stored.version });
+            }
+            if (url.pathname === '/oauth/refresh/lease' || url.pathname === '/oauth/refresh/release') {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                if (req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
+                const provider = typeof body?.provider === 'string' ? body.provider : '';
+                const refreshId = typeof body?.refreshId === 'string' ? body.refreshId : '';
+                const leaseId = typeof body?.leaseId === 'string' ? body.leaseId : '';
+                if (
+                    !KV_VAULT_RE.test(vaultId)
+                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex' && provider !== 'usage')
+                    || !REFRESH_ID_RE.test(refreshId)
+                    || !REFRESH_ID_RE.test(leaseId)
+                ) {
+                    return json(400, { error: 'bad-request' });
+                }
+                const accountPub = req.headers.get('x-happy-account-pub');
+                const accountAt = Number(req.headers.get('x-happy-account-at'));
+                const accountSig = req.headers.get('x-happy-account-sig');
+                const now = Date.now();
+                let authorized = false;
+                if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                    try {
+                        const pub = Buffer.from(accountPub, 'base64');
+                        const message = url.pathname.endsWith('/acquire') || url.pathname === '/oauth/refresh/lease'
+                            ? refreshLeaseAcquireMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: accountAt })
+                            : refreshLeaseReleaseMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: accountAt });
+                        authorized = vaultIdOf(pub) === vaultId && verifyRefreshLeaseProof({
+                            message,
+                            publicKey: pub,
+                            signature: Buffer.from(accountSig, 'base64'),
+                            at: accountAt,
+                            now,
+                        });
+                    } catch { /* malformed auth headers are unauthorized */ }
+                }
+                // Codex refreshes are coordinated by daemons, which hold the machine key and
+                // never the account signing key. Accept a registered daemon's signature for the
+                // codex provider; the lease id is derived from the account's wrapped DEK, which
+                // only holders of the login document know.
+                if (!authorized && (provider === 'codex' || provider === 'usage')) {
+                    const daemonPub = req.headers.get('x-happy-daemon-pub');
+                    const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+                    const daemonSig = req.headers.get('x-happy-daemon-sig');
+                    if (daemonPub && daemonSig && Number.isFinite(daemonAt)) {
+                        try {
+                            const pub = Buffer.from(daemonPub, 'base64');
+                            const message = url.pathname === '/oauth/refresh/lease'
+                                ? refreshLeaseAcquireMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: daemonAt })
+                                : refreshLeaseReleaseMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: daemonAt });
+                            authorized = isRegisteredDaemonTag(tagOfPublicKey(pub)) && verifyRefreshLeaseProof({
+                                message,
+                                publicKey: pub,
+                                signature: Buffer.from(daemonSig, 'base64'),
+                                at: daemonAt,
+                                now,
+                            });
+                        } catch { /* malformed daemon auth is unauthorized */ }
+                    }
+                }
+                if (!authorized) return json(401, { error: 'unauthorized' });
+                const target = { vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId };
+                if (url.pathname === '/oauth/refresh/lease') {
+                    const result = refreshLeases.acquire(
+                        target,
+                        now,
+                        provider === 'usage' ? USAGE_REFRESH_LEASE_TTL_MS : undefined,
+                    );
+                    if (!result.granted) return json(409, { error: 'lease-held', expiresAt: result.expiresAt });
+                    return json(200, { leaseId, expiresAt: result.expiresAt });
+                }
+                const released = refreshLeases.release(target, now);
+                return json(200, { released });
+            }
+            const kvMatch = url.pathname.match(/^\/kv\/([^/]+)\/([^/]+)$/);
+            if (kvMatch) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const vaultId = kvMatch[1];
+                const key = kvMatch[2];
+                if (!KV_VAULT_RE.test(vaultId) || !KV_KEY_RE.test(key)) return json(404, { error: 'not found' });
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    let authorized = false;
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            if (vaultIdOf(pub) === vaultId && verifyKvReadProof({
+                                vaultId,
+                                key,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                            })) {
+                                authorized = true;
+                            }
+                        } catch { /* malformed auth headers are just unauthorized */ }
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    let stored;
+                    try {
+                        stored = kvs.get(vaultId, key);
+                    } catch (error) {
+                        console.error(`[kv] ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'kv-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-key' });
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
+                    return json(405, { error: 'method' });
+                }
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                if (typeof body?.accountPublicKey !== 'string' || typeof body?.proof !== 'string' || !isKvEnvelope(body?.envelope)) {
+                    return json(400, { error: 'bad-kv-body' });
+                }
+                let accountPublicKey: Uint8Array;
+                let signature: Uint8Array;
+                try {
+                    accountPublicKey = Buffer.from(body.accountPublicKey, 'base64');
+                    signature = Buffer.from(body.proof, 'base64');
+                } catch {
+                    return json(400, { error: 'bad-base64' });
+                }
+                if (vaultIdOf(accountPublicKey) !== vaultId) return json(403, { error: 'vault-id-mismatch' });
+                const envelope = body.envelope;
+                if (envelope.vaultId !== vaultId || envelope.key !== key) return json(400, { error: 'kv-key-mismatch' });
+                if (envelope.version !== expectedVersion + 1) return json(400, { error: 'bad-version' });
+                if (req.method === 'DELETE' && envelope.deleted !== true) return json(400, { error: 'delete-needs-tombstone' });
+                if (!verifyKvProof(envelope, accountPublicKey, signature)) {
+                    return json(403, { error: 'bad-proof' });
+                }
+                let stored;
+                try {
+                    stored = kvs.put(vaultId, key, expectedVersion, envelope, body.proof);
+                } catch (error) {
+                    console.error(`[kv] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'kv-store' });
+                }
+                if (!stored) {
+                    const current = kvs.get(vaultId, key);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        envelope: current?.envelope ?? null,
+                        ...(current ? { proof: current.proof } : {}),
+                    });
+                }
+                const kvUpdated = JSON.stringify({ t: 'kv-updated' });
+                for (const client of hubClients) {
+                    try {
+                        client.send(kvUpdated);
+                    } catch {
+                        // A dying client is cleaned up by its close handler.
+                    }
+                }
+                return json(200, { version: stored.version });
+            }
             if (url.pathname === '/client') {
                 if (limited(ip)) return json(429, { error: 'rate' });
                 const directory = url.searchParams.get('dir') === 'http' ? 'http' as const : undefined;
-                const ok = srv.upgrade(req, { data: { kind: 'hub', ip, streams: new Map(), directory } as SocketData });
+                const ok = srv.upgrade(req, { data: { kind: 'hub', ip, streams: new Map(), httpStreams: new Map(), directory } as SocketData });
                 return ok ? undefined : json(400, { error: 'upgrade' });
             }
             if (url.pathname === '/daemon') {
@@ -665,20 +1189,87 @@ export function startRelay(options: RelayOptions): RelayHandle {
             if (!daemon) return json(502, { error: 'offline' });
 
             if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+                // The Agent API / AgentWire streams are SSE-only; legacy socket proxying stays on `/lan/...`.
+                const upgradeStreamKind = agentStreamKind(rest);
+                if (upgradeStreamKind === 'agentwire') return json(426, { error: 'agentwire-sse-only' });
+                if (upgradeStreamKind === 'agent-api') return json(426, { error: 'agent-api-sse-only' });
                 const ok = srv.upgrade(req, { data: { kind: 'client', tag, id: 0, path: rest, ip } as SocketData });
                 return ok ? undefined : json(400, { error: 'upgrade' });
             }
 
+            const streamKind = agentStreamKind(rest);
+            if (streamKind) {
+                // Capability negotiation is explicit: an older daemon that did not advertise the
+                // streaming feature gets a clean unsupported answer instead of the legacy buffered
+                // path, which would sit until its 12s/15s timeout and never deliver SSE chunks.
+                const streamFeature = agentStreamFeature(streamKind);
+                if (!daemon.capabilities.includes(streamFeature)) {
+                    return json(501, { error: `${streamFeature}-unsupported` });
+                }
+                const activeStreams = [...daemon.pending.values()].filter((pending) => pending.stream && !pending.stream.closed).length;
+                if (activeStreams >= AGENTWIRE_MAX_STREAMS_PER_DAEMON) {
+                    return json(429, { error: 'too-many-streams' });
+                }
+                // Bun's default HTTP idle timeout is 10s, shorter than the SSE keepalive (15s).
+                // Disable it for this long-lived response only; legacy routes keep the default.
+                try {
+                    (srv as unknown as { timeout?: (request: Request, seconds: number) => void }).timeout?.(req, 0);
+                } catch { /* older Bun runtime; the daemon keepalive still applies */ }
+                const bodyBuf = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
+                const headers = forwardedRequestHeaders(req);
+                const id = daemon.nextId++;
+                return new Promise<Response>((resolve) => {
+                    const state: PendingStream = {
+                        body: null as unknown as ReadableStream<Uint8Array>,
+                        controller: null,
+                        queue: [],
+                        queuedBytes: 0,
+                        started: false,
+                        ended: false,
+                        closed: false,
+                    };
+                    state.body = new ReadableStream<Uint8Array>({
+                        start(controller) {
+                            state.controller = controller;
+                        },
+                        pull() {
+                            const pending = daemon.pending.get(id);
+                            if (pending?.stream) flushAgentWireStream(daemon, id, pending);
+                        },
+                        cancel(reason) {
+                            abortAgentWireStream(daemon, id, `client_cancel:${String(reason ?? '')}`);
+                        },
+                    }, { highWaterMark: AGENTWIRE_STREAM_WINDOW_BYTES, size: (chunk) => chunk?.byteLength ?? 0 });
+                    const timer = setTimeout(() => {
+                        if (!daemon.pending.delete(id)) return;
+                        state.closed = true;
+                        state.queue.length = 0;
+                        state.queuedBytes = 0;
+                        resolve(json(504, { error: 'timeout' }));
+                        try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id, reason: 'headers timeout' })); } catch { /* gone */ }
+                        try { state.controller?.close(); } catch { /* gone */ }
+                    }, httpTimeout);
+                    daemon.pending.set(id, { resolve, timer, stream: state, request: { tag, method: req.method, path: rest } });
+                    req.signal.addEventListener('abort', () => {
+                        abortAgentWireStream(daemon, id, 'client_aborted');
+                    }, { once: true });
+                    try {
+                        daemon.ws.send(JSON.stringify({
+                            t: 'shttp-open', id, method: req.method, path: rest, headers, ip,
+                            body: bodyBuf ? Buffer.from(bodyBuf).toString('base64') : null,
+                            credit: AGENTWIRE_STREAM_WINDOW_BYTES,
+                        }));
+                    } catch {
+                        clearTimeout(timer);
+                        daemon.pending.delete(id);
+                        state.closed = true;
+                        resolve(json(502, { error: 'offline' }));
+                    }
+                });
+            }
+
             const bodyBuf = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
-            const headers: Record<string, string> = {};
-            req.headers.forEach((v, k) => {
-                if (!HOP_HEADERS.has(k)) headers[k] = v;
-            });
-            // The path the caller actually used, before this relay stripped the `/r/<tag>` prefix.
-            // A proof an older App signed covers that path — it cannot cover the stripped one, which
-            // it never saw — and this relay is the only party that knows it. The daemon falls back to
-            // it when the newer, path-independent proof does not verify.
-            headers['x-happy-forwarded-path'] = new URL(req.url, 'http://relay.invalid').pathname;
+            const headers = forwardedRequestHeaders(req);
             const id = daemon.nextId++;
             return new Promise<Response>((resolve) => {
                 const timer = setTimeout(() => {
@@ -720,9 +1311,9 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         // The etag is the whole handshake: the client fetches the directory over
                         // HTTP and needs neither a copy here nor a reason to fetch one it already
                         // has.
-                        ws.send(JSON.stringify({ t: 'ok', etag: snapshot.etag }));
+                        ws.send(JSON.stringify({ t: 'ok', etag: snapshot.etag, features: [...HUB_FEATURES] }));
                     } else {
-                        ws.send(JSON.stringify({ t: 'ok', machines: snapshot.machines, etag: snapshot.etag }));
+                        ws.send(JSON.stringify({ t: 'ok', machines: snapshot.machines, etag: snapshot.etag, features: [...HUB_FEATURES] }));
                     }
                     return;
                 }
@@ -781,7 +1372,12 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         && typeof msg.vaultKeyProof === 'string' && msg.vaultKeyProof.length > 0 && msg.vaultKeyProof.length <= 256
                         ? { publicKey: msg.vaultKey, proof: msg.vaultKeyProof }
                         : null;
-                    const daemon: Daemon = { tag, lane, ws, pending: new Map(), clients: new Map(), hub: new Map(), sessions: [], reachable: null, vaultKey, egress: new Map(), nextId: 1 };
+                    const capabilities = Array.isArray(msg.capabilities)
+                        ? msg.capabilities
+                            .filter((value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 64)
+                            .slice(0, 16)
+                        : [];
+                    const daemon: Daemon = { tag, lane, ws, pending: new Map(), clients: new Map(), hub: new Map(), sessions: [], reachable: null, vaultKey, capabilities, egress: new Map(), nextId: 1 };
                     daemons.set(key, daemon);
                     data.tag = tag;
                     data.lane = lane;
@@ -793,7 +1389,9 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     // `features` is how a daemon learns what this relay can answer. A daemon that
                     // sees "ping" may use the heartbeat; one that sees "egress-lane" may keep its
                     // data plane off the socket that carries the directory. Both stay additive.
-                    const features = lane === 'control' ? ['ping', 'egress-lane', 'egress-pool'] : ['ping'];
+                    const features = lane === 'control'
+                        ? ['ping', 'egress-lane', 'egress-pool', ...RELAY_FEATURES]
+                        : ['ping'];
                     ws.send(JSON.stringify({ t: 'ok', tag, lane, features }));
                     if (lane === 'control') {
                         // Names only. A machine needs to know which routes exist so it can offer
@@ -808,7 +1406,128 @@ export function startRelay(options: RelayOptions): RelayHandle {
 
                 const daemon = daemons.get(daemonKey(data.tag, (data.lane as DaemonLane) ?? 'control', Number(data.slot) || 0));
                 if (!daemon || daemon.ws !== ws) return;
-                if (msg.t === 'http-res') {
+                if (msg.t === 'shttp-head') {
+                    const id = Number(msg.id);
+                    const p = daemon.pending.get(id);
+                    const state = p?.stream;
+                    if (!p || !state || state.closed || state.started) return;
+                    clearTimeout(p.timer);
+                    const status = Number.isInteger(Number(msg.status)) && Number(msg.status) >= 200 && Number(msg.status) <= 599
+                        ? Number(msg.status)
+                        : 502;
+                    const headers = agentWireResponseHeaders(msg.headers);
+                    state.started = true;
+                    if (p.hub && p.hub.credit !== undefined) {
+                        const send = (frame: unknown) => {
+                            try { p.hub!.client.send(JSON.stringify(frame)); return true; } catch { return false; }
+                        };
+                        if (status === 204 || status === 205 || status === 304) {
+                            state.closed = true;
+                            daemon.pending.delete(id);
+                            send({ t: 'stream-head', id: p.hub.clientId, status, headers: headersToRecord(headers) });
+                            send({ t: 'stream-end', id: p.hub.clientId });
+                            p.hub.onClosed?.();
+                            try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id, reason: 'bodyless response' })); } catch { /* gone */ }
+                            return;
+                        }
+                        if (!send({ t: 'stream-head', id: p.hub.clientId, status, headers: headersToRecord(headers) })) {
+                            abortAgentWireStream(daemon, id, 'hub client gone');
+                        }
+                        return;
+                    }
+                    if (status === 204 || status === 205 || status === 304) {
+                        state.closed = true;
+                        daemon.pending.delete(id);
+                        p.resolve?.(new Response(null, { status, headers }));
+                        try { state.controller?.close(); } catch { /* gone */ }
+                        try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id, reason: 'bodyless response' })); } catch { /* gone */ }
+                        return;
+                    }
+                    p.resolve?.(new Response(state.body, { status, headers }));
+                } else if (msg.t === 'shttp-data') {
+                    const id = Number(msg.id);
+                    const p = daemon.pending.get(id);
+                    const state = p?.stream;
+                    if (!p || !state || state.closed || state.ended || typeof msg.d !== 'string' || msg.d.length === 0) return;
+                    if (!state.started) return;
+                    const bytes = new Uint8Array(Buffer.from(msg.d, 'base64'));
+                    if (bytes.length === 0) return;
+                    if (bytes.length > AGENTWIRE_STREAM_MAX_CHUNK_BYTES
+                        || state.queuedBytes + bytes.length > AGENTWIRE_STREAM_WINDOW_BYTES * 2) {
+                        abortAgentWireStream(daemon, id, 'flow-control violation');
+                        return;
+                    }
+                    state.queue.push(bytes);
+                    state.queuedBytes += bytes.length;
+                    flushAgentWireStream(daemon, id, p);
+                } else if (msg.t === 'shttp-end') {
+                    const id = Number(msg.id);
+                    const p = daemon.pending.get(id);
+                    const state = p?.stream;
+                    if (!p || !state || state.closed) return;
+                    if (!state.started) {
+                        clearTimeout(p.timer);
+                        daemon.pending.delete(id);
+                        state.closed = true;
+                        if (p.hub && p.hub.credit !== undefined) {
+                            hubStreamError(p.hub.client, p.hub.clientId, 502, { error: 'stream ended before headers' });
+                            p.hub.onClosed?.();
+                            return;
+                        }
+                        p.resolve?.(json(502, { error: 'stream ended before headers' }));
+                        try { state.controller?.close(); } catch { /* gone */ }
+                        return;
+                    }
+                    state.ended = true;
+                    flushAgentWireStream(daemon, id, p);
+                } else if (msg.t === 'shttp-error') {
+                    const id = Number(msg.id);
+                    const p = daemon.pending.get(id);
+                    const state = p?.stream;
+                    if (!p || !state || state.closed) return;
+                    clearTimeout(p.timer);
+                    daemon.pending.delete(id);
+                    state.closed = true;
+                    state.queue.length = 0;
+                    state.queuedBytes = 0;
+                    if (p.hub && p.hub.credit !== undefined) {
+                        const status = Number.isInteger(Number(msg.status)) && Number(msg.status) >= 200 && Number(msg.status) <= 599
+                            ? Number(msg.status)
+                            : 502;
+                        if (!state.started) {
+                            try {
+                                p.hub.client.send(JSON.stringify({
+                                    t: 'stream-error',
+                                    id: p.hub.clientId,
+                                    status,
+                                    headers: headersToRecord(agentWireResponseHeaders(msg.headers)),
+                                    body: typeof msg.body === 'string' ? msg.body : null,
+                                }));
+                            } catch { /* client gone */ }
+                        } else {
+                            try {
+                                p.hub.client.send(JSON.stringify({
+                                    t: 'stream-error',
+                                    id: p.hub.clientId,
+                                    message: 'stream failed',
+                                }));
+                            } catch { /* client gone */ }
+                        }
+                        p.hub.onClosed?.();
+                        return;
+                    }
+                    if (!state.started) {
+                        const status = Number.isInteger(Number(msg.status)) && Number(msg.status) >= 200 && Number(msg.status) <= 599
+                            ? Number(msg.status)
+                            : 502;
+                        const headers = agentWireResponseHeaders(msg.headers);
+                        const body = typeof msg.body === 'string' ? Buffer.from(msg.body, 'base64') : null;
+                        p.resolve?.(new Response(body, { status, headers }));
+                        try { state.controller?.close(); } catch { /* gone */ }
+                    } else {
+                        try { state.controller?.close(); } catch { /* gone */ }
+                    }
+                } else if (msg.t === 'http-res') {
                     const p = daemon.pending.get(msg.id);
                     if (!p) return;
                     clearTimeout(p.timer);
@@ -920,6 +1639,14 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         try { daemon.ws.send(JSON.stringify({ t: 'ws-close', id: stream.daemonId })); } catch { /* gone */ }
                     }
                     data.streams.clear();
+                    // Multiplexed HTTP streams are open local fetches on the daemons. Abort each so
+                    // no daemon keeps producing into a client that is gone.
+                    for (const entry of [...data.httpStreams.values()]) {
+                        const daemon = daemons.get(entry.tag);
+                        if (!daemon) continue;
+                        abortAgentWireStream(daemon, entry.daemonId, 'hub client closed');
+                    }
+                    data.httpStreams.clear();
                     return;
                 }
                 if (data.kind === 'client') {
@@ -1012,7 +1739,15 @@ export function startRelay(options: RelayOptions): RelayHandle {
         (directoryBroadcastTimer as unknown as { unref?: () => void }).unref?.();
     }
 
-    function hubFrame(ws: any, data: { ip: string; streams: Map<number, { tag: string; daemonId: number }> }, frame: any): void {
+    function hubFrame(
+        ws: any,
+        data: {
+            ip: string;
+            streams: Map<number, { tag: string; daemonId: number }>;
+            httpStreams: Map<number, { tag: string; daemonId: number }>;
+        },
+        frame: any,
+    ): void {
         const reply = (body: unknown) => { try { ws.send(JSON.stringify(body)); } catch { /* gone */ } };
 
         if (frame.t === 'machines') {
@@ -1078,13 +1813,18 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 hub: { client: ws, clientId: frame.id },
                 request: { tag: frame.tag, method: String(frame.method ?? 'GET'), path: frame.path },
             });
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(frame.headers && typeof frame.headers === 'object' ? frame.headers as Record<string, unknown> : {})) {
+                if (!HOP_HEADERS.has(k.toLowerCase()) && typeof v === 'string') headers[k] = v;
+            }
+            headers['x-happy-forwarded-path'] = `/r/${frame.tag}${frame.path.split('?')[0]}`;
             try {
                 daemon.ws.send(JSON.stringify({
                     t: 'http',
                     id: daemonId,
                     method: String(frame.method ?? 'GET'),
                     path: frame.path,
-                    headers: frame.headers ?? {},
+                    headers,
                     ip: data.ip,
                     body: frame.body ?? null,
                 }));
@@ -1093,6 +1833,118 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 daemon.pending.delete(daemonId);
                 reply({ t: 'http-res', id: frame.id, status: 502, headers: {}, body: null });
             }
+            return;
+        }
+
+        if (frame.t === 'stream-open' && typeof frame.id === 'number' && typeof frame.tag === 'string' && typeof frame.path === 'string') {
+            const daemon = daemons.get(frame.tag);
+            if (!daemon) {
+                hubStreamError(ws, frame.id, 502, { error: 'offline' });
+                return;
+            }
+            const streamKind = agentStreamKind(frame.path);
+            if (!streamKind) {
+                hubStreamError(ws, frame.id, 400, { error: 'stream-path-unsupported' });
+                return;
+            }
+            const streamFeature = agentStreamFeature(streamKind);
+            if (!daemon.capabilities.includes(streamFeature)) {
+                hubStreamError(ws, frame.id, 501, {
+                    error: `${streamFeature}-unsupported`,
+                    requiredFeature: streamFeature,
+                });
+                return;
+            }
+            const activeStreams = [...daemon.pending.values()].filter((pending) => pending.stream && !pending.stream.closed).length;
+            if (activeStreams >= AGENTWIRE_MAX_STREAMS_PER_DAEMON) {
+                hubStreamError(ws, frame.id, 429, { error: 'too-many-streams' });
+                return;
+            }
+            const rawCredit = Number(frame.credit);
+            const initialCredit = Number.isFinite(rawCredit) && rawCredit > 0
+                ? Math.min(rawCredit, AGENTWIRE_STREAM_WINDOW_BYTES)
+                : AGENTWIRE_STREAM_WINDOW_BYTES;
+            const method = typeof frame.method === 'string' && frame.method.length > 0 ? frame.method : 'GET';
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(frame.headers && typeof frame.headers === 'object' ? frame.headers as Record<string, unknown> : {})) {
+                if (!HOP_HEADERS.has(k.toLowerCase()) && typeof v === 'string') headers[k] = v;
+            }
+            headers['x-happy-forwarded-path'] = `/r/${frame.tag}${frame.path.split('?')[0]}`;
+            const state: PendingStream = {
+                controller: null,
+                queue: [],
+                queuedBytes: 0,
+                started: false,
+                ended: false,
+                closed: false,
+            };
+            const daemonId = daemon.nextId++;
+            const timer = setTimeout(() => {
+                if (!daemon.pending.delete(daemonId)) return;
+                state.closed = true;
+                state.queue.length = 0;
+                state.queuedBytes = 0;
+                hubStreamError(ws, frame.id, 504, { error: 'timeout' });
+                try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id: daemonId, reason: 'headers timeout' })); } catch { /* gone */ }
+            }, httpTimeout);
+            daemon.pending.set(daemonId, {
+                timer,
+                stream: state,
+                hub: {
+                    client: ws,
+                    clientId: frame.id,
+                    credit: initialCredit,
+                    onClosed: () => { data.httpStreams.delete(frame.id); },
+                },
+                request: { tag: frame.tag, method, path: frame.path },
+            });
+            data.httpStreams.set(frame.id, { tag: frame.tag, daemonId });
+            try {
+                daemon.ws.send(JSON.stringify({
+                    t: 'shttp-open',
+                    id: daemonId,
+                    method,
+                    path: frame.path,
+                    headers,
+                    ip: data.ip,
+                    body: typeof frame.body === 'string' ? frame.body : null,
+                    credit: initialCredit,
+                }));
+            } catch {
+                clearTimeout(timer);
+                daemon.pending.delete(daemonId);
+                data.httpStreams.delete(frame.id);
+                state.closed = true;
+                hubStreamError(ws, frame.id, 502, { error: 'offline' });
+            }
+            return;
+        }
+
+        if (frame.t === 'stream-credit' && typeof frame.id === 'number') {
+            const entry = data.httpStreams.get(frame.id);
+            const daemon = entry ? daemons.get(entry.tag) : undefined;
+            const pending = entry && daemon ? daemon.pending.get(entry.daemonId) : undefined;
+            const hub = pending?.hub;
+            const amount = Number(frame.n);
+            if (!entry || !daemon || !pending?.stream || !hub || hub.credit === undefined) return;
+            if (!Number.isFinite(amount) || amount <= 0) return;
+            const before = hub.credit;
+            hub.credit = Math.min(hub.credit + amount, AGENTWIRE_STREAM_WINDOW_BYTES);
+            const accepted = hub.credit - before;
+            if (accepted <= 0) return;
+            try {
+                daemon.ws.send(JSON.stringify({ t: 'shttp-credit', id: entry.daemonId, n: accepted }));
+            } catch { /* gone */ }
+            flushAgentWireStream(daemon, entry.daemonId, pending);
+            return;
+        }
+
+        if (frame.t === 'stream-abort' && typeof frame.id === 'number') {
+            const entry = data.httpStreams.get(frame.id);
+            data.httpStreams.delete(frame.id);
+            const daemon = entry ? daemons.get(entry.tag) : undefined;
+            if (!entry || !daemon) return;
+            abortAgentWireStream(daemon, entry.daemonId, typeof frame.reason === 'string' ? frame.reason : 'client abort');
         }
     }
 
@@ -1248,12 +2100,160 @@ export function startRelay(options: RelayOptions): RelayHandle {
         console.log(`[egress] ${daemon.tag.slice(0, 8)} -> ${egress.target}${via} ${what} rx=${egress.received} tx=${egress.sent} ms=${Date.now() - egress.openedAt}`);
     }
 
+    function headersToRecord(headers: Headers): Record<string, string> {
+        const record: Record<string, string> = {};
+        headers.forEach((value, key) => { record[key] = value; });
+        return record;
+    }
+
+    function hubStreamError(client: any, clientId: number, status: number, body: unknown): void {
+        try {
+            client.send(JSON.stringify({
+                t: 'stream-error',
+                id: clientId,
+                status,
+                headers: { 'content-type': 'application/json' },
+                body: Buffer.from(JSON.stringify(body)).toString('base64'),
+            }));
+        } catch { /* client gone */ }
+    }
+
+    /** Hands queued bytes to the HTTP body and returns credit once they leave this queue. */
+    function flushAgentWireStream(daemon: Daemon, id: number, p: Pending): void {
+        const state = p.stream;
+        if (!state || state.closed) return;
+        if (p.hub && p.hub.credit !== undefined) {
+            flushHubHttpStream(daemon, id, p);
+            return;
+        }
+        let credited = 0;
+        while (state.queue.length > 0 && state.controller && (state.controller.desiredSize ?? 0) > 0) {
+            const chunk = state.queue.shift()!;
+            state.queuedBytes -= chunk.length;
+            try {
+                state.controller.enqueue(chunk);
+            } catch {
+                abortAgentWireStream(daemon, id, 'enqueue failed');
+                return;
+            }
+            credited += chunk.length;
+        }
+        if (credited > 0) {
+            try { daemon.ws.send(JSON.stringify({ t: 'shttp-credit', id, n: credited })); } catch { /* gone */ }
+        }
+        if (state.queue.length === 0 && state.ended && !state.closed) {
+            state.closed = true;
+            clearTimeout(p.timer);
+            daemon.pending.delete(id);
+            try { state.controller?.close(); } catch { /* already closed */ }
+        }
+    }
+
+    /**
+     * Hands queued bytes to a hub client's multiplexed stream, bounded by the client's credit.
+     * Credit is returned to the daemon only when the hub client asks for more, so a slow App
+     * cannot make either the relay or the daemon buffer without bound.
+     */
+    function flushHubHttpStream(daemon: Daemon, id: number, p: Pending): void {
+        const state = p.stream;
+        const hub = p.hub;
+        if (!state || state.closed || !hub || hub.credit === undefined) return;
+        while (state.queue.length > 0 && hub.credit > 0) {
+            const next = state.queue[0]!;
+            const take = Math.min(next.length, hub.credit, AGENTWIRE_STREAM_MAX_CHUNK_BYTES);
+            if (take <= 0) break;
+            let chunk: Uint8Array;
+            if (take === next.length) {
+                chunk = state.queue.shift()!;
+            } else {
+                chunk = next.subarray(0, take);
+                state.queue[0] = next.subarray(take);
+            }
+            state.queuedBytes -= take;
+            hub.credit -= take;
+            try {
+                hub.client.send(JSON.stringify({
+                    t: 'stream-data',
+                    id: hub.clientId,
+                    d: Buffer.from(chunk).toString('base64'),
+                }));
+            } catch {
+                abortAgentWireStream(daemon, id, 'hub client gone');
+                return;
+            }
+        }
+        if (state.queue.length === 0 && state.ended && !state.closed) {
+            state.closed = true;
+            clearTimeout(p.timer);
+            daemon.pending.delete(id);
+            try { hub.client.send(JSON.stringify({ t: 'stream-end', id: hub.clientId })); } catch { /* gone */ }
+            hub.onClosed?.();
+        }
+    }
+
+    /** Ends one streamed response and tells the daemon to stop producing for it. */
+    function abortAgentWireStream(daemon: Daemon, id: number, reason: string): void {
+        const p = daemon.pending.get(id);
+        const state = p?.stream;
+        if (!p || !state || state.closed) return;
+        state.closed = true;
+        state.queue.length = 0;
+        state.queuedBytes = 0;
+        clearTimeout(p.timer);
+        daemon.pending.delete(id);
+        try { daemon.ws.send(JSON.stringify({ t: 'shttp-abort', id, reason })); } catch { /* gone */ }
+        if (p.hub && p.hub.credit !== undefined) {
+            try {
+                p.hub.client.send(JSON.stringify({ t: 'stream-error', id: p.hub.clientId, message: reason }));
+            } catch { /* client gone */ }
+            p.hub.onClosed?.();
+            return;
+        }
+        if (!state.started) {
+            p.resolve?.(json(502, { error: 'stream aborted' }));
+            try { state.controller?.close(); } catch { /* gone */ }
+        } else {
+            try { state.controller?.close(); } catch { /* gone */ }
+        }
+    }
+
+    function terminatePendingStream(p: Pending, status: number, error: string): void {
+        clearTimeout(p.timer);
+        const state = p.stream;
+        if (!state) return;
+        if (state.closed) return;
+        state.closed = true;
+        state.queue.length = 0;
+        state.queuedBytes = 0;
+        if (p.hub && p.hub.credit !== undefined) {
+            if (!state.started) {
+                hubStreamError(p.hub.client, p.hub.clientId, status, { error });
+            } else {
+                try {
+                    p.hub.client.send(JSON.stringify({ t: 'stream-error', id: p.hub.clientId, message: error }));
+                } catch { /* gone */ }
+            }
+            p.hub.onClosed?.();
+            return;
+        }
+        if (!state.started) {
+            p.resolve?.(json(status, { error }));
+            try { state.controller?.close(); } catch { /* gone */ }
+        } else {
+            try { state.controller?.close(); } catch { /* gone */ }
+        }
+    }
+
     function teardown(daemon: Daemon) {
         for (const [id, egress] of [...daemon.egress]) {
             destroyEgress(daemon, id, egress, false, 'daemon gone');
         }
         for (const p of daemon.pending.values()) {
             clearTimeout(p.timer);
+            if (p.stream) {
+                terminatePendingStream(p, 502, 'offline');
+                continue;
+            }
             if (p.hub) {
                 try { p.hub.client.send(JSON.stringify({ t: 'http-res', id: p.hub.clientId, status: 502, headers: {}, body: null })); } catch { /* gone */ }
                 continue;
@@ -1284,6 +2284,11 @@ export function startRelay(options: RelayOptions): RelayHandle {
             for (const daemon of daemons.values()) {
                 for (const [id, egress] of [...daemon.egress]) {
                     destroyEgress(daemon, id, egress, false, 'relay stopped');
+                }
+                for (const [id, p] of [...daemon.pending]) {
+                    if (!p.stream) continue;
+                    terminatePendingStream(p, 502, 'relay stopped');
+                    daemon.pending.delete(id);
                 }
             }
             server.stop(true);

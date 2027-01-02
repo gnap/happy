@@ -25,7 +25,7 @@ export type ToolCallId = string;
 export type AgentMessage =
   | { type: 'model-output'; textDelta?: string; fullText?: string }
   | { type: 'status'; status: 'starting' | 'running' | 'idle' | 'stopped' | 'error'; detail?: string }
-  | { type: 'tool-call'; toolName: string; kind?: string; description?: string; args: Record<string, unknown>; callId: ToolCallId }
+  | { type: 'tool-call'; toolName: string; kind?: string; description?: string; status?: string; args: Record<string, unknown>; callId: ToolCallId }
   | { type: 'tool-result'; toolName: string; result: unknown; callId: ToolCallId }
   | { type: 'permission-request'; id: string; reason: string; payload: unknown }
   | { type: 'permission-response'; id: string; approved: boolean }
@@ -106,9 +106,13 @@ export interface AgentBackend {
    * Start a new agent session.
    * 
    * @param initialPrompt - Optional initial prompt to send to the agent
+   * @param options - Optional resume request for harnesses whose protocol supports it
    * @returns Promise resolving to session information
    */
-  startSession(initialPrompt?: string): Promise<StartSessionResult>;
+  startSession(
+    initialPrompt?: string,
+    options?: { resumeSessionId?: string },
+  ): Promise<StartSessionResult>;
   
   /**
    * Send a prompt to an existing session.

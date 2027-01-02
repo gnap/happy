@@ -212,6 +212,28 @@ export class Session {
     }
     
     /**
+     * Follow the model a turn's result was accounted under.
+     *
+     * `sessionModel` is written at SDK init, but the model can change without a new init (a
+     * resumed transcript's inherited model, a live `setModel`, a profile switch). Comparing a
+     * stale init against a newer result showed a false downgrade; the result is what answered, so
+     * the metadata catches up with it and the display recovers on the next result. A safeguard
+     * fallback keeps its own `modelFallback` record, so a real downgrade is still visible.
+     */
+    onTurnResultModel = (model: string | undefined) => {
+        const resultModel = model?.trim();
+        if (!resultModel) return;
+        if (this.client.getMetadata()?.sessionModel === resultModel) return;
+        this.client.updateMetadata((metadata) => (
+            metadata.sessionModel === resultModel
+                ? metadata
+                : { ...metadata, sessionModel: resultModel }
+        )).catch((error) => {
+            logger.debug('[Session] Failed to persist result model', error);
+        });
+    }
+
+    /**
      * Register a callback to be notified when session ID is found/changed
      */
     addSessionFoundCallback = (callback: (sessionId: string) => void): void => {

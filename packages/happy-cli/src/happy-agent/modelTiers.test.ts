@@ -26,6 +26,56 @@ describe('Happy Harness model tiers', () => {
         expect(claudeModelForEnv({ ANTHROPIC_MODEL: 'only-primary' }, 'opus')).toBe('only-primary');
     });
 
+    it('passes native Claude tier aliases through when the profile has no model override', () => {
+        const env: NodeJS.ProcessEnv = {
+            CLAUDE_CODE_OAUTH_TOKEN: 'oauth-token',
+            HAPPY_PROXY_ROUTE: 'Luo Yang Anthropic',
+        };
+        expect(claudeModelForEnv(env, 'default')).toBe('anthropic/sonnet-5');
+        expect(claudeModelForEnv(env, 'opus')).toBe('opus');
+        expect(claudeModelForEnv(env, 'sonnet')).toBe('sonnet');
+        expect(claudeModelForEnv(env, 'fable')).toBe('fable');
+        const runtime = {
+            kind: 'claude' as const,
+            env,
+            model: 'anthropic/sonnet-5',
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+        };
+        expect(resolveHappyHarnessModel(runtime, 'opus')).toBe('opus');
+        expect(selectHappyModelCode(runtime, 'opus', 'default')).toBe('opus');
+    });
+
+    it('keeps profile overrides authoritative even when a tier has no explicit mapping', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_BASE_URL: 'https://gateway.example/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'gateway-sonnet',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-opus',
+        };
+        expect(claudeModelForEnv(env, 'opus')).toBe('gateway-opus');
+        expect(claudeModelForEnv(env, 'fable')).toBe('gateway-sonnet');
+        expect(claudeModelForEnv({ ANTHROPIC_MODEL: 'gateway-primary' }, 'opus')).toBe('gateway-primary');
+    });
+
+    it('resolves an ANTHROPIC_MODEL tier alias through the profile default model', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_MODEL: 'opus',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'glm-5.3-mb[1m]',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.3-mb[1m]',
+        };
+        expect(claudeModelForEnv(env, 'default')).toBe('glm-5.3-mb[1m]');
+        expect(claudeModelForEnv(env, 'opus')).toBe('glm-5.3-mb[1m]');
+        expect(claudeModelForEnv(env, 'sonnet')).toBe('glm-5.3-mb[1m]');
+        expect(resolveHappyHarnessModel({
+            kind: 'claude',
+            env,
+            model: 'glm-5.3-mb[1m]',
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+        }, 'default')).toBe('glm-5.3-mb[1m]');
+    });
+
     it('maps Codex tiers through CODEX_MODEL_<TIER>, preserving a single concrete default', () => {
         expect(codexDefaultModelCode({ CODEX_MODEL: 'astra' })).toBe('astra');
         expect(codexDefaultModelCode({ OPENAI_MODEL: 'gpt-6.2-sol' })).toBe('sol');
@@ -43,10 +93,16 @@ describe('Happy Harness model tiers', () => {
 
     it('keeps the selected abstract tier across profiles and falls back on a family switch', () => {
         const claude = {
+            kind: 'claude' as const,
+            env: {},
+            model: 'anthropic/sonnet-5',
             modelOptions: CLAUDE_MODEL_OPTIONS,
             defaultModelCode: 'default',
         };
         const codex = {
+            kind: 'codex' as const,
+            env: {},
+            model: 'openai/gpt-6.2-sol',
             modelOptions: codexModelOptionsForApp(),
             defaultModelCode: 'sol',
         };
@@ -55,6 +111,27 @@ describe('Happy Harness model tiers', () => {
         expect(selectHappyModelCode(codex, 'opus', 'opus')).toBe('sol');
         expect(selectHappyModelCode(codex, 'Astra', 'sol')).toBe('astra');
         expect(selectHappyModelCode(claude, 'unknown-concrete', 'sonnet')).toBe('sonnet');
+    });
+
+    it('selects the matching tier from a concrete /v0/config model id or context spelling', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_MODEL: 'deepseek-flash[1m]',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-flash[1m]',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-flash[1m]',
+        };
+        const runtime = {
+            kind: 'claude' as const,
+            env,
+            model: 'deepseek-flash',
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+            resolveModel: (requested?: string | null) => claudeModelForEnv(env, requested).replace(/\[1m\]$/, ''),
+            contextModelFor: (requested?: string | null) => claudeModelForEnv(env, requested),
+        };
+        expect(resolveHappyHarnessModel(runtime, 'default')).toBe('deepseek-flash');
+        expect(selectHappyModelCode(runtime, 'deepseek-flash', 'opus')).toBe('opus');
+        expect(selectHappyModelCode(runtime, 'deepseek-flash[1m]', 'sonnet')).toBe('sonnet');
+        expect(selectHappyModelCode(runtime, 'deepseek-flash', 'default')).toBe('default');
     });
 
     it('resolves runtime model selection for Claude and Codex families', () => {

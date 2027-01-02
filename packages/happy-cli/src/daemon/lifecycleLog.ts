@@ -87,6 +87,15 @@ export type LifecycleCreatedEntry = {
      * the want has not been realized yet. Absent on entries written before the spec existed.
      */
     generation?: number;
+    /**
+     * The desktop-session requirement the want states.
+     *
+     * `true` means this machine wants the session running inside the user's Aqua session (through
+     * Happy Sidecar); `false` means the daemon's own domain. Absent on entries whose author did not
+     * state it, in which case folding keeps the previous want's value and the daemon falls back to
+     * its session record.
+     */
+    requiresDesktop?: boolean;
 };
 
 /**
@@ -113,6 +122,8 @@ export type LifecycleDeletedEntry = {
     agent?: string;
     lifecycle?: 'archived';
     generation?: number;
+    /** The desktop requirement in force when the session was deleted, when known. */
+    requiresDesktop?: boolean;
 };
 
 export type LifecycleSessionEntry = LifecycleCreatedEntry | LifecycleDeletedEntry;
@@ -142,15 +153,15 @@ export type LifecycleEntry = LifecycleSessionEntry | LifecycleReachableEntry;
  * App delete a session this machine's snapshot no longer holds.
  */
 export type LifecycleFactInput =
-    | { op: 'created'; tag: string; sessionUid?: string; sessionId?: string; directory?: string; agent?: string; lifecycle?: 'running' | 'archived'; generation?: number; at?: number }
-    | { op: 'deleted'; tag: string; sessionUid?: string; sessionId?: string; directory?: string; agent?: string; lifecycle?: 'archived'; generation?: number; at?: number }
-    | { op: 'deleted'; tag?: string; sessionUid?: string; sessionId: string; directory?: string; agent?: string; lifecycle?: 'archived'; generation?: number; at?: number };
+    | { op: 'created'; tag: string; sessionUid?: string; sessionId?: string; directory?: string; agent?: string; lifecycle?: 'running' | 'archived'; generation?: number; requiresDesktop?: boolean; at?: number }
+    | { op: 'deleted'; tag: string; sessionUid?: string; sessionId?: string; directory?: string; agent?: string; lifecycle?: 'archived'; generation?: number; requiresDesktop?: boolean; at?: number }
+    | { op: 'deleted'; tag?: string; sessionUid?: string; sessionId: string; directory?: string; agent?: string; lifecycle?: 'archived'; generation?: number; requiresDesktop?: boolean; at?: number };
 
 const asEntry = (line: string): LifecycleEntry | null => {
     try {
         const parsed = JSON.parse(line) as {
             rev?: unknown; at?: unknown; op?: unknown; tag?: unknown; sessionId?: unknown;
-            endpoints?: unknown; lifecycle?: unknown; generation?: unknown;
+            endpoints?: unknown; lifecycle?: unknown; generation?: unknown; requiresDesktop?: unknown;
         };
         if (typeof parsed.rev !== 'number' || typeof parsed.at !== 'number') {
             return null;
@@ -159,6 +170,9 @@ const asEntry = (line: string): LifecycleEntry | null => {
             return Array.isArray(parsed.endpoints) ? (parsed as LifecycleReachableEntry) : null;
         }
         if (parsed.generation !== undefined && typeof parsed.generation !== 'number') {
+            return null;
+        }
+        if (parsed.requiresDesktop !== undefined && typeof parsed.requiresDesktop !== 'boolean') {
             return null;
         }
         if (parsed.op === 'created') {
@@ -196,6 +210,8 @@ export type LifecycleSpec = {
     at: number;
     tag?: string;
     sessionId?: string;
+    /** The desktop-session requirement stated by the newest want that stated one. */
+    requiresDesktop?: boolean;
 };
 
 /**
@@ -246,12 +262,17 @@ export function foldLifecycleSpecs(entries: readonly LifecycleEntry[]): Map<stri
         if (key === undefined) {
             continue;
         }
+        const previous = specs.get(key);
+        const requiresDesktop = typeof entry.requiresDesktop === 'boolean'
+            ? entry.requiresDesktop
+            : previous?.requiresDesktop;
         specs.set(key, {
             lifecycle: entry.lifecycle ?? (entry.op === 'created' ? 'running' : 'archived'),
             generation: entry.generation ?? 0,
             at: entry.at,
             ...(tag !== undefined ? { tag } : {}),
             ...(sessionId !== undefined ? { sessionId } : {}),
+            ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
         });
     }
     return specs;

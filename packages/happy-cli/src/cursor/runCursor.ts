@@ -31,6 +31,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
@@ -38,7 +39,7 @@ import type { BridgeInboundTurn } from '@/bridge/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { CursorDisplay } from '@/ui/ink/CursorDisplay';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { stopCaffeinate } from '@/utils/caffeinate';
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -420,6 +421,16 @@ export async function runCursor(opts: {
     path: workspacePath,
     dangerouslySkipPermissions: false,
   });
+  const memoryInstructions = memoryInstructionsForSession({
+    sessionUid: metadata.sessionUid,
+    sessionTag,
+    workspacePath,
+    projectPath: metadata.projectPath,
+    branchName: metadata.branchName,
+    isWorktree: metadata.isWorktree,
+    machineId: metadata.machineId,
+    host: metadata.host,
+  });
 
   // When started by the daemon, the machine is already registered — skip the redundant call.
   // Otherwise, parallelize machine registration and session creation since they are independent.
@@ -589,8 +600,12 @@ export async function runCursor(opts: {
         : undefined;
     if (messageProfileId !== undefined && messageProfileId !== currentProfileId) {
       currentProfileId = messageProfileId;
+      metadata.profileId = currentProfileId;
+      if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+      else delete process.env.HAPPY_INITIAL_PROFILE_ID;
       session.updateMetadata((m) => ({ ...m, profileId: currentProfileId }))
         .catch((err) => logger.debug('[Cursor] Failed to persist profileId to session metadata', err));
+      reportToDaemon();
     }
     if (messageProfileId === null) {
       // Clearing the profile clears the hop as well. The spawn baseline may name its own proxy,
@@ -921,6 +936,7 @@ export async function runCursor(opts: {
 
   let abortController = new AbortController();
   let shouldExit = false;
+  let memoryPreambleSent = false;
   // Restore cursor chat ID from server-side agentState so restarts resume the same chat
   let cursorChatId: string | null = response?.agentState?.cursorChatId ?? null;
   if (cursorChatId) {
@@ -1091,6 +1107,16 @@ export async function runCursor(opts: {
       getAbortSignal: () => abortController.signal,
     },
     onA2aMessage: handleUserMessage,
+    memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+      sessionUid: metadata.sessionUid,
+      sessionTag,
+      workspacePath,
+      projectPath: metadata.projectPath,
+      branchName: metadata.branchName,
+      isWorktree: metadata.isWorktree,
+      machineId: metadata.machineId,
+      host: metadata.host,
+    })),
     bridge: {
       peerId: sessionTag,
       getToken: () => bridgeAdapter?.token ?? null,
@@ -1184,6 +1210,23 @@ export async function runCursor(opts: {
       }
 
       const { message: userMessage, mode, meta } = batch;
+      const metaProfileId = meta && typeof meta === 'object'
+        ? (meta as { profileId?: unknown }).profileId
+        : undefined;
+      const metaProfileEnvFallback = meta && typeof meta === 'object'
+        && (meta as { profileEnvFallback?: unknown }).profileEnvFallback === true;
+      if (typeof metaProfileId === 'string' && metaProfileId.length > 0 && !metaProfileEnvFallback) {
+        const resolved = await resolveDaemonProfile(metaProfileId);
+        if (resolved) {
+          const policy = applyNetworkProxyPolicy(resolved.environmentVariables, {
+            viaRelay: resolved.proxyViaRelay,
+            label: session.sessionId,
+          });
+          await policy.settled;
+          currentProfileEnv = policy.env;
+          logger.debug(`[cursor] Profile env resolved from daemon vault: ${metaProfileId} (${Object.keys(currentProfileEnv).join(', ')})`);
+        }
+      }
       const bridgeTurn = readBridgeTurnMeta(meta);
       if (bridgeTurn) {
         bridgeAdapter?.turnStarted(bridgeTurn.msgId);
@@ -1211,6 +1254,12 @@ export async function runCursor(opts: {
       logger.debug(`[cursor] Processing message (length: ${userMessage.length})${isA2AInboxTurn ? ' [a2a-inbox-turn]' : ''}${isCursorCompactTurn ? ' [compact-turn]' : ''}; spawning cursor-agent`);
 
       let prompt = userMessage;
+      // Cursor has no generic system-prompt flag; carry the canonical memory preamble on the
+      // first user turn of this session. Its transcript persists across --resume turns.
+      if (!isA2AInboxTurn && !isCursorCompactTurn && !memoryPreambleSent && memoryInstructions) {
+        memoryPreambleSent = true;
+        prompt = `${memoryInstructions}\n\n---\n\n${prompt}`;
+      }
 
       // Accumulated response text for final message to mobile
       let accumulatedResponse = '';

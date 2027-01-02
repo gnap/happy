@@ -24,8 +24,10 @@ export default defineConfig({
     if (format === 'esm') {
       // CJS packages bundled into ESM call require() for Node built-ins (e.g. tweetnacl → crypto).
       // Inject createRequire so those calls resolve correctly at runtime.
+      // Alias the import so it cannot collide with a bundled dependency's own
+      // `import { createRequire }` (esbuild cannot rename names introduced by a post-bundle banner).
       options.banner = {
-        js: `import { createRequire } from 'module'; const require = createRequire(import.meta.url);`,
+        js: `import { createRequire as __happyCreateRequire } from 'module'; const require = __happyCreateRequire(import.meta.url);`,
       }
     }
   },

@@ -12,3 +12,23 @@ export function hookRuntime(
 ): 'node' | 'bun' {
     return jsRuntime ?? (underBun ? 'bun' : 'node');
 }
+
+/**
+ * The command name or absolute path that runs the hook.
+ *
+ * The running runtime's own executable is absolute so the hook no longer depends on the PATH
+ * Claude Code happens to hand the shell: a launchd-started macOS daemon has only
+ * `/usr/bin:/bin:/usr/sbin:/sbin`, where a bare `bun` exits 127 and turns every Stop hook into
+ * `stop_hook_prevented`. An explicitly requested *other* runtime still has to be resolved by
+ * the shell's PATH, because this process is not that runtime.
+ */
+export function hookRuntimeCommand(
+    jsRuntime?: 'node' | 'bun',
+    options?: { underBun?: boolean; execPath?: string },
+): string {
+    const underBun = options?.underBun ?? typeof (process.versions as { bun?: string }).bun === 'string';
+    const runtime = hookRuntime(jsRuntime, underBun);
+    const runningWith = underBun ? 'bun' : 'node';
+    const execPath = options?.execPath ?? process.execPath;
+    return runtime === runningWith && execPath ? execPath : runtime;
+}

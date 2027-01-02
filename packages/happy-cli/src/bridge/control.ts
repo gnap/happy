@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { bridgeStateFile } from './paths';
 import { isPidAlive } from './registry';
-import type { BridgeMessage, BridgePeerView, BridgeState, BridgeStatus } from './types';
+import { BRIDGE_PROTOCOL_VERSION, type BridgeMessage, type BridgePeerView, type BridgeState, type BridgeStatus } from './types';
 
 /** The running bridge, or null when there is none (missing, stale or dead). */
 export function readBridgeState(): BridgeState | null {
@@ -26,6 +26,7 @@ export function readBridgeState(): BridgeState | null {
             socketPath: parsed.socketPath,
             startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
             version: typeof parsed.version === 'string' ? parsed.version : 'unknown',
+            protocol: typeof parsed.protocol === 'number' ? parsed.protocol : 1,
         };
     } catch {
         return null;

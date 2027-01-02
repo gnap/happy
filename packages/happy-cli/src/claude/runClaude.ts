@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { ApiClient } from '@/api/api';
+import { readSessionKey } from '@/api/sessionKeyPersistence';
 import { reconcileSubagentRecords } from '@/api/subagents';
 import { logger } from '@/ui/logger';
 import { loop } from '@/claude/loop';
@@ -21,9 +22,10 @@ import { getEnvironmentInfo } from '@/ui/doctor';
 import { configuration } from '@/configuration';
 import { createEnvelope } from '@slopus/happy-wire';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText } from '@/bridge/protocol';
@@ -32,7 +34,7 @@ import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/claude/utils/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
 import { projectPath } from '../projectPath';
-import { detectWorktree } from '../utils/createSessionMetadata';
+import { detectWorktree, requiresDesktopFromEnv } from '../utils/createSessionMetadata';
 import { resolveSessionUid } from '@/api/sessionUid';
 import { startOfflineReconnection, connectionState } from '@/utils/serverConnectionErrors';
 import { createOfflineSessionStub } from '@/utils/offlineSessionStub';
@@ -48,7 +50,8 @@ import {
     isA2ATriggerMessage,
     pruneA2AInboxOnSessionStart,
 } from '@/a2a/inboxTurnController';
-import { applyProfileEnvToProcess, initialProfileIdFromEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, initialProfileIdFromEnv, initialSmartProfileIdFromEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
+import { initialLegacySmartProfileId, resolveSmartProfileMetaForTurn } from '@/smartProfile/legacy';
 import {
     applyNetworkProxyPolicy,
     reassertNetworkProxy,
@@ -62,15 +65,24 @@ export type JsRuntime = 'node' | 'bun'
 
 const CLAUDE_SESSION_KEY_FILE = 'claude-session-key';
 
-function getClaudeSessionKeyPaths(sessionTag: string): string[] {
-    return [
-        join(configuration.happyHomeDir, `${CLAUDE_SESSION_KEY_FILE}-${sessionTag}`),
-        join(configuration.happyHomeDir, CLAUDE_SESSION_KEY_FILE),
-    ];
+function claudeSessionKeyPath(sessionTag: string): string {
+    return join(configuration.happyHomeDir, `${CLAUDE_SESSION_KEY_FILE}-${sessionTag}`);
 }
 
-function readClaudeSessionEncryptionKey(sessionTag: string): Uint8Array | undefined {
-    for (const keyPath of getClaudeSessionKeyPaths(sessionTag)) {
+function readClaudeSessionEncryptionKey(sessionTag: string, allowLegacyGlobal: boolean): Uint8Array | undefined {
+    // Canonical storage is tag-keyed (`session-key-<hash>`), minted by the daemon before a spawn
+    // so the App receives the same key the child encrypts with. The unkeyed global file was a
+    // single-session leftover: reading it for a fresh tag made every new session reuse whichever
+    // key happened to be there last. Only an explicit resume may fall back to it.
+    const persisted = readSessionKey(sessionTag);
+    if (persisted) {
+        return persisted;
+    }
+    const keyPaths = [claudeSessionKeyPath(sessionTag)];
+    if (allowLegacyGlobal) {
+        keyPaths.push(join(configuration.happyHomeDir, CLAUDE_SESSION_KEY_FILE));
+    }
+    for (const keyPath of keyPaths) {
         try {
             if (!existsSync(keyPath)) continue;
             const raw = readFileSync(keyPath, 'utf8').trim();
@@ -84,13 +96,11 @@ function readClaudeSessionEncryptionKey(sessionTag: string): Uint8Array | undefi
 }
 
 function writeClaudeSessionEncryptionKey(sessionTag: string, key: Uint8Array): void {
-    const encodedKey = Buffer.from(key).toString('base64');
-    for (const keyPath of getClaudeSessionKeyPaths(sessionTag)) {
-        try {
-            writeFileSync(keyPath, encodedKey, 'utf8');
-        } catch (error) {
-            logger.debug('[CLAUDE] Failed to persist session encryption key', { keyPath, error });
-        }
+    const keyPath = claudeSessionKeyPath(sessionTag);
+    try {
+        writeFileSync(keyPath, Buffer.from(key).toString('base64'), 'utf8');
+    } catch (error) {
+        logger.debug('[CLAUDE] Failed to persist session encryption key', { keyPath, error });
     }
 }
 
@@ -136,7 +146,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Create session service
     const api = await ApiClient.create(credentials);
-    const existingEncryptionKey = readClaudeSessionEncryptionKey(sessionTag);
+    const existingEncryptionKey = readClaudeSessionEncryptionKey(sessionTag, Boolean(options.resumeSessionTag?.trim()));
 
     // Create a new session
     let state: AgentState = {};
@@ -166,6 +176,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const worktree = detectWorktree(workingDirectory);
     /** The profile the App spawned with, so the session carries it before its first message. */
     const initialProfileId = initialProfileIdFromEnv();
+    const initialSmartProfileId = initialSmartProfileIdFromEnv();
     let metadata: Metadata = {
         path: workingDirectory,
         host: os.hostname(),
@@ -189,7 +200,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         flavor: 'claude',
         sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
         dangerouslySkipPermissions,
+        requiresDesktop: requiresDesktopFromEnv(),
         ...(initialProfileId ? { profileId: initialProfileId } : {}),
+        ...(initialSmartProfileId ? { currentSmartProfileId: initialSmartProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
             branchName: worktree.branchName,
@@ -514,6 +527,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isA2AInboxTurnActive: () => isA2AInboxTurnActiveFn(),
         describeInboxMcpScope: () => describeInboxMcpScopeFn(),
         workspacePath: workingDirectory,
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: workingDirectory,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,
@@ -622,10 +645,21 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let currentFallbackModel: string | undefined = undefined; // Track current fallback model
     let currentEffort: EffortLevel = options.effort ?? 'medium';
     let currentCustomSystemPrompt: string | undefined = undefined; // Track current custom system prompt
-    let currentAppendSystemPrompt: string | undefined = undefined; // Track current append system prompt
+    const memoryInstructions = memoryInstructionsForSession({
+        sessionUid: metadata.sessionUid,
+        sessionTag,
+        workspacePath: workingDirectory,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    let currentAppendSystemPrompt: string | undefined = composeMemoryInstructions(undefined, memoryInstructions); // Track current append system prompt
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
     let currentProfileId: string | null | undefined = initialProfileId; // Track current env profile id for change detection
+    let currentSmartProfileId: string | null = initialLegacySmartProfileId();
     /** The profile's relay/direct choice last applied; null until a message states one. */
     let currentViaRelay: boolean | null = null;
     const spawnClaudeEnvVars: Record<string, string> = (() => {
@@ -812,7 +846,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Resolve append system prompt - use message.meta.appendSystemPrompt if provided, otherwise use current
         let messageAppendSystemPrompt = currentAppendSystemPrompt;
         if (message.meta?.hasOwnProperty('appendSystemPrompt')) {
-            messageAppendSystemPrompt = message.meta.appendSystemPrompt || undefined; // null becomes undefined
+            const baseAppendSystemPrompt = message.meta.appendSystemPrompt || undefined; // null becomes undefined
+            messageAppendSystemPrompt = composeMemoryInstructions(baseAppendSystemPrompt, memoryInstructions);
             currentAppendSystemPrompt = messageAppendSystemPrompt;
             logger.debug(`[loop] Append system prompt updated from user message: ${messageAppendSystemPrompt ? 'set' : 'reset to none'}`);
         } else {
@@ -839,6 +874,59 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             logger.debug(`[loop] User message received with no disallowed tools override, using current: ${currentDisallowedTools ? currentDisallowedTools.join(', ') : 'none'}`);
         }
 
+        // Smart Profile groups: resolve the concrete member for this turn before the existing
+        // concrete-profile logic runs. The resolved selection patches profileId/environmentVariables
+        // into the message meta, so the rest of this handler stays the single env switcher.
+        let smartProfileChanged = false;
+        let resolvedSmartProfileId: string | null = null;
+        if (message.meta !== undefined) {
+            try {
+                const smartResolution = await resolveSmartProfileMetaForTurn({
+                    meta: message.meta as Record<string, unknown>,
+                    harness: 'claude',
+                    tier: typeof message.meta.model === 'string'
+                        ? message.meta.model
+                        : (currentModel ?? null),
+                    currentProfileId: currentProfileId ?? null,
+                });
+                if (smartResolution.handled) {
+                    if (smartResolution.smartProfileId) {
+                        message.meta = smartResolution.meta as UserMessage['meta'];
+                        resolvedSmartProfileId = smartResolution.selection.profile.id;
+                        if (currentSmartProfileId !== smartResolution.smartProfileId) {
+                            currentSmartProfileId = smartResolution.smartProfileId;
+                            smartProfileChanged = true;
+                        }
+                    } else if (currentSmartProfileId !== null) {
+                        currentSmartProfileId = null;
+                        smartProfileChanged = true;
+                    }
+                } else if (currentSmartProfileId !== null
+                    && Object.prototype.hasOwnProperty.call(message.meta, 'profileId')) {
+                    // An old client only knows the concrete projection. Repeating it keeps the
+                    // group; naming another account (or clearing) fixes that profile and exits.
+                    const explicitProfileId = (message.meta as { profileId?: string | null }).profileId ?? null;
+                    if (explicitProfileId !== currentProfileId) {
+                        currentSmartProfileId = null;
+                        smartProfileChanged = true;
+                    }
+                }
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                logger.debug(`[loop] Smart Profile resolution failed: ${detail}`);
+                session.sendSessionEvent({ type: 'message', message: `Smart Profile failed: ${detail}` });
+                session.sendSessionEvent({ type: 'ready' });
+                return;
+            }
+        }
+        if (smartProfileChanged) {
+            metadata.currentSmartProfileId = currentSmartProfileId;
+            if (currentSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+            else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+            session.updateMetadata((m) => ({ ...m, currentSmartProfileId: currentSmartProfileId ?? null }))
+                .catch((err) => logger.debug('[loop] Failed to persist currentSmartProfileId', err));
+        }
+
         // Profile env: apply when profileId or environmentVariables change.
         // Missing meta.profileId means "no override, keep current"; explicit null means "clear".
         // Uses pre-resolved environmentVariables from the App meta; falls back to local
@@ -846,11 +934,26 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         const profileIdProvided =
             message.meta !== undefined && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
         if (profileIdProvided) {
-            const messageProfileId = message.meta!.profileId ?? null;
-            const messageEnv = message.meta?.environmentVariables;
+            const meta = message.meta!;
+            const messageProfileId = meta.profileId ?? null;
+            let messageEnv = meta.environmentVariables;
+            let messageEnvFromVault = false;
+            // profileId is the primary input; the vault is authoritative unless the App explicitly
+            // sent the env fallback because its vault could not answer (or an old caller carries
+            // env only).
+            if (messageProfileId && meta.profileEnvFallback !== true) {
+                const resolved = await resolveDaemonProfile(messageProfileId);
+                if (resolved) {
+                    messageEnv = resolved.environmentVariables;
+                    messageEnvFromVault = true;
+                    if (meta.proxyViaRelay === undefined && resolved.proxyViaRelay !== undefined) {
+                        meta.proxyViaRelay = resolved.proxyViaRelay;
+                    }
+                }
+            }
             // Absent means the App did not state a choice; null must not be read as "direct".
             const messageViaRelay =
-                typeof message.meta?.proxyViaRelay === 'boolean' ? message.meta.proxyViaRelay : null;
+                typeof meta.proxyViaRelay === 'boolean' ? meta.proxyViaRelay : null;
             const viaRelayChanged = messageViaRelay !== null && messageViaRelay !== currentViaRelay;
 
             // Detect env change even when profileId is the same (user edited env vars for the active profile).
@@ -889,7 +992,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                         // been told where its requests go.
                         await policy.settled;
                         const resolvedEnv = policy.env;
-                        applyProfileEnvToProcess(resolvedEnv);
+                        applyProfileEnvToProcess(resolvedEnv, { expanded: messageEnvFromVault });
                         currentClaudeEnvVars = mergeProfileIntoEnv(
                             stripNetworkProxyKeys(currentClaudeEnvVars),
                             resolvedEnv,
@@ -959,13 +1062,35 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     }
                     logger.debug(`[loop] Profile cleared (profileId: null) → reset to daemon baseline: ${Object.keys(daemonClaudeEnvVars).join(', ') || '(none)'}`);
                 }
-                // Sync profileId to session metadata so the App can read it on session list / load
+                // Sync profileId to session metadata so the App can read it on session list / load,
+                // and keep the daemon report / child environment on the switched profile instead
+                // of the one this process was spawned with.
+                metadata.profileId = currentProfileId;
+                if (currentProfileId) process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+                else delete process.env.HAPPY_INITIAL_PROFILE_ID;
                 session.updateMetadata((m) => ({ ...m, profileId: currentProfileId }))
                     .catch((err) => logger.debug('[loop] Failed to persist profileId to session metadata', err));
+                reportToDaemon();
             }
         } else {
             logger.debug(`[loop] User message received with no profileId override, using current: ${currentProfileId ?? '(none)'}`);
         }
+        // Smart Profile may resolve to the profile the process already uses; the env-switch
+        // branch above only stamps metadata when something changed, so persist the selected
+        // member explicitly so the App can show which account is currently active.
+        if (resolvedSmartProfileId
+            && currentProfileId === resolvedSmartProfileId
+            && metadata.profileId !== resolvedSmartProfileId) {
+            metadata.profileId = resolvedSmartProfileId;
+            process.env.HAPPY_INITIAL_PROFILE_ID = resolvedSmartProfileId;
+            session.updateMetadata((m) => ({ ...m, profileId: resolvedSmartProfileId }))
+                .catch((err) => logger.debug('[loop] Failed to persist Smart Profile member to metadata', err));
+            reportToDaemon();
+        }
+        // A cleared profile resets the process to the daemon baseline, which still carries the
+        // spawn-time Smart Profile env. Re-assert the current selection after that reset.
+        if (currentSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+        else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
         // The daemon's route table lives in memory, so a daemon restart under a live session
         // empties it. A message is the one point where both processes are certainly alive; the
         // re-registration costs one loopback request and nothing else when a route is already set.
@@ -1264,7 +1389,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         initialSessionId: initialClaudeSessionId,
         messageQueue,
         api,
-        allowedTools: happyServer.toolNames.map(toolName => `mcp__happy__${toolName}`),
+        allowedTools: happyServer.autoAllowedToolNames.map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             session.sendSessionEvent({ type: 'switch', mode: newMode });
             session.updateAgentState((currentState) => ({

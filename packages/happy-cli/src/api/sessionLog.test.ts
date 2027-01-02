@@ -424,6 +424,26 @@ describe('sub-agent streams', () => {
         expect(page.entries.every((e) => e.subagent === 'a')).toBe(true);
     });
 
+    it('filters the main thread without counting sub-agent entries', () => {
+        const tag = tagFor('main-thread');
+        appendSessionLog(tag, SITE, entry(1));
+        appendSessionLog(tag, SITE, sub(2, 'a'));
+        appendSessionLog(tag, SITE, sub(3, 'a'));
+        appendSessionLog(tag, SITE, entry(4));
+        appendSessionLog(tag, SITE, sub(5, 'b', 'call-b'));
+
+        const all = readSessionLogPage({ tag, site: SITE, mainThread: true });
+        expect(all.entries.map((e) => e.id)).toEqual(['id-1', 'id-4']);
+
+        const newest = readSessionLogPage({ tag, site: SITE, maxEntries: 1, mainThread: true });
+        expect(newest.entries.map((e) => e.id)).toEqual(['id-4']);
+        expect(newest.hasOlder).toBe(true);
+        const older = readSessionLogPage({
+            tag, site: SITE, before: newest.older, maxEntries: 1, mainThread: true,
+        });
+        expect(older.entries.map((e) => e.id)).toEqual(['id-1']);
+    });
+
     it('pages a sub-agent stream backwards', () => {
         const tag = tagFor('subagent-backward');
         for (let n = 1; n <= 5; n += 1) {

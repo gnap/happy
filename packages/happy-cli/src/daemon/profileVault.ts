@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 
 import { deriveRelayIdentity } from './relay/identity';
+import type { SmartProfileGroup } from '@/smartProfile/types';
 
 export const VAULT_SIGNING_PREFIX = 'happy-vault-v1.put';
 export const VAULT_READ_PREFIX = 'happy-vault-v1.get';
@@ -34,6 +35,30 @@ export function findVaultProfile(profiles: readonly VaultProfile[], idOrName: st
     return byName.length === 1 ? byName[0] : null;
 }
 
+function sanitizeSmartProfileGroups(value: unknown[]): SmartProfileGroup[] {
+    const groups: SmartProfileGroup[] = [];
+    for (const item of value) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        if (typeof record.id !== 'string' || !record.id.trim()) continue;
+        if (!Array.isArray(record.memberProfileIds)) continue;
+        const memberProfileIds = Array.from(new Set(
+            record.memberProfileIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+        ));
+        if (memberProfileIds.length === 0) continue;
+        const id = record.id.trim();
+        groups.push({
+            id,
+            name: typeof record.name === 'string' && record.name.trim() ? record.name.trim() : id,
+            ...(typeof record.harness === 'string' && record.harness.trim() ? { harness: record.harness.trim() } : {}),
+            memberProfileIds,
+            ...(record.strategy === 'priority' ? { strategy: 'priority' as const } : {}),
+            ...(typeof record.enabled === 'boolean' ? { enabled: record.enabled } : {}),
+        });
+    }
+    return groups;
+}
+
 export type VaultPayload = {
     schema: 1;
     vaultId: string;
@@ -42,6 +67,10 @@ export type VaultPayload = {
     profiles: VaultProfile[];
     /** Optional bindings used by the App to avoid republishing identical snapshots. */
     machineKeys?: Record<string, string>;
+    /** Account-level memory sync remote URL (newer snapshots only). */
+    memoryGitRemote?: string | null;
+    /** Smart Profile groups (additive; older daemons ignore them). */
+    smartProfiles?: SmartProfileGroup[];
     publishedAt: number;
 };
 
@@ -244,13 +273,20 @@ export function decryptVaultSnapshot(snapshot: VaultSnapshot, options: ProfileVa
         || payload.schema !== 1
         || payload.vaultId !== options.vaultId
         || payload.version !== envelope.version
-        || !Array.isArray(payload.profiles)) {
+        || !Array.isArray(payload.profiles)
+        || (payload.memoryGitRemote !== undefined
+            && payload.memoryGitRemote !== null
+            && typeof payload.memoryGitRemote !== 'string')
+        || (payload.smartProfiles !== undefined && !Array.isArray(payload.smartProfiles))) {
         throw new ProfileVaultError('bad-payload', 'vault payload is malformed or bound to another version');
     }
+    const sanitizedPayload = payload.smartProfiles !== undefined
+        ? { ...payload, smartProfiles: sanitizeSmartProfileGroups(payload.smartProfiles) }
+        : payload;
     return {
         version: envelope.version,
         keyEpoch: envelope.keyEpoch,
-        payload,
+        payload: sanitizedPayload,
         profiles: payload.profiles,
     };
 }
@@ -297,6 +333,11 @@ export class ProfileVaultClient {
 
     profiles(): VaultProfile[] {
         return this.current?.profiles ?? [];
+    }
+
+    smartProfiles(): SmartProfileGroup[] {
+        const groups = this.current?.payload.smartProfiles;
+        return Array.isArray(groups) ? groups : [];
     }
 
     profile(idOrName: string): VaultProfile | null {

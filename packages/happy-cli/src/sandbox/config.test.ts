@@ -1,5 +1,5 @@
-import { homedir } from 'node:os';
-import { isAbsolute, resolve } from 'node:path';
+import { homedir, platform, tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildSandboxRuntimeConfig } from './config';
 import type { SandboxConfig } from '@/persistence';
@@ -17,10 +17,40 @@ function resolveLikeRuntime(pathValue: string): string {
 function expectedSharedAgentStatePaths(): string[] {
     const codexHome = process.env.CODEX_HOME || '~/.codex';
     const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || '~/.claude';
+    const happyHome = process.env.HAPPY_HOME_DIR || '~/.happy';
     return [...new Set([
         resolveLikeRuntime(codexHome),
         resolveLikeRuntime(claudeConfigDir),
+        resolveLikeRuntime(happyHome),
     ])];
+}
+
+function expectedPlatformTempPaths(): string[] {
+    const home = homedir();
+    const paths: string[] = [];
+    const sysTmp = tmpdir();
+    if (platform() === 'darwin') {
+        const match = sysTmp.match(/^(\/(private\/)?var\/folders\/[^/]{2}\/[^/]+)\/T\/?$/);
+        if (match) {
+            paths.push(match[1]);
+            paths.push('/private' + match[1]);
+            paths.push(match[1] + '/T');
+            paths.push('/private' + match[1] + '/T');
+        }
+    }
+    paths.push(sysTmp);
+    paths.push('/tmp');
+    paths.push('/private/tmp');
+    if (platform() === 'darwin') paths.push(join(home, 'Library/Developer'));
+    if (platform() === 'darwin') paths.push(join(home, 'Library/Caches'));
+    else if (platform() === 'linux') paths.push(join(home, '.cache'));
+    paths.push(join(home, '.npm'));
+    if (platform() === 'darwin') paths.push(join(home, 'Library/Caches/bun'));
+    return paths;
+}
+
+function expectedAllowWrite(paths: string[]): string[] {
+    return [...new Set([...paths, ...expectedSharedAgentStatePaths(), ...expectedPlatformTempPaths()])];
 }
 
 function createConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
@@ -48,31 +78,28 @@ describe('buildSandboxRuntimeConfig', () => {
         );
 
         expect(runtimeConfig.allowPty).toBe(true);
-        expect(runtimeConfig.filesystem?.allowWrite).toEqual([
+        expect(runtimeConfig.filesystem?.allowWrite).toEqual(expectedAllowWrite([
             resolve(sessionPath),
             '/tmp',
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ]));
     });
 
     it('builds workspace isolation using workspaceRoot fallback to sessionPath', () => {
         const withWorkspaceRoot = buildSandboxRuntimeConfig(createConfig(), sessionPath);
-        expect(withWorkspaceRoot.filesystem?.allowWrite).toEqual([
+        expect(withWorkspaceRoot.filesystem?.allowWrite).toEqual(expectedAllowWrite([
             `${homedir()}/projects`,
             resolve(sessionPath),
             '/tmp',
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ]));
 
         const withoutWorkspaceRoot = buildSandboxRuntimeConfig(
             createConfig({ workspaceRoot: undefined }),
             sessionPath,
         );
-        expect(withoutWorkspaceRoot.filesystem?.allowWrite).toEqual([
+        expect(withoutWorkspaceRoot.filesystem?.allowWrite).toEqual(expectedAllowWrite([
             resolve(sessionPath),
             '/tmp',
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ]));
     });
 
     it('builds custom isolation from explicit custom paths', () => {
@@ -85,13 +112,12 @@ describe('buildSandboxRuntimeConfig', () => {
             sessionPath,
         );
 
-        expect(runtimeConfig.filesystem?.allowWrite).toEqual([
+        expect(runtimeConfig.filesystem?.allowWrite).toEqual(expectedAllowWrite([
             `${homedir()}/sandbox`,
             resolve(sessionPath, 'relative/write'),
             '/tmp',
             resolve(sessionPath, '../scratch'),
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ]));
     });
 
     it('maps blocked and allowed network modes', () => {
@@ -139,13 +165,12 @@ describe('buildSandboxRuntimeConfig', () => {
             sessionPath,
         );
 
-        expect(runtimeConfig.filesystem?.allowWrite).toEqual([
+        expect(runtimeConfig.filesystem?.allowWrite).toEqual(expectedAllowWrite([
             `${homedir()}/custom`,
             resolve(sessionPath, 'relative/custom'),
             `${homedir()}/extra`,
             resolve(sessionPath, './extra'),
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ]));
         expect(runtimeConfig.filesystem?.denyRead).toEqual([
             `${homedir()}/.ssh`,
             resolve(sessionPath, 'relative/read'),
@@ -154,6 +179,27 @@ describe('buildSandboxRuntimeConfig', () => {
             resolve(sessionPath, '.env'),
             resolve(sessionPath, 'relative/write-deny'),
         ]);
+    });
+
+    it('allows only Happy\'s machine SSH agent Unix socket', () => {
+        const originalHome = process.env.HAPPY_HOME_DIR;
+        const originalSocket = process.env.SSH_AUTH_SOCK;
+        try {
+            process.env.HAPPY_HOME_DIR = '~/.happy';
+            const expected = join(homedir(), '.happy', 'ssh-agent.sock');
+            process.env.SSH_AUTH_SOCK = expected;
+            const allowed = buildSandboxRuntimeConfig(createConfig({ networkMode: 'blocked' }), sessionPath);
+            expect(allowed.network?.allowUnixSockets).toEqual([expected]);
+
+            process.env.SSH_AUTH_SOCK = '/tmp/other-agent.sock';
+            const denied = buildSandboxRuntimeConfig(createConfig(), sessionPath);
+            expect(denied.network?.allowUnixSockets).toEqual([]);
+        } finally {
+            if (originalHome === undefined) delete process.env.HAPPY_HOME_DIR;
+            else process.env.HAPPY_HOME_DIR = originalHome;
+            if (originalSocket === undefined) delete process.env.SSH_AUTH_SOCK;
+            else process.env.SSH_AUTH_SOCK = originalSocket;
+        }
     });
 
     it('includes overridden CODEX_HOME and CLAUDE_CONFIG_DIR in allowWrite', () => {

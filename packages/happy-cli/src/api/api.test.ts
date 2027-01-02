@@ -409,6 +409,14 @@ describe('Api server error handling', () => {
             expect((sanitized as Record<string, unknown>).lifecycleState).toBeUndefined();
         });
 
+        it('publishes the current Smart Profile group to the App', () => {
+            const sanitized = sanitizeSessionMetadataForApp({
+                ...testMetadata,
+                currentSmartProfileId: 'smart-group-1',
+            });
+            expect(sanitized.currentSmartProfileId).toBe('smart-group-1');
+        });
+
         it('publishes the lineage uid but never the CLI tag', () => {
             // Two names for one session, and only one of them is the App's to hold: the tag stays
             // CLI-private, the uid is the identity the App persists beside the server id.
@@ -447,6 +455,24 @@ describe('Api server error handling', () => {
                 at: 1_700_000_000_000,
                 scope: 'session',
             });
+        });
+
+        it('publishes the desktop session requirement', () => {
+            expect(sanitizeSessionMetadataForApp({ ...testMetadata, requiresDesktop: true }).requiresDesktop).toBe(true);
+        });
+
+        it('syncs a changed desktop requirement in both directions', () => {
+            const current = { ...testMetadata, requiresDesktop: true };
+            const regular = { ...testMetadata, requiresDesktop: false };
+            expect(shouldSyncSessionMetadata(current, regular)).toBe(true);
+            expect(buildSyncedSessionMetadata(current, regular).requiresDesktop).toBe(false);
+            expect(buildSyncedSessionMetadata(regular, current).requiresDesktop).toBe(true);
+        });
+
+        it('does not churn metadata when an older process says nothing about the desktop mode', () => {
+            const current = { ...testMetadata, requiresDesktop: true };
+            expect(shouldSyncSessionMetadata(current, testMetadata)).toBe(false);
+            expect(buildSyncedSessionMetadata(current, testMetadata).requiresDesktop).toBe(true);
         });
 
         it('publishes the expected session status', () => {

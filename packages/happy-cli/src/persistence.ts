@@ -5,6 +5,7 @@
  */
 
 import { FileHandle } from 'node:fs/promises'
+import type { CapabilityActivation } from './daemon/machineCapabilities';
 import { readFile, writeFile, mkdir, open, unlink, rename, stat } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdirSync, renameSync, chmodSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -45,9 +46,9 @@ const TogetherAIConfigSchema = z.object({
 
 /** The `auth.json` a ChatGPT sign-in produced, kept so sessions can log in without the browser. */
 const CodexAuthSchema = z.object({
-    authJson: z.string().min(1),
+    authJson: z.string().min(1).optional(),
+    accountId: z.string().min(1).optional(),
     savedAt: z.number(),
-    accountId: z.string().optional(),
     email: z.string().optional(),
     planType: z.string().optional(),
 });
@@ -63,13 +64,48 @@ const CodexConfigSchema = z.object({
     auth: CodexAuthSchema.optional(),
 });
 
+const CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyCodexAuthReference';
+
+function isCodexAuthReferencePlaceholder(authJson: string | undefined): boolean {
+  if (!authJson) return false;
+  try {
+    const parsed = JSON.parse(authJson) as Record<string, unknown>;
+    const reference = parsed?.[CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY];
+    return !!reference && typeof reference === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function isCodexAuthAccountReference(auth: z.infer<typeof CodexAuthSchema> | undefined): auth is z.infer<typeof CodexAuthSchema> & { accountId: string } {
+  return !!auth?.accountId && (!auth.authJson || isCodexAuthReferencePlaceholder(auth.authJson));
+}
+
 /** The Antigravity unified OAuth token file a Google sign-in produced. */
 const AgyAuthSchema = z.object({
     tokenJson: z.string().min(1),
+    accountId: z.string().min(1).optional(),
     savedAt: z.number(),
     email: z.string().optional(),
     tier: z.string().optional(),
 });
+
+const AGY_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyAgyAuthReference';
+
+function isAgyAuthReferencePlaceholder(tokenJson: string | undefined): boolean {
+  if (!tokenJson) return false;
+  try {
+    const parsed = JSON.parse(tokenJson) as Record<string, unknown>;
+    const reference = parsed?.[AGY_AUTH_REFERENCE_PLACEHOLDER_KEY];
+    return !!reference && typeof reference === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function isAgyAuthAccountReference(auth: z.infer<typeof AgyAuthSchema> | undefined): auth is z.infer<typeof AgyAuthSchema> & { accountId: string } {
+  return !!auth?.accountId && (!auth.tokenJson || isAgyAuthReferencePlaceholder(auth.tokenJson));
+}
 
 /**
  * Antigravity's credential: an API key/endpoint, or a Google login materialised into a managed
@@ -263,9 +299,11 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
   // Codex endpoint: `runCodex` turns these into a managed CODEX_HOME/config.toml. Generic names
   // on purpose — the same variables mean the same thing to any Codex session, wherever it runs.
   if (profile.codexConfig) {
-    // A login is the whole credential; it travels base64 so an environment record carries it
-    // unchanged. An endpoint/key beside it would take Codex off the login, so they are not sent.
-    if (profile.codexConfig.auth?.authJson) {
+    // A shared login travels as its account id only; the token stays in the account document /
+    // local machine store. Legacy inline snapshots remain readable during the rollout.
+    if (isCodexAuthAccountReference(profile.codexConfig.auth)) {
+      envVars.CODEX_AUTH_ACCOUNT_ID = profile.codexConfig.auth.accountId;
+    } else if (profile.codexConfig.auth?.authJson) {
       envVars.CODEX_AUTH_JSON = Buffer.from(profile.codexConfig.auth.authJson, 'utf8').toString('base64');
       envVars.CODEX_AUTH_SAVED_AT = String(profile.codexConfig.auth.savedAt);
     } else {
@@ -275,12 +313,20 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
     if (profile.codexConfig.model) envVars.CODEX_MODEL = profile.codexConfig.model;
   }
 
-  // Antigravity credential: a Google login travels base64 and drives the managed Gemini dir;
-  // an API key/endpoint uses the variables Antigravity already reads.
+  // Antigravity credential: a Google login travels as an account reference; legacy inline token
+  // snapshots remain readable during rollout. An API key/endpoint uses the variables Antigravity
+  // already reads.
   if (profile.agyConfig) {
-    if (profile.agyConfig.auth?.tokenJson) {
+    if (isAgyAuthAccountReference(profile.agyConfig.auth)) {
+      envVars.AGY_AUTH_ACCOUNT_ID = profile.agyConfig.auth.accountId;
+      delete envVars.AGY_AUTH_JSON;
+      delete envVars.AGY_AUTH_SAVED_AT;
+      delete envVars.GEMINI_API_KEY;
+      delete envVars.GOOGLE_GEMINI_BASE_URL;
+    } else if (profile.agyConfig.auth?.tokenJson) {
       envVars.AGY_AUTH_JSON = Buffer.from(profile.agyConfig.auth.tokenJson, 'utf8').toString('base64');
       envVars.AGY_AUTH_SAVED_AT = String(profile.agyConfig.auth.savedAt);
+      delete envVars.AGY_AUTH_ACCOUNT_ID;
       delete envVars.GEMINI_API_KEY;
       delete envVars.GOOGLE_GEMINI_BASE_URL;
     } else {
@@ -437,6 +483,12 @@ export interface PersistedSession {
   lastHeartbeat?: number;
   /** Started through Happy Sidecar, in the user's desktop session. */
   requiresDesktop?: boolean;
+  /**
+   * Capabilities the process that currently (or last) represented this session was spawned
+   * with. This is activation evidence, not the requirement: requirements live in the lifecycle
+   * spec and `requiresDesktop`. Absent for rows written before the capability model.
+   */
+  capabilityActivations?: CapabilityActivation[];
   /**
    * Where this row came from: a process this machine started, or a session imported from the
    * server so that the catalog is complete on a machine that never ran it.

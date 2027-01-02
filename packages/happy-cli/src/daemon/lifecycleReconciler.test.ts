@@ -145,6 +145,41 @@ describe('decideReconcile', () => {
         })).toEqual({ kind: 'blocked', reason: 'want-not-observed', attempts: MAX_RECONCILE_ATTEMPTS });
     });
 
+    it('waits for a desktop session instead of failing or falling back to a regular spawn', () => {
+        const desktopSpec = spec({ requiresDesktop: true });
+        const waiting = decideReconcile({
+            spec: desktopSpec,
+            observation: { phase: 'Stopped', observedGeneration: 1, desktopAvailable: false },
+            now: 10_000,
+        });
+        expect(waiting).toEqual({
+            kind: 'waiting',
+            reason: 'desktop-unavailable',
+            nextCheckAt: 10_000 + RECONCILE_IN_FLIGHT_RECHECK_MS,
+        });
+
+        const progress = nextReconcileProgress(waiting, desktopSpec, undefined, 10_000);
+        expect(progress).toEqual({
+            generation: 2,
+            attempts: 0,
+            nextAttemptAt: 10_000 + RECONCILE_IN_FLIGHT_RECHECK_MS,
+        });
+        expect(decideReconcile({
+            spec: desktopSpec,
+            observation: { phase: 'Stopped', observedGeneration: 1, desktopAvailable: true },
+            progress,
+            now: 15_000,
+        })).toEqual({ kind: 'resume', reason: 'want-not-observed', attempt: 1 });
+    });
+
+    it('does not wait for a desktop when the want was already realized', () => {
+        expect(decideReconcile({
+            spec: spec({ requiresDesktop: true }),
+            observation: { phase: 'Running', observedGeneration: 2, desktopAvailable: false },
+            now: 10_000,
+        })).toEqual({ kind: 'settled' });
+    });
+
     it('keeps a blocked verdict until a newer generation arrives', () => {
         const blocked: ReconcileProgress = {
             generation: 2,

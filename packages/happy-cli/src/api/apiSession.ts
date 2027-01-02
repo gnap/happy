@@ -853,6 +853,12 @@ export class ApiSessionClient extends EventEmitter {
             this.tryPreferWsOutbound('socket_connect');
             this.stopFallbackPoll();
             this.rpcHandlerManager.onSocketConnect(this.socket);
+            // The badge should be live before the first edit too, and stay fresh if something
+            // outside the agent changes the tree. The watcher is single-flight and rate-limited;
+            // starting it here (and on tool results) only schedules one coalesced read.
+            if (this.metadata?.path) {
+                this.worktreeStatusWatcher().start();
+            }
             // Sync CLI version and git info (projectPath, branchName, isWorktree) on every connect.
             this.updateMetadata((metadata) => {
                 // Detect git info from the process's real cwd — the daemon pins
@@ -1150,6 +1156,75 @@ export class ApiSessionClient extends EventEmitter {
         return true;
     }
 
+    /**
+     * A user message delivered through the Happy Harness Agent API.
+     *
+     * The Agent API carries plaintext over the authenticated machine channel, while the legacy
+     * session path carries the App's ciphertext. This method closes that gap: it builds the same
+     * encrypted user record the App would have written, routes it through the normal incoming
+     * path (so the session log, legacy log-entry mirror and agent delivery all see it), and
+     * queues the ciphertext for the server so older clients keep receiving the conversation.
+     */
+    /**
+   * A follow-up user message for one Happy Harness child agent.
+   *
+   * It is written to the same durable local log under the child's plaintext `subagent` tag so
+   * the Agent API's child history projects it after a reload. It deliberately does not enter the
+   * server outbox: the child stream is local Happy Harness data and must not surface as a main
+   * conversation row in a legacy client.
+   */
+  deliverHarnessSubagentUserMessage(
+    subagent: string,
+    taskCall: string | undefined,
+    message: UserMessage,
+    localId: string,
+  ): void {
+    const raw: UserMessage = {
+      ...message,
+      role: 'user',
+      localKey: localId,
+    };
+    const ct = encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, raw));
+    this.routedMessageIds.add(`local:${localId}`);
+    const entry: SessionLogEntry = {
+      id: localId,
+      localId,
+      dir: 'in',
+      at: Date.now(),
+      c: ct,
+      subagent,
+      ...(taskCall ? { taskCall } : {}),
+      ...(this.subagents.logMetadata(subagent) ?? {}),
+    };
+    const anchor = appendSessionLog(this.sid, this.site, entry);
+    this.noteLogHead(anchor);
+    forwardSessionEventToDaemon({ t: 'log-entry', id: this.sessionId, entry, anchor });
+    this.announceLogGrowth();
+  }
+
+  deliverApiUserMessage(message: UserMessage, localId: string): boolean {
+        const alreadySeen = this.routedMessageIds.has(`local:${localId}`);
+        const raw: UserMessage = {
+            ...message,
+            role: 'user',
+            localKey: localId,
+        };
+        const ct = encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, raw));
+        this.routeIncomingMessage({
+            body: raw,
+            seq: undefined,
+            ct,
+            id: localId,
+            localId,
+        });
+        if (!alreadySeen) {
+            this.pendingOutbox.push({ content: ct, localId });
+            this.persistOutboxNow();
+            this.sendSync.invalidate();
+        }
+        return true;
+    }
+
     private authHeaders() {
         return {
             'Authorization': `Bearer ${this.token}`,
@@ -1207,6 +1282,15 @@ export class ApiSessionClient extends EventEmitter {
         // wire metadata the local log needs, carried alongside because the ciphertext is gone
         // once this method is entered.
         const { body: message, seq } = incoming;
+        // The server's echo can omit the wire `localId` while keeping the sender's localKey inside
+        // the decrypted body. Recover it here so the same message cannot be logged and routed a
+        // second time (and so two log copies collapse under one localId for history projection).
+        const bodyLocalId = message && typeof message === 'object'
+            && typeof (message as { localKey?: unknown }).localKey === 'string'
+            && (message as { localKey: string }).localKey.length > 0
+            ? (message as { localKey: string }).localKey
+            : null;
+        const localId = incoming.localId ?? bodyLocalId;
 
         // Deduplicate across the two ways one message can arrive twice. `seq` catches a WebSocket
         // push racing an HTTP fetch. `localId` catches the same user message arriving first over
@@ -1215,7 +1299,7 @@ export class ApiSessionClient extends EventEmitter {
         // hand the same message to the agent twice, which reads as the agent answering twice.
         const dedupKeys = [
             typeof seq === 'number' ? String(seq) : null,
-            incoming.localId ? `local:${incoming.localId}` : null,
+            localId ? `local:${localId}` : null,
         ].filter((key): key is string => key !== null);
         if (dedupKeys.some((key) => this.routedMessageIds.has(key))) {
             return;
@@ -1231,10 +1315,10 @@ export class ApiSessionClient extends EventEmitter {
         // them, so a message that arrives on the socket fast path and is later re-fetched over
         // HTTP would otherwise be logged twice.
         if (incoming.ct) {
-            const identity = incoming.localId ? this.logIdentityByLocalId.get(incoming.localId) : undefined;
+            const identity = localId ? this.logIdentityByLocalId.get(localId) : undefined;
             const entry: SessionLogEntry = {
-                id: incoming.id ?? incoming.localId ?? String(seq ?? ''),
-                localId: incoming.localId ?? null,
+                id: incoming.id ?? localId ?? String(seq ?? ''),
+                localId: localId ?? null,
                 dir: 'in',
                 at: Date.now(),
                 c: incoming.ct,
@@ -2235,7 +2319,7 @@ export class ApiSessionClient extends EventEmitter {
             const name = this.pendingToolNames.get(call);
             this.pendingToolNames.delete(call);
             if (changesWorktree(name)) {
-                this.worktreeStatusWatcher().trigger();
+                this.worktreeStatusWatcher().start();
             }
             return name;
         }

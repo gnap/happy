@@ -17,7 +17,7 @@ import { resolveSessionUid } from '@/api/sessionUid';
 import { configuration } from '@/configuration';
 import { projectPath } from '@/projectPath';
 import type { SandboxConfig } from '@/persistence';
-import { initialProfileIdFromEnv } from '@/utils/profileEnv';
+import { initialProfileIdFromEnv, initialSmartProfileIdFromEnv } from '@/utils/profileEnv';
 import { BUILD_VERSION } from '../version';
 
 /**
@@ -48,6 +48,8 @@ export interface CreateSessionMetadataOptions {
     sandbox?: SandboxConfig;
     /** Whether the backend runs with "dangerously skip permissions" behavior */
     dangerouslySkipPermissions?: boolean;
+    /** Whether this process was spawned inside the user's desktop session. Defaults to the spawn env. */
+    requiresDesktop?: boolean;
 }
 
 /**
@@ -119,6 +121,16 @@ export function detectWorktree(cwd: string): GitInfo | null {
  * const response = await api.getOrCreateSession({ tag: sessionTag, metadata, state });
  * ```
  */
+/**
+ * Whether the daemon started this process in the desktop session.
+ *
+ * The daemon sets this variable for every session it spawns, true or false; terminal sessions
+ * have no value and therefore run in the daemon/terminal domain.
+ */
+export function requiresDesktopFromEnv(): boolean {
+    return process.env.HAPPY_REQUIRES_DESKTOP === '1';
+}
+
 export function createSessionMetadata(opts: CreateSessionMetadataOptions): SessionMetadataResult {
     const state: AgentState = {
         controlledByUser: false,
@@ -128,6 +140,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
     const worktree = detectWorktree(cwd);
 
     const initialProfileId = initialProfileIdFromEnv();
+    const initialSmartProfileId = initialSmartProfileIdFromEnv();
     const metadata: Metadata = {
         path: cwd,
         host: os.hostname(),
@@ -149,7 +162,9 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
         flavor: opts.flavor,
         sandbox: opts.sandbox?.enabled ? opts.sandbox : null,
         dangerouslySkipPermissions: opts.dangerouslySkipPermissions ?? null,
+        requiresDesktop: opts.requiresDesktop ?? requiresDesktopFromEnv(),
         ...(initialProfileId ? { profileId: initialProfileId } : {}),
+        ...(initialSmartProfileId ? { currentSmartProfileId: initialSmartProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
             branchName: worktree.branchName,

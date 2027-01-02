@@ -5,6 +5,8 @@
 
 import { io, Socket } from 'socket.io-client';
 import os from 'os';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { logger } from '@/ui/logger';
 import { configuration, serverHttpsAgent } from '@/configuration';
 import { projectPath } from '@/projectPath';
@@ -15,11 +17,55 @@ import { backoff } from '@/utils/time';
 import { localRouteNames } from '@/daemon/proxy/routes';
 import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
-import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk } from '../daemon/types';
+import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk, UpdateSessionRequirementsResult } from '../daemon/types';
+import type { CliProxyActionResult, CliProxyControlSurface } from '../services/cliProxyService';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
+import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
+import type { HarnessSupportRequest, HarnessSupportResponse } from '@/harnessSupport';
+import type { UsageActivityRequest, UsageActivityResponse } from '@/usage/usageActivity';
 
 /** How long a best-effort daemon-state write may take before the caller moves on. */
 const DAEMON_STATE_WRITE_TIMEOUT_MS = 2000;
+/** How long an App's LAN metadata update waits for the server before queueing locally. */
+const MACHINE_METADATA_WRITE_TIMEOUT_MS = 5000;
+
+export type MachineMetadataUpdateAnswer =
+    | { result: 'success'; version: number; metadata: string }
+    | { result: 'version-mismatch'; version: number; metadata: string }
+    | { result: 'error'; message: string };
+
+function pendingMachineMetadataPath(): string {
+    return join(configuration.happyHomeDir, 'machine-metadata-pending.json');
+}
+
+function readPendingMachineMetadata(): MachineMetadata | null {
+    try {
+        const path = pendingMachineMetadataPath();
+        if (!existsSync(path)) return null;
+        const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as MachineMetadata : null;
+    } catch {
+        return null;
+    }
+}
+
+function writePendingMachineMetadata(metadata: MachineMetadata): void {
+    try {
+        mkdirSync(configuration.happyHomeDir, { recursive: true });
+        writeFileSync(pendingMachineMetadataPath(), JSON.stringify(metadata), { mode: 0o600 });
+    } catch (error) {
+        logger.debug('[API MACHINE] Failed to persist pending machine metadata:', error);
+    }
+}
+
+function clearPendingMachineMetadataFile(): void {
+    try {
+        const path = pendingMachineMetadataPath();
+        if (existsSync(path)) unlinkSync(path);
+    } catch {
+        /* best effort */
+    }
+}
 
 function getLocalMachineMetadata(): MachineMetadata {
     // The routes this machine serves are part of what it is, as far as an App is concerned: they
@@ -67,10 +113,16 @@ function sameNames(a: string[] | undefined, b: string[] | undefined): boolean {
 }
 
 export function buildSyncedMachineMetadata(current: MachineMetadata | null, local: MachineMetadata): MachineMetadata {
-    return {
+    const merged: MachineMetadata = {
         ...(current ?? {}),
         ...local,
     };
+    // The route list is owned by this machine: when it now serves none, the old names must go
+    // rather than survive through the spread above and keep offering routes that are gone.
+    if (local.proxyRoutes === undefined) {
+        delete merged.proxyRoutes;
+    }
+    return merged;
 }
 
 interface ServerToDaemonEvents {
@@ -138,6 +190,11 @@ type MachineRpcHandlers = {
     /** Stop a session and keep it, marked archived. */
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
+    updateSessionRequirements?: (sessionId: string, requirements: import('@/daemon/machineCapabilities').SessionRequirement[]) => UpdateSessionRequirementsResult | Promise<UpdateSessionRequirementsResult>;
+    cliProxyService?: CliProxyControlSurface;
+    getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
+    getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
+    getHarnessSupport: (request: HarnessSupportRequest) => Promise<HarnessSupportResponse>;
     requestShutdown: () => void;
 }
 
@@ -168,21 +225,31 @@ export class ApiMachineClient {
         deleteSession,
         archiveSession,
         restartSession,
+        updateSessionRequirements,
+        cliProxyService,
+        getProviderUsage,
+        getUsageActivity,
+        getHarnessSupport,
         requestShutdown
     }: MachineRpcHandlers) {
         // Register spawn session handler
         this.rpcHandlerManager.registerHandler('spawn-happy-session', async (params: any) => {
-            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
+            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, profileId, smartProfileId, smartProfileTier, profileEnvFallback, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
             // Keys only: the values carry provider tokens, and a profile can name its SOCKS5 hop
             // there too — a URL with credentials this log has no business holding.
-            logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
+            logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} profile=${typeof profileId === 'string' ? profileId : '(none)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} envFallback=${profileEnvFallback === true} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
 
             if (!directory) {
                 throw new Error('Directory is required');
             }
 
             const result = await spawnSession({
-                directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, environmentVariables, sandboxConfig,
+                directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token,
+                ...(typeof profileId === 'string' || profileId === null ? { profileId } : {}),
+                ...(typeof smartProfileId === 'string' || smartProfileId === null ? { smartProfileId } : {}),
+                ...(typeof smartProfileTier === 'string' ? { smartProfileTier } : {}),
+                ...(profileEnvFallback === true ? { profileEnvFallback: true } : {}),
+                environmentVariables, sandboxConfig,
                 ...(requiresDesktop === true ? { requiresDesktop: true } : {}),
                 ...(expect === 'accepted' ? { expectAccepted: true } : {}),
                 ...(typeof generation === 'number' ? { generation } : {}),
@@ -218,6 +285,16 @@ export class ApiMachineClient {
                         ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
                         generation: result.generation,
                         phase: result.phase,
+                        ...(result.directory ? { directory: result.directory } : {}),
+                        ...(result.agent ? { agent: result.agent } : {}),
+                        ...(result.machineId ? { machineId: result.machineId } : {}),
+                        ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+                        ...(result.homeDir ? { homeDir: result.homeDir } : {}),
+                        ...(result.projectPath ? { projectPath: result.projectPath } : {}),
+                        ...(result.branchName ? { branchName: result.branchName } : {}),
+                        ...(result.isWorktree !== undefined ? { isWorktree: result.isWorktree } : {}),
+                        ...(result.profileId ? { profileId: result.profileId } : {}),
+                        ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
                     };
 
                 case 'requestToApproveDirectoryCreation':
@@ -351,13 +428,27 @@ export class ApiMachineClient {
                 )
                 : undefined;
             const proxyViaRelay = typeof params?.proxyViaRelay === 'boolean' ? params.proxyViaRelay : undefined;
-            const profile: RestartProfileAsk | undefined = environmentVariables !== undefined || proxyViaRelay !== undefined
+            const profileId = typeof params?.profileId === 'string' || params?.profileId === null
+                ? params.profileId as string | null
+                : undefined;
+            const smartProfileId = typeof params?.smartProfileId === 'string' || params?.smartProfileId === null
+                ? params.smartProfileId as string | null
+                : undefined;
+            const smartProfileTier = typeof params?.smartProfileTier === 'string' || params?.smartProfileTier === null
+                ? params.smartProfileTier as string | null
+                : undefined;
+            const profileEnvFallback = params?.profileEnvFallback === true;
+            const profile: RestartProfileAsk | undefined = profileId !== undefined || smartProfileId !== undefined || environmentVariables !== undefined || proxyViaRelay !== undefined
                 ? {
+                    ...(profileId !== undefined ? { profileId } : {}),
+                    ...(smartProfileId !== undefined ? { smartProfileId } : {}),
+                    ...(smartProfileTier !== undefined ? { smartProfileTier } : {}),
                     ...(environmentVariables !== undefined ? { environmentVariables } : {}),
+                    ...(profileEnvFallback ? { profileEnvFallback: true } : {}),
                     ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
                 }
                 : undefined;
-            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profile ? 'carried' : 'recovered'}`);
+            logger.debug(`[API MACHINE] restartSession params: sessionId=${sessionId}, sandboxConfig=${JSON.stringify(sandboxConfig)}, expect=${expect ?? 'legacy'}, generation=${generation ?? '-'}, profile=${profileId !== undefined ? `id=${profileId ?? '(none)'}` : smartProfileId !== undefined ? `smart=${smartProfileId ?? '(none)'}` : environmentVariables !== undefined || proxyViaRelay !== undefined ? 'carried' : 'recovered'}`);
 
             if (expect === 'accepted' || typeof generation === 'number') {
                 // The acceptance answer is synchronous work (the generation checks and recording
@@ -377,6 +468,70 @@ export class ApiMachineClient {
                 logger.debug(`[API MACHINE] restartSession: ${sessionId} — error:`, err);
             });
             return { success: true, accepted: true, stage: 'scheduled', ref: sessionId, phase: 'Restarting' };
+        });
+
+        // Update declared session requirements without restarting. The App uses this to turn
+        // the GUI capability requirement on/off for an existing conversation; satisfying a new
+        // requirement is still the single restart action's job.
+        this.rpcHandlerManager.registerHandler('updateSessionRequirements', async (params: any) => {
+            const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
+            const requirements = Array.isArray(params?.requirements) ? params.requirements : null;
+            if (!sessionId) {
+                throw new Error('Session ID is required');
+            }
+            if (!requirements) {
+                throw new Error('Requirements must be an array');
+            }
+            if (!updateSessionRequirements) {
+                return { success: false, reason: 'unsupported', error: 'this daemon cannot update session requirements' } satisfies UpdateSessionRequirementsResult;
+            }
+            return updateSessionRequirements(sessionId, requirements);
+        });
+
+        // CLIProxyAPI machine-service management over the server-carried machine RPC. The App
+        // reaches the same operations over LAN directly; this is the same daemon service.
+        if (cliProxyService) {
+            this.rpcHandlerManager.registerHandler('cliProxyStatus', async () => {
+                return { service: await cliProxyService.status() };
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyStart', async () => {
+                return await cliProxyService.start();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyStop', async () => {
+                return await cliProxyService.stop();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyRestart', async () => {
+                return await cliProxyService.restart();
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyUpdateConfig', async (params: any) => {
+                return await cliProxyService.updateConfig({
+                    ...(params?.port !== undefined ? { port: params.port } : {}),
+                    ...(params?.host !== undefined ? { host: params.host } : {}),
+                });
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyCreateKey', async (params: any) => {
+                return await cliProxyService.createKey(typeof params?.label === 'string' ? params.label : undefined);
+            });
+            this.rpcHandlerManager.registerHandler('cliProxyRevokeKey', async (params: any) => {
+                const keyId = typeof params?.keyId === 'string' ? params.keyId : '';
+                if (!keyId) return { success: false, service: await cliProxyService.status(), error: 'API key id is required.' } satisfies CliProxyActionResult;
+                return await cliProxyService.revokeKey(keyId);
+            });
+        }
+
+        // Register provider plan-usage handler. The caller sends only authenticated harness
+        // profiles; secrets stay inside the encrypted machine RPC and are never logged here.
+        this.rpcHandlerManager.registerHandler('getProviderUsage', async (params: any) => {
+            return await getProviderUsage(params as ProviderUsageRequest);
+        });
+
+        this.rpcHandlerManager.registerHandler('getUsageActivity', async (params: any) => {
+            return await getUsageActivity(params as UsageActivityRequest);
+        });
+
+        // Daemon-side harness/CLI detection for the composer's harness and profile pickers.
+        this.rpcHandlerManager.registerHandler('getHarnessSupport', async (params: any) => {
+            return await getHarnessSupport(params as HarnessSupportRequest);
         });
 
         // Register stop daemon handler
@@ -422,9 +577,159 @@ export class ApiMachineClient {
         });
     }
 
+    /**
+     * Refresh this machine's static metadata, including the named routes it serves.
+     *
+     * Bounded and offline-safe: `updateMachineMetadataFromLan` sends with a timeout when the
+     * socket is up and queues locally when it is not, so a route refresh can never leave the
+     * daemon retrying a dead server forever. Change detection happens first, so a route list that
+     * did not move costs nothing.
+     */
+    async syncStaticMachineMetadata(): Promise<void> {
+        const localMetadata = getLocalMachineMetadata();
+        if (this.machine.metadata && !shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
+            return;
+        }
+        const merged = buildSyncedMachineMetadata(this.machine.metadata, localMetadata);
+        const answer = await this.updateMachineMetadataFromLan({
+            metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, merged)),
+            expectedVersion: this.machine.metadataVersion,
+        });
+        if (answer.result !== 'success') {
+            logger.debug('[API MACHINE] Static metadata sync did not apply:', answer);
+        }
+    }
+
+    /**
+     * Ask the server to advance the machine metadata, bounded in time.
+     *
+     * Null means the server did not answer before the bound — the caller then applies the edit
+     * locally and queues it for replay instead of leaving the App waiting on a dead socket.
+     */
+    private async emitServerMetadataUpdate(
+        metadata: string,
+        expectedVersion: number,
+    ): Promise<MachineMetadataUpdateAnswer | null> {
+        const ack = this.socket.emitWithAck('machine-update-metadata', {
+            machineId: this.machine.id,
+            metadata,
+            expectedVersion,
+        }) as Promise<MachineMetadataUpdateAnswer>;
+        ack.catch(() => undefined);
+        const timeout = new Promise<null>((resolve) => {
+            setTimeout(() => resolve(null), MACHINE_METADATA_WRITE_TIMEOUT_MS).unref?.();
+        });
+        return await Promise.race([ack, timeout]);
+    }
+
+    /**
+     * Apply a machine metadata update that arrived over the LAN.
+     *
+     * With the server socket up, the edit is forwarded unchanged (same ciphertext and same CAS
+     * check), so the server remains the version authority and other clients see the usual update.
+     * With the server unreachable, the daemon accepts the edit locally when its version matches,
+     * bumps its local version and queues the metadata on disk; `flushPendingMachineMetadata`
+     * replays it against the server's current version on the next connect.
+     */
+    async updateMachineMetadataFromLan(params: { metadata: string; expectedVersion: number }): Promise<MachineMetadataUpdateAnswer> {
+        let decoded: MachineMetadata;
+        try {
+            decoded = decrypt(this.machine.encryptionKey, this.machine.encryptionVariant, decodeBase64(params.metadata)) as MachineMetadata;
+        } catch {
+            return { result: 'error', message: 'metadata is not encrypted for this machine' };
+        }
+        if (!decoded) {
+            return { result: 'error', message: 'metadata is not encrypted for this machine' };
+        }
+        if (typeof decoded !== 'object' || Array.isArray(decoded)) {
+            return { result: 'error', message: 'invalid machine metadata' };
+        }
+        if (this.socket?.connected) {
+            try {
+                const answer = await this.emitServerMetadataUpdate(params.metadata, params.expectedVersion);
+                if (answer) {
+                    if (answer.result === 'success') {
+                        this.machine.metadata = decoded;
+                        this.machine.metadataVersion = answer.version;
+                        clearPendingMachineMetadataFile();
+                    } else if (answer.result === 'version-mismatch') {
+                        this.machine.metadata = decrypt(this.machine.encryptionKey, this.machine.encryptionVariant, decodeBase64(answer.metadata)) as MachineMetadata;
+                        this.machine.metadataVersion = answer.version;
+                    }
+                    return answer;
+                }
+            } catch (error) {
+                logger.debug('[API MACHINE] Server metadata update failed; queueing locally:', error);
+            }
+        }
+        if (params.expectedVersion !== this.machine.metadataVersion) {
+            return {
+                result: 'version-mismatch',
+                version: this.machine.metadataVersion,
+                metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, this.machine.metadata)),
+            };
+        }
+        const version = params.expectedVersion + 1;
+        this.machine.metadata = decoded;
+        this.machine.metadataVersion = version;
+        writePendingMachineMetadata(decoded);
+        logger.debug('[API MACHINE] Machine metadata update queued locally (server unreachable)');
+        return { result: 'success', version, metadata: params.metadata };
+    }
+
+    /**
+     * Replay a metadata edit accepted while the server was unreachable.
+     *
+     * Merges the pending fields over the server's current metadata (keeping static daemon facts
+     * fresh via `buildSyncedMachineMetadata`) and retries with `backoff` on version conflicts, so
+     * an edit made on the LAN is not lost to another device's concurrent update.
+     */
+    private async flushPendingMachineMetadata(): Promise<void> {
+        const pending = readPendingMachineMetadata();
+        if (!pending) return;
+        const localMetadata = getLocalMachineMetadata();
+        await backoff(async () => {
+            const base = (this.machine.metadata ?? {}) as MachineMetadata;
+            const merged = buildSyncedMachineMetadata({ ...base, ...pending }, localMetadata);
+            const answer = await this.socket.emitWithAck('machine-update-metadata', {
+                machineId: this.machine.id,
+                metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, merged)),
+                expectedVersion: this.machine.metadataVersion,
+            }) as MachineMetadataUpdateAnswer;
+            if (answer.result === 'success') {
+                this.machine.metadata = merged;
+                this.machine.metadataVersion = answer.version;
+                clearPendingMachineMetadataFile();
+                logger.debug('[API MACHINE] Pending machine metadata flushed');
+                return;
+            }
+            if (answer.result === 'version-mismatch') {
+                this.machine.metadata = decrypt(this.machine.encryptionKey, this.machine.encryptionVariant, decodeBase64(answer.metadata)) as MachineMetadata;
+                this.machine.metadataVersion = answer.version;
+                throw new Error('Pending machine metadata version mismatch');
+            }
+            throw new Error(answer.message || 'Pending machine metadata update failed');
+        });
+    }
+
     /** Whether the machine socket is currently connected. */
     isSocketConnected(): boolean {
         return this.socket.connected;
+    }
+
+    /**
+     * Runs one machine-scoped RPC on the daemon's own channel.
+     *
+     * The same handler table, framing and machine-key encryption the server's `rpc-call` path
+     * uses: `params` arrives encrypted by the caller with the machine key, the handler decrypts
+     * it and the encrypted answer goes back. The LAN route only replaces the transport, not the
+     * protocol.
+     */
+    async handleRpc(method: string, params: string): Promise<string> {
+        return await this.rpcHandlerManager.handleRequest({
+            method: `${this.machine.id}:${method}`,
+            params,
+        });
     }
 
     /**
@@ -547,7 +852,13 @@ export class ApiMachineClient {
 
             // metadataVersion 0 means registration fell back to offline mode: our copy is the
             // local metadata, not the server's, which may still name a previous CLI version.
-            if (this.machine.metadataVersion === 0 || shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
+            if (readPendingMachineMetadata()) {
+                // A rename accepted over the LAN while the server was unreachable takes precedence;
+                // its flush also refreshes the static fields on the way through.
+                this.flushPendingMachineMetadata().catch((error) => {
+                    logger.debug('[API MACHINE] Failed to flush pending machine metadata on connect:', error);
+                });
+            } else if (this.machine.metadataVersion === 0 || shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
                 logger.debug('[API MACHINE] Local machine metadata changed, syncing static metadata');
                 this.updateMachineMetadata((metadata) => buildSyncedMachineMetadata(metadata, localMetadata)).catch((error) => {
                     logger.debug('[API MACHINE] Failed to sync machine metadata on connect:', error);
@@ -562,7 +873,12 @@ export class ApiMachineClient {
                 status: 'running',
                 pid: process.pid,
                 httpPort: this.machine.daemonState?.httpPort,
-                startedAt: Date.now()
+                startedAt: Date.now(),
+                // Capability, not runtime state: an existing machine record created by an older
+                // CLI does not have it, and without it Apps fall back to sending full profile
+                // env on every message instead of resolving the profile from this daemon's vault.
+                profileIdResolution: true,
+            smartProfile: true,
             }));
 
 

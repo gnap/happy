@@ -51,7 +51,8 @@ const mocks = vi.hoisted(() => {
     mockLoop: vi.fn(async () => 0),
     mockStartHappyServer: vi.fn(async () => ({
       url: 'http://127.0.0.1:9999',
-      toolNames: ['bash'],
+      toolNames: ['bash', 'memory_context', 'memory_search', 'memory_remember', 'memory_retract'],
+      autoAllowedToolNames: ['bash', 'memory_context', 'memory_search'],
       stop: vi.fn(),
     })),
     mockStartHookServer: vi.fn(async () => ({
@@ -85,9 +86,9 @@ const mocks = vi.hoisted(() => {
     mockLoggerInfoDeveloper: vi.fn(),
     mockLoggerInfo: vi.fn(),
     mockLoggerWarn: vi.fn(),
-    mockExistsSync: vi.fn(() => false),
-    mockReadFileSync: vi.fn(),
-    mockWriteFileSync: vi.fn(),
+    mockExistsSync: vi.fn((_path: string) => false),
+    mockReadFileSync: vi.fn((_path: string, _encoding?: string): string => ''),
+    mockWriteFileSync: vi.fn((_path: string, _data?: string, _encoding?: string) => undefined),
     mockProcessExit: vi.fn(),
     mockSetInterval: vi.fn(),
   };
@@ -206,6 +207,7 @@ vi.mock('@/daemon/run', () => ({
 }));
 
 import { ApiClient } from '@/api/api';
+import { sessionKeyPath } from '@/api/sessionKeyPersistence';
 import { runClaude } from './runClaude';
 import { loop } from '@/claude/loop';
 
@@ -246,6 +248,13 @@ describe('runClaude resume plumbing', () => {
         initialSessionId: 'claude-chat-123',
       }),
     );
+    const loopOptions = vi.mocked(loop).mock.calls[0]?.[0] as {
+      allowedTools?: string[];
+    };
+    expect(loopOptions.allowedTools).toContain('mcp__happy__memory_context');
+    expect(loopOptions.allowedTools).toContain('mcp__happy__memory_search');
+    expect(loopOptions.allowedTools).not.toContain('mcp__happy__memory_remember');
+    expect(loopOptions.allowedTools).not.toContain('mcp__happy__memory_retract');
   });
 
   /**
@@ -379,5 +388,71 @@ describe('runClaude resume plumbing', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     expect(resolveServerSession).toHaveBeenCalledWith(expect.objectContaining({ seq: 77 }));
+  });
+
+  it('does not reuse the legacy global Claude key for a fresh session tag', async () => {
+    // The unkeyed global file is a single-session leftover. Reading it for a new tag gave every
+    // fresh chat the previous chat's key, so the daemon-wrapped key and the key the child used
+    // diverged and the App could not decrypt the new session's metadata.
+    const globalPath = '/tmp/happy-home/claude-session-key';
+    const legacyKey = new Uint8Array([4, 5, 6]);
+    mocks.mockExistsSync.mockImplementation((keyPath: string) => keyPath === globalPath);
+    mocks.mockReadFileSync.mockReturnValue(Buffer.from(legacyKey).toString('base64'));
+    try {
+      await runClaude({} as any, {
+        startedBy: 'daemon',
+        startingMode: 'remote',
+      });
+    } finally {
+      mocks.mockExistsSync.mockImplementation(() => false);
+      mocks.mockReadFileSync.mockReset();
+    }
+
+    const opts = mocks.mockGetOrCreateSession.mock.calls[0][0];
+    expect(opts.existingEncryptionKey).toBeUndefined();
+  });
+
+  it('falls back to the legacy global Claude key only when resuming', async () => {
+    const globalPath = '/tmp/happy-home/claude-session-key';
+    const legacyKey = new Uint8Array([4, 5, 6]);
+    mocks.mockExistsSync.mockImplementation((keyPath: string) => keyPath === globalPath);
+    mocks.mockReadFileSync.mockReturnValue(Buffer.from(legacyKey).toString('base64'));
+    try {
+      await runClaude({} as any, {
+        startedBy: 'daemon',
+        startingMode: 'remote',
+        resumeSessionTag: 'legacy-tag',
+      });
+    } finally {
+      mocks.mockExistsSync.mockImplementation(() => false);
+      mocks.mockReadFileSync.mockReset();
+    }
+
+    const opts = mocks.mockGetOrCreateSession.mock.calls[0][0];
+    expect(opts.existingEncryptionKey).toEqual(legacyKey);
+  });
+
+  it('prefers the tag-keyed key over legacy Claude key files', async () => {
+    const canonicalPath = sessionKeyPath('session-tag-1');
+    const globalPath = '/tmp/happy-home/claude-session-key';
+    const canonicalKey = new Uint8Array([8, 8]);
+    const legacyKey = new Uint8Array([4, 5, 6]);
+    mocks.mockExistsSync.mockImplementation((keyPath: string) => keyPath === canonicalPath || keyPath === globalPath);
+    mocks.mockReadFileSync.mockImplementation((keyPath: string) => Buffer.from(
+      keyPath === canonicalPath ? canonicalKey : legacyKey,
+    ).toString('base64'));
+    try {
+      await runClaude({} as any, {
+        startedBy: 'daemon',
+        startingMode: 'remote',
+        resumeSessionTag: 'session-tag-1',
+      });
+    } finally {
+      mocks.mockExistsSync.mockImplementation(() => false);
+      mocks.mockReadFileSync.mockReset();
+    }
+
+    const opts = mocks.mockGetOrCreateSession.mock.calls[0][0];
+    expect(opts.existingEncryptionKey).toEqual(canonicalKey);
   });
 });

@@ -4,27 +4,50 @@ import { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { getUserMessageText } from '@/api/types';
 import type { UserMessage, Metadata } from '@/api/types';
-import type { AgentMessage } from '@/agent/core';
+import type { AgentBackend, AgentMessage, StartSessionResult } from '@/agent/core';
 import { AcpBackend, type AcpPermissionHandler } from './AcpBackend';
 import { AcpCursorBackend } from './AcpCursorBackend';
 import { DefaultTransport } from '@/agent/transport';
 import { AcpSessionManager } from './AcpSessionManager';
+import { AntigravityBackgroundTasks } from './antigravityTasks';
+import { reconcileSubagentRecords } from '@/api/subagents';
 import type { SessionEnvelope } from '@slopus/happy-wire';
 import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
-import { Credentials, readSettings, writeSessionPidFile, removeSessionPidFile } from '@/persistence';
+import { Credentials, readSettings, writeSessionPidFile, removeSessionPidFile, getProfileEnvironmentVariables } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/run';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
-import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
+import { startUnixSocketClient, reportLanDelivery, resolveDaemonProfile } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
+import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
-import { applyNetworkProxyPolicy, networkProxySettled, resetNetworkProxyPolicy } from '@/utils/networkProxy';
-import { readProfileAgyAuth, writeProfileAgyAuth } from './profileAgyAuth';
+import {
+  applyNetworkProxyPolicy,
+  networkProxySettled,
+  profileEnvChanged,
+  reassertNetworkProxy,
+  resetNetworkProxyPolicy,
+  stripNetworkProxyKeys,
+} from '@/utils/networkProxy';
+import {
+  applyProfileEnvToProcess,
+  initialProfileIdFromEnv,
+  isProfileManagedEnvKey,
+  mergeProfileIntoEnv,
+} from '@/utils/profileEnv';
+import { readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from './profileAgyAuth';
+import { ensureFreshAgyAuth, materializeAgyAuthForSession } from './agyAuthStore';
+import { readAcpSessionRef, writeAcpSessionRef } from './sessionRef';
+import { initialLegacySmartProfileId, isLegacySmartProfileAutoTurn, resolveLegacySmartProfileSelection } from '@/smartProfile/legacy';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import {
@@ -283,6 +306,16 @@ type AcpSwitchMode = {
   permissionMode?: string;
   model?: string | null;
   effort?: string | null;
+  /** Profile fields only when this message states them. */
+  profileId?: string | null;
+  profileIdProvided?: boolean;
+  smartProfileId?: string | null;
+  smartProfileIdProvided?: boolean;
+  smartProfileTier?: string | null;
+  smartProfileSelectionMode?: 'human' | 'auto';
+  profileEnvironmentVariables?: Record<string, string>;
+  profileEnvFallback?: boolean;
+  profileProxyViaRelay?: boolean;
 };
 
 type AcpSelectableOption = {
@@ -333,39 +366,47 @@ function flattenSelectOptions(options: unknown): AcpSelectableOption[] {
   return flattened;
 }
 
+function matchesConfigCategoryFallback(
+  option: SessionConfigOption,
+  category: 'mode' | 'model' | 'thought_level',
+): boolean {
+  const id = normalizeComparable(option.id);
+  const name = normalizeComparable(option.name);
+  const tokens = (value: string) => value.split(/[^a-z0-9]+/).filter(Boolean);
+  const hasToken = (words: readonly string[]) =>
+    tokens(id).some((token) => words.includes(token))
+    || tokens(name).some((token) => words.includes(token));
+
+  if (category === 'model') {
+    return hasToken(['model', 'models']);
+  }
+  if (category === 'thought_level') {
+    return hasToken(['thought', 'thoughts', 'effort', 'efforts', 'reasoning']);
+  }
+  return hasToken(['mode', 'modes', 'permission', 'permissions']);
+}
+
 function extractConfigSelector(
   configOptions: SessionConfigOption[],
   category: 'mode' | 'model' | 'thought_level',
 ): AcpConfigSelector | null {
-  const optionMatchesCategory = (option: SessionConfigOption): boolean => {
-    if (option.category === category) {
-      return true;
-    }
-    // Some ACP providers omit category; fallback to id/name heuristics.
-    const id = normalizeComparable(option.id);
-    const name = normalizeComparable(option.name);
-    if (category === 'model') {
-      return id.includes('model') || name.includes('model');
-    }
-    if (category === 'thought_level') {
-      const matchesEffort = (value: string) =>
-        value.includes('thought') || value.includes('effort') || value.includes('reasoning');
-      return matchesEffort(id) || matchesEffort(name);
-    }
-    return id.includes('mode') || id.includes('permission') || name.includes('mode') || name.includes('permission');
-  };
+  const selectable = configOptions.filter((option) => option.type === 'select');
 
-  for (const option of configOptions) {
-    if (option.type !== 'select' || !optionMatchesCategory(option)) {
-      continue;
-    }
-    return {
-      configId: option.id,
-      currentCode: option.currentValue,
-      options: flattenSelectOptions(option.options),
-    };
+  // Prefer an explicit category match before any heuristic. Providers such as Antigravity
+  // publish `model` before `mode`; a substring heuristic like `"model".includes("mode")` would
+  // otherwise select the model option as the permission-mode selector.
+  const exact = selectable.find((option) => option.category === category);
+  const option = exact ?? selectable.find((candidate) =>
+    !candidate.category && matchesConfigCategoryFallback(candidate, category),
+  );
+  if (!option) {
+    return null;
   }
-  return null;
+  return {
+    configId: option.id,
+    currentCode: option.currentValue,
+    options: flattenSelectOptions(option.options),
+  };
 }
 
 function normalizeComparable(value: string): string {
@@ -604,32 +645,110 @@ export interface RunAcpOptions {
 
 export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const verbose = opts.verbose === true;
+  const isAntigravity = opts.agentName === 'agy' || opts.agentName === 'antigravity';
   // When daemon restarts an acp-cursor session, it passes --resume-session-tag so we
   // reconnect to the same server session instead of creating a new one.
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
   connectionState.setBackend(opts.agentName);
+  let currentSmartProfileId: string | null = initialLegacySmartProfileId();
+
+  // The environment the daemon gave this process is the baseline a cleared profile returns to,
+  // and the snapshot the first message is compared against (the App resends the active profile).
+  const spawnProfileEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && isProfileManagedEnvKey(key)) {
+      spawnProfileEnv[key] = value;
+    }
+  }
+  for (const key of (process.env.HAPPY_PROFILE_ENV_KEYS ?? '').split(',')) {
+    const name = key.trim();
+    const value = name ? process.env[name] : undefined;
+    if (name && value !== undefined) {
+      spawnProfileEnv[name] = value;
+    }
+  }
+  let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
+  let currentProfileEnv: Record<string, string> = { ...spawnProfileEnv };
+  let currentViaRelay: boolean | null = process.env.HAPPY_PROXY_VIA_RELAY === undefined
+    ? null
+    : process.env.HAPPY_PROXY_VIA_RELAY === '1';
 
   // A profile's route has to be in this process's environment before the agent is spawned: the
   // agent inherits it, and a profile that selected a route must not dial the model directly.
   applyNetworkProxyPolicy({}, { label: sessionTag });
   await networkProxySettled();
 
-  // A profile's Antigravity Google login travels as the unified token JSON. Materialise it into
-  // a per-session Gemini directory and point `agy acp` at it; the profile credential is the whole
-  // login, so any inherited Gemini API key is removed so ACP does not prefer it.
+  // A profile's Antigravity Google login is referenced by its account document. Materialise the
+  // shared token into a per-session Gemini directory and point `agy acp` at it; the profile
+  // credential is the whole login, so any inherited Gemini API key is removed so ACP does not
+  // prefer it. Legacy inline AGY_AUTH_JSON profiles remain readable during rollout.
+  const agyAuthRuntime = (() => {
+    const encryption = opts.credentials.encryption;
+    const base = {
+      happyHomeDir: configuration.happyHomeDir,
+      relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+    };
+    if (encryption.type === 'dataKey' && encryption.signPublicKey) {
+      return {
+        ...base,
+        machineKey: encryption.machineKey,
+        accountSigningPublicKey: encryption.signPublicKey,
+      };
+    }
+    return base;
+  })();
+  const baseBackendArgs = opts.args ?? [];
   let agyBackendArgs: string[] | undefined;
-  if (opts.agentName === 'agy' || opts.agentName === 'antigravity') {
-    const agyAuth = readProfileAgyAuth(process.env);
-    if (agyAuth) {
-      const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
+  let stopAgyAuthWatch: (() => void) | null = null;
+  const configureAntigravityAuth = async (): Promise<boolean> => {
+    if (opts.agentName !== 'agy' && opts.agentName !== 'antigravity') {
+      return false;
+    }
+    const previousArgs = agyBackendArgs;
+    const accountId = readProfileAgyAuthAccountId(process.env);
+    if (accountId) {
+      const ensured = await ensureFreshAgyAuth({
+        accountId,
+        ...agyAuthRuntime,
+      });
+      stopAgyAuthWatch?.();
+      const materialized = materializeAgyAuthForSession({
+        sessionKey: sessionTag,
+        accountId,
+        tokenJson: ensured.tokenJson,
+        ...agyAuthRuntime,
+      });
+      stopAgyAuthWatch = materialized.stop;
       delete process.env.GEMINI_API_KEY;
       delete process.env.GOOGLE_GEMINI_BASE_URL;
       delete process.env.AGY_ADC_AUTH;
+      delete process.env.AGY_AUTH_JSON;
+      delete process.env.AGY_AUTH_SAVED_AT;
       process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
-      agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...(opts.args ?? [])];
-      logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+      agyBackendArgs = [`--gemini_dir=${materialized.geminiDir}`, ...baseBackendArgs];
+      logger.info(`[${opts.agentName}] Google login — gemini dir at ${materialized.geminiDir}`);
+    } else {
+      const agyAuth = readProfileAgyAuth(process.env);
+      if (agyAuth) {
+        stopAgyAuthWatch?.();
+        stopAgyAuthWatch = null;
+        const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
+        delete process.env.GEMINI_API_KEY;
+        delete process.env.GOOGLE_GEMINI_BASE_URL;
+        delete process.env.AGY_ADC_AUTH;
+        process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+        agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...baseBackendArgs];
+        logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+      } else {
+        stopAgyAuthWatch?.();
+        stopAgyAuthWatch = null;
+        delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+        agyBackendArgs = undefined;
+      }
     }
-  }
+    return JSON.stringify(previousArgs) !== JSON.stringify(agyBackendArgs);
+  };
+  await configureAntigravityAuth();
 
   const api = await ApiClient.create(opts.credentials);
   const settings = await readSettings();
@@ -653,14 +772,34 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     ...(initialPermissionMode ? { currentOperatingModeCode: initialPermissionMode } : {}),
     ...(initialModel ? { currentModelCode: initialModel } : {}),
   };
+  const memoryInstructions = memoryInstructionsForSession({
+    sessionUid: metadata.sessionUid,
+    sessionTag,
+    workspacePath: process.cwd(),
+    projectPath: metadata.projectPath,
+    branchName: metadata.branchName,
+    isWorktree: metadata.isWorktree,
+    machineId: metadata.machineId,
+    host: metadata.host,
+  });
   const daemonMetadata: Metadata = {
     ...metadata,
     hostPid: process.pid,
     sessionTag,
   };
+  let session: ApiSessionClient;
   let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
+  const currentDaemonMetadata = (): Metadata => ({
+    ...daemonMetadata,
+    ...(session?.getMetadata?.() ?? {}),
+    ...(Object.prototype.hasOwnProperty.call(metadata, 'profileId')
+      ? { profileId: metadata.profileId }
+      : {}),
+    hostPid: process.pid,
+    sessionTag,
+  });
   const reportSessionToDaemon = (sessionId: string) => {
-    notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
+    notifyDaemonSessionStarted(sessionId, currentDaemonMetadata(), reportIdentity).catch((err) =>
       logger.debug('[acp] Failed to report session to daemon:', err)
     );
   };
@@ -708,8 +847,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     localFirst: response?.localFirst === true,
   };
 
-  let session: ApiSessionClient;
   let permissionHandler: GenericAcpPermissionHandler;
+  /** Re-seeds Antigravity activity state after local-first adoption (see below). */
+  let resetAntigravityState: ((target: ApiSessionClient) => void) | null = null;
+  /** Restores the last chosen permission mode when an existing session is adopted. */
+  let restorePermissionModeFromMetadata: ((target: ApiSessionClient) => void) | null = null;
   // Forward reference so onSessionSwap can re-register the callback on the new session.
   let userMessageHandler: ((message: UserMessage) => void) | null = null;
   /**
@@ -769,6 +911,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       }
       reportSessionToDaemon(newSession.sessionId);
       startLanSocket();
+      resetAntigravityState?.(newSession);
+      restorePermissionModeFromMetadata?.(newSession);
       if (reportToDaemonInterval === null) {
         reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
       }
@@ -781,8 +925,60 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
   }
 
+  const publishSubagent = (record: import('./AcpSessionManager').AcpSubagentSnapshot) => {
+    session.updateSubagent({
+      id: record.id,
+      ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+      ...(record.agentType !== undefined ? { agentType: record.agentType } : {}),
+      ...(record.prompt !== undefined ? { prompt: record.prompt } : {}),
+      ...(record.startModel !== undefined ? { startModel: record.startModel } : {}),
+      ...(record.model !== undefined ? { model: record.model } : {}),
+      description: record.description,
+      status: record.status,
+      startedAt: record.startedAt,
+      updatedAt: record.updatedAt,
+    });
+  };
+
   permissionHandler = new GenericAcpPermissionHandler(session, opts.agentName, () => currentPermissionMode);
-  const sessionManager = new AcpSessionManager();
+  const sessionManager = new AcpSessionManager({
+    agentName: opts.agentName,
+    onSubagent: publishSubagent,
+  });
+  const antigravityBackgroundTasks = isAntigravity
+    ? new AntigravityBackgroundTasks((tasks) => {
+        session.updateAgentState((state) => ({ ...state, backgroundTasks: tasks }));
+      })
+    : null;
+
+  if (isAntigravity) {
+    // A fresh process owns neither the previous process's background commands nor its running
+    // sub-agents. Settled sub-agent history is kept; still-running records become interrupted.
+    // The same reset runs again after local-first adoption because the real client's server state
+    // replaces the pending row's state; active local work is republished after the reset.
+    resetAntigravityState = (target) => {
+      target.updateAgentState((state) => ({
+        ...state,
+        backgroundTasks: antigravityBackgroundTasks?.tasks() ?? [],
+        subagents: reconcileSubagentRecords(state.subagents),
+      }));
+      for (const record of sessionManager.activeSubagentRecords()) {
+        target.updateSubagent({
+          id: record.id,
+          ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+          ...(record.agentType !== undefined ? { agentType: record.agentType } : {}),
+          ...(record.prompt !== undefined ? { prompt: record.prompt } : {}),
+          ...(record.startModel !== undefined ? { startModel: record.startModel } : {}),
+          ...(record.model !== undefined ? { model: record.model } : {}),
+          description: record.description,
+          status: record.status,
+          startedAt: record.startedAt,
+          updatedAt: record.updatedAt,
+        });
+      }
+    };
+    resetAntigravityState(session);
+  }
   const messageQueue = new MessageQueue2<AcpSwitchMode>((mode) => hashObject(mode));
   let currentPermissionMode: string | undefined = initialPermissionMode;
   let currentModel: string | null | undefined = initialModel ?? undefined;
@@ -800,10 +996,101 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let sawModes = false;
   let sawModels = false;
 
+  /**
+   * Antigravity's `yolo` and `safe-yolo` are Happy-level modes put on top of ACP's
+   * `accept-edits`. They must survive ACP's config updates and process restarts, because the
+   * native config can only report `accept-edits`.
+   */
+  const virtualPermissionModeForMetadata = (mode: string | undefined): 'yolo' | 'safe-yolo' | undefined => {
+    if (!isAntigravity) return undefined;
+    const normalized = mode?.trim().toLowerCase();
+    if (normalized === 'yolo') return 'yolo';
+    if (normalized === 'safe-yolo') return 'safe-yolo';
+    return undefined;
+  };
+
+  const persistPermissionModeMetadata = (mode: string): void => {
+    if (!isAntigravity) return;
+    void session.updateMetadata((currentMetadata) =>
+      currentMetadata.currentOperatingModeCode === mode
+        ? currentMetadata
+        : { ...currentMetadata, currentOperatingModeCode: mode },
+    ).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist permission mode:`, error));
+  };
+
+  const persistEffectivePermissionMode = (requestedMode: string, nativeMode: string | undefined): void => {
+    const displayMode = virtualPermissionModeForMetadata(requestedMode) ?? virtualPermissionModeForMetadata(nativeMode) ?? nativeMode;
+    if (displayMode) {
+      persistPermissionModeMetadata(displayMode);
+    }
+  };
+
+  const withActiveVirtualPermissionMode = (metadata: Metadata): Metadata => {
+    const virtual = virtualPermissionModeForMetadata(currentPermissionMode);
+    if (!virtual || metadata.currentOperatingModeCode === virtual) {
+      return metadata;
+    }
+    return { ...metadata, currentOperatingModeCode: virtual };
+  };
+
+  const restorePermissionMode = (target: ApiSessionClient): void => {
+    if (!isAntigravity || currentPermissionMode !== undefined) return;
+    const stored = target.getMetadata?.()?.currentOperatingModeCode;
+    if (typeof stored === 'string' && stored.trim().length > 0) {
+      currentPermissionMode = stored.trim();
+      logger.debug(`[${opts.agentName}] Restored permission mode from session metadata: ${currentPermissionMode}`);
+    }
+  };
+  restorePermissionModeFromMetadata = restorePermissionMode;
+  restorePermissionModeFromMetadata(session);
+
+  const bridgeTurns = createBridgeTurnDeduper();
+  let bridgeAdapter: BridgeSessionAdapter | null = null;
+  const enqueueBridgeTurn = (turn: BridgeInboundTurn): boolean => {
+    if (!bridgeTurns.isNew(turn.msgId)) {
+      logger.debug(`[${opts.agentName}] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+      return false;
+    }
+    const mode: AcpSwitchMode = {
+      permissionMode: currentPermissionMode,
+      model: currentModel,
+      effort: currentEffort,
+    };
+    messageQueue.pushIsolated(formatBridgeTurnText(turn), mode, { bridgeTurn: turn });
+    logger.debug(`[${opts.agentName}] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+    return true;
+  };
+
   const happyServer = await startHappyServer(() => session, {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => userMessageHandler?.(message),
+    memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+      sessionUid: metadata.sessionUid,
+      sessionTag,
+      workspacePath: process.cwd(),
+      projectPath: metadata.projectPath,
+      branchName: metadata.branchName,
+      isWorktree: metadata.isWorktree,
+      machineId: metadata.machineId,
+      host: metadata.host,
+    })),
+    ...(isAntigravity ? {
+      bridge: {
+        peerId: sessionTag,
+        getToken: () => bridgeAdapter?.token ?? null,
+        onTurn: async (turn: BridgeInboundTurn) => ({ accepted: true, queued: enqueueBridgeTurn(turn) }),
+      },
+    } : {}),
   });
+  if (isAntigravity) {
+    bridgeAdapter = new BridgeSessionAdapter({
+      peerId: sessionTag,
+      agent: 'agy',
+      inboundUrl: happyServer.url,
+      directory: process.cwd(),
+    });
+    bridgeAdapter.start();
+  }
   const mcpServers = {
     happy: {
       // Launch through the current runtime, not the script's `#!/usr/bin/env node` shebang:
@@ -823,28 +1110,58 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
   }
 
-  const backendOptions = {
-    agentName: opts.agentName,
-    cwd: process.cwd(),
-    command: opts.command!,
-    args: agyBackendArgs ?? opts.args ?? [],
-    mcpServers,
-    permissionHandler,
-    transportHandler: defaultTransport,
-    verbose,
+  const backendFactory = () => {
+    const backendOptions = {
+      agentName: opts.agentName,
+      cwd: process.cwd(),
+      command: opts.command!,
+      args: agyBackendArgs ?? opts.args ?? [],
+      mcpServers,
+      permissionHandler,
+      transportHandler: defaultTransport,
+      verbose,
+    };
+    return opts.agentName === 'cursor'
+      ? new AcpCursorBackend(backendOptions)
+      : new AcpBackend(backendOptions);
   };
-  const backendFactory = () => opts.agentName === 'cursor'
-    ? new AcpCursorBackend(backendOptions)
-    : new AcpBackend(backendOptions);
 
   let backend = opts.backend ?? backendFactory();
+
+  /** Only Agy needs ACP resume in the first rollout; other ACP runners keep starting fresh. */
+  const canResumeAcpSession = isAntigravity;
+  const persistAcpSession = canResumeAcpSession && opts.startedBy === 'daemon';
+  const persistedAcpSessionId = persistAcpSession
+    ? readAcpSessionRef(configuration.happyHomeDir, sessionTag, opts.agentName)
+    : null;
 
   let thinking = false;
   let acpSessionId: string | null = null;
   let shouldExit = false;
   let backendStopped = false;
+  let backendNeedsStart = false;
   let abortController = new AbortController();
   let pendingTurn: PendingTurn | null = null;
+  let memoryPreambleSent = false;
+
+  const rememberAcpSessionId = (sessionId: string | null): void => {
+    acpSessionId = sessionId;
+    if (persistAcpSession && sessionId) {
+      writeAcpSessionRef(configuration.happyHomeDir, sessionTag, opts.agentName, sessionId);
+    }
+  };
+
+  const startBackendSessionWithResume = async (
+    target: AgentBackend,
+    resumeSessionId: string | null,
+  ): Promise<StartSessionResult> => {
+    if (canResumeAcpSession && resumeSessionId) {
+      const resumed = await target.startSession(undefined, { resumeSessionId });
+      logger.debug(`[${opts.agentName}] Resumed ACP session ${resumed.sessionId}`);
+      return resumed;
+    }
+    return target.startSession();
+  };
 
   const clearPendingTurn = (error?: Error) => {
     if (!pendingTurn) {
@@ -888,6 +1205,16 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     const reason = detail
       ? `${opts.agentName} backend ${status}: ${detail}`
       : `${opts.agentName} backend ${status}`;
+    if (status === 'error' && isAntigravity && acpSessionId === null) {
+      // The ACP agent cannot always start before the first message carries its profile (for
+      // example an Antigravity login arrives with the message that selects the profile). Keep
+      // the Happy session alive so that message can start/restart the managed ACP backend,
+      // instead of tearing down the only process that could receive it.
+      logger.debug(`[${opts.agentName}] ${reason}; keeping session alive for the next message`);
+      backendNeedsStart = true;
+      clearPendingTurn(new Error(reason));
+      return;
+    }
     if (status === 'stopped') {
       if (turnInFlight) {
         // The current operation was cancelled; the backend will be restarted for the next turn.
@@ -942,6 +1269,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         return;
       }
       if (resolved === modeSelector.currentCode) {
+        persistEffectivePermissionMode(requestedMode, resolved);
         return;
       }
       const switched =
@@ -950,6 +1278,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           : false;
       if (switched) {
         modeSelector.currentCode = resolved;
+        persistEffectivePermissionMode(requestedMode, resolved);
         return;
       }
     }
@@ -972,6 +1301,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       return;
     }
     if (resolvedLegacyMode === legacyModes.currentModeId) {
+      persistEffectivePermissionMode(requestedMode, resolvedLegacyMode);
       return;
     }
 
@@ -984,6 +1314,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         ...legacyModes,
         currentModeId: resolvedLegacyMode,
       };
+      persistEffectivePermissionMode(requestedMode, resolvedLegacyMode);
     }
   };
 
@@ -1068,6 +1399,19 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logAcp('muted', `Outgoing raw backend message from ${opts.agentName}: ${formatUnknownForConsole(msg, ACP_RAW_PREVIEW_CHARS)}`);
     }
 
+    if (antigravityBackgroundTasks) {
+      if (msg.type === 'tool-call') {
+        antigravityBackgroundTasks.noteToolCall(msg.callId, msg.args, msg.status);
+      } else if (msg.type === 'tool-result') {
+        antigravityBackgroundTasks.noteToolResult(msg.callId);
+      } else if (msg.type === 'event' && msg.name === 'tool-status') {
+        const payload = msg.payload as { callId?: unknown; status?: unknown } | null | undefined;
+        if (payload && typeof payload.callId === 'string' && typeof payload.status === 'string') {
+          antigravityBackgroundTasks.noteStatus(payload.callId, payload.status);
+        }
+      }
+    }
+
     if (msg.type === 'event' && msg.name === 'available_commands') {
       const commands = msg.payload as { name: string; description?: string }[];
       const commandNames = commands.map((c) => c.name);
@@ -1131,9 +1475,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           }
         }
         session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { configOptions }),
+          withActiveVirtualPermissionMode(
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { configOptions }),
+          ),
         );
-        if (opts.agentName === 'cursor' && currentPermissionMode && !appliedInitialPermissionMode) {
+        if ((opts.agentName === 'cursor' || isAntigravity) && currentPermissionMode && !appliedInitialPermissionMode) {
           appliedInitialPermissionMode = true;
           void switchPermissionModeIfRequested(currentPermissionMode);
         }
@@ -1156,9 +1502,11 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           }
         }
         session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { modes }),
+          withActiveVirtualPermissionMode(
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { modes }),
+          ),
         );
-        if (opts.agentName === 'cursor' && currentPermissionMode && !appliedInitialPermissionMode) {
+        if ((opts.agentName === 'cursor' || isAntigravity) && currentPermissionMode && !appliedInitialPermissionMode) {
           appliedInitialPermissionMode = true;
           void switchPermissionModeIfRequested(currentPermissionMode);
         }
@@ -1208,12 +1556,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           };
         }
         session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { currentModeId }),
+          withActiveVirtualPermissionMode(
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { currentModeId }),
+          ),
         );
       }
     }
 
-    if (msg.type === 'tool-call' || msg.type === 'model-output') {
+    if (msg.type === 'tool-call' || msg.type === 'model-output' || (msg.type === 'event' && msg.name === 'tool-status')) {
       // Any activity from the agent extends the turn deadline so long-running
       // sub-tasks (e.g. Task sub-agents) don't hit the static TURN_TIMEOUT_MS.
       extendTurnTimeout();
@@ -1252,6 +1602,299 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   backend.onMessage(onBackendMessage);
 
+  /** Replace the managed ACP backend with a fresh process and start/resume its session. */
+  const replaceBackend = async (
+    reason: string,
+    options?: { allowFallbackToNew?: boolean },
+  ): Promise<void> => {
+    antigravityBackgroundTasks?.clear();
+    backend.offMessage?.(onBackendMessage);
+    const resumeId = canResumeAcpSession ? acpSessionId : null;
+    try {
+      await backend.dispose();
+    } catch (error) {
+      logger.debug(`[${opts.agentName}] Failed to dispose backend for ${reason}:`, error);
+    }
+    backend = backendFactory();
+    backend.onMessage(onBackendMessage);
+    let restarted: StartSessionResult;
+    try {
+      restarted = await startBackendSessionWithResume(backend, resumeId);
+    } catch (error) {
+      if (!resumeId || options?.allowFallbackToNew === false) {
+        throw error;
+      }
+      logger.debug(`[${opts.agentName}] ACP session resume failed after restart; starting fresh: ${error instanceof Error ? error.message : String(error)}`);
+      try {
+        await backend.dispose();
+      } catch { /* ignore dispose errors */ }
+      backend = backendFactory();
+      backend.onMessage(onBackendMessage);
+      restarted = await backend.startSession();
+    }
+    rememberAcpSessionId(restarted.sessionId);
+    memoryPreambleSent = false;
+    logger.debug(`[${opts.agentName}] Backend started (${reason}) (session: ${acpSessionId})`);
+  };
+
+  /**
+   * Start a replacement backend beside the old one and only swap after the new session is
+   * ready. A failed resume/profile switch keeps the old backend and context intact, which is
+   * what makes Agy member switching live-preserving instead of destructive.
+   */
+  const restartBackendTransactional = async (reason: string): Promise<void> => {
+    const previousBackend = backend;
+    const previousSessionId = acpSessionId;
+    const nextBackend = backendFactory();
+    const buffered: AgentMessage[] = [];
+    const capture = (message: AgentMessage) => {
+      buffered.push(message);
+    };
+    nextBackend.onMessage(capture);
+    try {
+      const restarted = await startBackendSessionWithResume(
+        nextBackend,
+        canResumeAcpSession ? previousSessionId : null,
+      );
+      nextBackend.offMessage?.(capture);
+      antigravityBackgroundTasks?.clear();
+      try {
+        previousBackend.offMessage?.(onBackendMessage);
+        await previousBackend.dispose();
+      } catch (error) {
+        logger.debug(`[${opts.agentName}] Failed to dispose previous backend for ${reason}:`, error);
+      }
+      backend = nextBackend;
+      backend.onMessage(onBackendMessage);
+      rememberAcpSessionId(restarted.sessionId);
+      memoryPreambleSent = false;
+      for (const message of buffered) {
+        onBackendMessage(message);
+      }
+      logger.debug(`[${opts.agentName}] Backend replaced (${reason}) (session: ${acpSessionId})`);
+    } catch (error) {
+      nextBackend.offMessage?.(capture);
+      try {
+        await nextBackend.dispose();
+      } catch { /* best-effort cleanup of the failed replacement */ }
+      acpSessionId = previousSessionId;
+      throw error;
+    }
+  };
+
+  /**
+   * Applies a profile change carried by a user message.
+   *
+   * The ACP agent inherits its environment and command arguments when it spawns, so a profile
+   * that changes credentials, endpoint, proxy or the managed Antigravity login can only take
+   * effect on a fresh backend process. A profile that resolves to the same environment (the App
+   * repeats the active profile on every message) does not restart anything.
+   */
+  const applyProfileChangeIfNeeded = async (mode: AcpSwitchMode): Promise<void> => {
+    const previousProfileId = currentProfileId;
+    const previousProfileEnv = { ...currentProfileEnv };
+    const previousViaRelay = currentViaRelay;
+    const previousSmartProfileId = currentSmartProfileId;
+    const previousMetadataProfileId = metadata.profileId;
+    const previousMetadataSmartProfileId = metadata.currentSmartProfileId;
+
+    const smartProfileProvided = mode.smartProfileIdProvided === true;
+    const rawSmartProfileId = mode.smartProfileId ?? null;
+    let smartProfileChanged = false;
+    if (smartProfileProvided && typeof rawSmartProfileId === 'string' && rawSmartProfileId.trim().length > 0) {
+      const selection = await resolveLegacySmartProfileSelection(rawSmartProfileId, {
+        harness: isAntigravity ? 'agy' : opts.agentName,
+        tier: mode.smartProfileTier ?? mode.model ?? null,
+        currentProfileId: currentProfileId ?? null,
+        mode: mode.smartProfileSelectionMode ?? 'human',
+      });
+      if (!selection) {
+        throw new Error(`Smart Profile group ${rawSmartProfileId} has no available member`);
+      }
+      mode = {
+        ...mode,
+        profileId: selection.profile.id,
+        profileIdProvided: true,
+        profileEnvFallback: true,
+        profileEnvironmentVariables: selection.profile.environmentVariables,
+        ...(selection.profile.proxyViaRelay !== undefined || mode.profileProxyViaRelay !== undefined
+          ? { profileProxyViaRelay: selection.profile.proxyViaRelay ?? mode.profileProxyViaRelay }
+          : {}),
+      };
+      if (currentSmartProfileId !== selection.groupId) {
+        currentSmartProfileId = selection.groupId;
+        smartProfileChanged = true;
+      }
+    } else if (smartProfileProvided) {
+      if (currentSmartProfileId !== null) {
+        currentSmartProfileId = null;
+        smartProfileChanged = true;
+      }
+    } else if (currentSmartProfileId !== null && mode.profileIdProvided === true) {
+      const explicitProfileId = mode.profileId ?? null;
+      if (explicitProfileId !== currentProfileId) {
+        currentSmartProfileId = null;
+        smartProfileChanged = true;
+      }
+    }
+
+    const profileIdProvided = mode.profileIdProvided === true;
+    const relayProvided = typeof mode.profileProxyViaRelay === 'boolean';
+    if (!smartProfileProvided && !profileIdProvided && mode.profileEnvironmentVariables === undefined && !relayProvided && !backendNeedsStart) {
+      reassertNetworkProxy();
+      return;
+    }
+
+    const messageProfileId = profileIdProvided ? (mode.profileId ?? null) : undefined;
+    let targetProfileId = profileIdProvided ? messageProfileId! : currentProfileId;
+    let targetEnv: Record<string, string> | undefined = mode.profileEnvironmentVariables;
+    if (profileIdProvided && targetProfileId !== null && mode.profileEnvFallback !== true) {
+      // profileId is the primary input: let the daemon vault resolve it first. The env carried by
+      // the message is used when it was an explicit fallback, or when the vault cannot answer.
+      const resolved = await resolveDaemonProfile(targetProfileId);
+      if (resolved) {
+        targetEnv = resolved.environmentVariables;
+        if (mode.profileProxyViaRelay === undefined && resolved.proxyViaRelay !== undefined) {
+          mode.profileProxyViaRelay = resolved.proxyViaRelay;
+        }
+      }
+    }
+    if (profileIdProvided && targetProfileId !== null && (!targetEnv || Object.keys(targetEnv).length === 0)) {
+      try {
+        const currentSettings = await readSettings();
+        const profile = currentSettings.profiles.find((candidate) => candidate.id === targetProfileId);
+        if (profile) {
+          targetEnv = getProfileEnvironmentVariables(profile);
+        }
+      } catch (error) {
+        logger.debug(`[${opts.agentName}] Failed to resolve profile env from local settings:`, error);
+      }
+    }
+
+    const nextViaRelay = relayProvided ? mode.profileProxyViaRelay! : currentViaRelay;
+    const envBefore = currentProfileEnv;
+    let envChanged = false;
+    let viaRelayChanged = relayProvided && nextViaRelay !== currentViaRelay;
+    let applyTargetEnv: Record<string, string> | undefined;
+    let useSpawnBaseline = false;
+
+    if (profileIdProvided && targetProfileId === null) {
+      applyTargetEnv = spawnProfileEnv;
+      envChanged = profileEnvChanged(envBefore, spawnProfileEnv);
+      useSpawnBaseline = true;
+    } else if (targetEnv !== undefined) {
+      // Merged against the current environment, so dropping a key from the profile also drops it
+      // from the child (profileEnvChanged compares what the agent can actually see).
+      applyTargetEnv = mergeProfileIntoEnv(
+        stripNetworkProxyKeys(envBefore),
+        targetEnv,
+        process.env,
+      );
+      envChanged = profileEnvChanged(envBefore, applyTargetEnv);
+    }
+
+    if (envChanged || viaRelayChanged) {
+      if (useSpawnBaseline) {
+        await resetNetworkProxyPolicy();
+        applyProfileEnvToProcess(spawnProfileEnv);
+        currentProfileEnv = { ...spawnProfileEnv };
+      } else if (applyTargetEnv !== undefined) {
+        const policy = applyNetworkProxyPolicy(applyTargetEnv, {
+          viaRelay: nextViaRelay ?? undefined,
+          label: session.sessionId,
+        });
+        await policy.settled;
+        applyProfileEnvToProcess(policy.env);
+        currentProfileEnv = mergeProfileIntoEnv(
+          stripNetworkProxyKeys(currentProfileEnv),
+          policy.env,
+          process.env,
+        );
+      }
+      currentViaRelay = nextViaRelay;
+    }
+
+    const profileIdentityChanged = profileIdProvided && messageProfileId !== currentProfileId;
+    if (profileIdentityChanged) {
+      currentProfileId = messageProfileId ?? null;
+      // Keep the live metadata snapshot and the child environment in step with the switch:
+      // the periodic daemon report, socket hello and any backend process must see the new
+      // profile instead of the one the process happened to start with.
+      metadata.profileId = currentProfileId;
+      daemonMetadata.profileId = currentProfileId;
+      if (currentProfileId) {
+        process.env.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+        currentProfileEnv.HAPPY_INITIAL_PROFILE_ID = currentProfileId;
+      } else {
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        delete currentProfileEnv.HAPPY_INITIAL_PROFILE_ID;
+      }
+    }
+    if (smartProfileChanged) {
+      metadata.currentSmartProfileId = currentSmartProfileId;
+      daemonMetadata.currentSmartProfileId = currentSmartProfileId;
+      if (currentSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = currentSmartProfileId;
+      else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+    }
+    if (profileIdentityChanged || smartProfileChanged) {
+      process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
+      session.updateMetadata((currentMetadata) => ({
+        ...currentMetadata,
+        profileId: currentProfileId,
+        currentSmartProfileId: currentSmartProfileId ?? null,
+      })).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist profile/smart profile to session metadata`, error));
+      reportSessionToDaemon(session.sessionId);
+    }
+
+    const needsBackendRestart = envChanged || viaRelayChanged || backendNeedsStart;
+    if (needsBackendRestart) {
+      try {
+        await configureAntigravityAuth();
+        if (!opts.backend) {
+          const reason = envChanged || viaRelayChanged ? 'profile change' : 'session start';
+          logger.debug(`[${opts.agentName}] ${envChanged || viaRelayChanged ? 'Profile changed' : 'Backend start'} (${currentProfileId ?? 'none'}), restarting ACP backend`);
+          await restartBackendTransactional(reason);
+          backendNeedsStart = false;
+        }
+      } catch (error) {
+        // A failed resume/profile switch rolls back to the old member and its environment. The
+        // old backend was never disposed by the transactional path, so the conversation survives.
+        logger.debug(`[${opts.agentName}] Backend switch failed; rolling back profile state:`, error);
+        currentProfileId = previousProfileId;
+        currentProfileEnv = { ...previousProfileEnv };
+        currentViaRelay = previousViaRelay;
+        currentSmartProfileId = previousSmartProfileId;
+        metadata.profileId = previousMetadataProfileId;
+        metadata.currentSmartProfileId = previousMetadataSmartProfileId;
+        daemonMetadata.profileId = previousMetadataProfileId;
+        daemonMetadata.currentSmartProfileId = previousMetadataSmartProfileId;
+        await resetNetworkProxyPolicy().catch(() => {});
+        applyProfileEnvToProcess({ ...previousProfileEnv });
+        if (previousProfileId) {
+          process.env.HAPPY_INITIAL_PROFILE_ID = previousProfileId;
+          currentProfileEnv.HAPPY_INITIAL_PROFILE_ID = previousProfileId;
+        } else {
+          delete process.env.HAPPY_INITIAL_PROFILE_ID;
+          delete currentProfileEnv.HAPPY_INITIAL_PROFILE_ID;
+        }
+        if (previousSmartProfileId) process.env.HAPPY_INITIAL_SMART_PROFILE_ID = previousSmartProfileId;
+        else delete process.env.HAPPY_INITIAL_SMART_PROFILE_ID;
+        process.env.HAPPY_PROFILE_ENV_KEYS = Object.keys(currentProfileEnv).join(',');
+        if (isAntigravity) {
+          try { await configureAntigravityAuth(); } catch { /* best-effort credential restore */ }
+        }
+        session.updateMetadata((currentMetadata) => ({
+          ...currentMetadata,
+          profileId: currentProfileId,
+          currentSmartProfileId: currentSmartProfileId ?? null,
+        })).catch(() => {});
+        reportSessionToDaemon(session.sessionId);
+        throw error;
+      }
+    }
+    reassertNetworkProxy();
+  };
+
   userMessageHandler = (message) => {
     if (!getUserMessageText(message)) {
       const keys = message?.content && typeof message.content === 'object' ? Object.keys(message.content).join(',') : 'n/a';
@@ -1275,10 +1918,45 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[${opts.agentName}] Requested ACP effort: ${currentEffort ?? 'null'}`);
     }
 
-    const mode = {
+    const metaSmartProfileProvided = message.meta !== undefined
+      && Object.prototype.hasOwnProperty.call(message.meta, 'smartProfileId');
+    const metaSmartProfileId = metaSmartProfileProvided
+      ? ((message.meta as { smartProfileId?: string | null }).smartProfileId ?? null)
+      : undefined;
+    const smartGroupSelected = typeof metaSmartProfileId === 'string' && metaSmartProfileId.trim().length > 0;
+    // A Smart Profile group is authoritative over the legacy concrete profile fields on the same
+    // message; the daemon resolves the member. Explicit null exits the group and lets any concrete
+    // profile fields apply.
+    const metaProfileIdProvided = !smartGroupSelected
+      && message.meta !== undefined
+      && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
+    const metaProfileId = metaProfileIdProvided
+      ? ((message.meta as { profileId?: string | null }).profileId ?? null)
+      : undefined;
+    const metaProfileEnv = !smartGroupSelected
+      && message.meta?.environmentVariables
+      && Object.keys(message.meta.environmentVariables).length > 0
+      ? message.meta.environmentVariables
+      : undefined;
+    const metaProxyViaRelay = typeof message.meta?.proxyViaRelay === 'boolean'
+      ? message.meta.proxyViaRelay
+      : undefined;
+    const mode: AcpSwitchMode = {
       permissionMode: currentPermissionMode,
       model: currentModel,
       effort: currentEffort,
+      ...(metaProfileIdProvided ? { profileId: metaProfileId ?? null, profileIdProvided: true } : {}),
+      ...(metaSmartProfileProvided ? {
+        smartProfileId: typeof metaSmartProfileId === 'string' ? metaSmartProfileId : null,
+        smartProfileIdProvided: true,
+        smartProfileTier: currentModel ?? null,
+        smartProfileSelectionMode: isLegacySmartProfileAutoTurn(message.meta as Record<string, unknown> | undefined)
+          ? 'auto'
+          : 'human',
+      } : {}),
+      ...(metaProfileEnv ? { profileEnvironmentVariables: metaProfileEnv } : {}),
+      ...(message.meta?.profileEnvFallback === true ? { profileEnvFallback: true } : {}),
+      ...(metaProxyViaRelay !== undefined ? { profileProxyViaRelay: metaProxyViaRelay } : {}),
     };
     const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';
     if (isA2A) {
@@ -1347,28 +2025,70 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   process.on('SIGHUP', triggerExit);
 
   try {
-    const started = await backend.startSession();
-    acpSessionId = started.sessionId;
-
-    if (opts.agentName === 'cursor') {
-      // Modes come from session/new response (agent/plan/ask); no need to hardcode here.
-      session.sendSessionEvent({ type: 'ready' });
-      try {
-        api.push().sendToAllDevices("It's ready!", "Cursor is waiting for your command", { sessionId: session.sessionId });
-      } catch (pushError) {
-        logger.debug('[cursor] Failed to send ready push', pushError);
+    let started: StartSessionResult | null = null;
+    let initialStartError: unknown = null;
+    try {
+      started = await startBackendSessionWithResume(backend, persistedAcpSessionId);
+    } catch (error) {
+      initialStartError = error;
+      if (persistedAcpSessionId) {
+        logger.debug(`[${opts.agentName}] Persisted ACP session resume failed; starting fresh: ${error instanceof Error ? error.message : String(error)}`);
+        try {
+          await backend.dispose();
+        } catch { /* ignore dispose errors */ }
+        backend = backendFactory();
+        backend.onMessage(onBackendMessage);
+        try {
+          started = await backend.startSession();
+          initialStartError = null;
+        } catch (freshError) {
+          initialStartError = freshError;
+        }
       }
     }
+    if (!started && initialStartError) {
+      if (!isAntigravity || opts.backend) {
+        throw initialStartError;
+      }
+      // Antigravity requires its profile credential during ACP `session/new`, while the App
+      // applies a profile with the next message. Keep the Happy session process alive so that
+      // message reaches applyProfileChangeIfNeeded and starts the managed ACP backend, instead
+      // of exiting before the only process able to receive the profile exists.
+      logger.debug(`[${opts.agentName}] Initial ACP backend could not start (${initialStartError instanceof Error ? initialStartError.message : String(initialStartError)}); waiting for a message`);
+      backendNeedsStart = true;
+      shouldExit = false;
+      backend.offMessage?.(onBackendMessage);
+      try {
+        await backend.dispose();
+      } catch (disposeError) {
+        logger.debug(`[${opts.agentName}] Failed to dispose backend after startup failure:`, disposeError);
+      }
+      backend = backendFactory();
+      backend.onMessage(onBackendMessage);
+    }
+    if (started) {
+      rememberAcpSessionId(started.sessionId);
 
-    if (verbose) {
-      if (!sawSlashCommands) {
-        logAcp('muted', `Outgoing slash commands from ${opts.agentName}: not reported yet`);
+      if (opts.agentName === 'cursor') {
+        // Modes come from session/new response (agent/plan/ask); no need to hardcode here.
+        session.sendSessionEvent({ type: 'ready' });
+        try {
+          api.push().sendToAllDevices("It's ready!", "Cursor is waiting for your command", { sessionId: session.sessionId });
+        } catch (pushError) {
+          logger.debug('[cursor] Failed to send ready push', pushError);
+        }
       }
-      if (!sawModes) {
-        logAcp('muted', `Outgoing modes from ${opts.agentName}: not reported yet`);
-      }
-      if (!sawModels) {
-        logAcp('muted', `Outgoing models from ${opts.agentName}: not reported yet`);
+
+      if (verbose) {
+        if (!sawSlashCommands) {
+          logAcp('muted', `Outgoing slash commands from ${opts.agentName}: not reported yet`);
+        }
+        if (!sawModes) {
+          logAcp('muted', `Outgoing modes from ${opts.agentName}: not reported yet`);
+        }
+        if (!sawModels) {
+          logAcp('muted', `Outgoing models from ${opts.agentName}: not reported yet`);
+        }
       }
     }
 
@@ -1385,8 +2105,26 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         break;
       }
 
-      if (!acpSessionId) {
-        throw new Error('ACP session is not started');
+      const bridgeTurn = readBridgeTurnMeta(batch.meta);
+      if (bridgeTurn) {
+        bridgeAdapter?.turnStarted(bridgeTurn.msgId);
+      }
+
+      try {
+        await applyProfileChangeIfNeeded(batch.mode);
+        if (!acpSessionId) {
+          throw new Error('ACP session is not started');
+        }
+      } catch (error) {
+        logAcp('error', `Profile change failed for ${opts.agentName}: ${error instanceof Error ? error.message : String(error)}`);
+        if (bridgeTurn) {
+          bridgeAdapter?.turnFailed(bridgeTurn.msgId, error instanceof Error ? error.message : String(error));
+        }
+        sendEnvelopes(sessionManager.startTurn());
+        sendEnvelopes(sessionManager.endTurn('failed'));
+        await session.flush().catch(() => {});
+        session.sendSessionEvent({ type: 'ready' });
+        continue;
       }
 
       logAcp('incoming', `Incoming prompt: ${formatUnknownForConsole(batch.message, ACP_EVENT_PREVIEW_CHARS)}`);
@@ -1414,7 +2152,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           await switchEffortIfRequested(requestedEffort);
         }
         turnInFlight = true;
-        await backend.sendPrompt(acpSessionId, batch.message);
+        let prompt = batch.message;
+        // ACP has no generic system-prompt field; Antigravity gets the canonical preamble on its
+        // first user turn. Other ACP harnesses already receive the Happy MCP memory tools.
+        if (!memoryPreambleSent && memoryInstructions && (opts.agentName === 'agy' || opts.agentName === 'antigravity')) {
+          memoryPreambleSent = true;
+          prompt = `${memoryInstructions}\n\n---\n\n${prompt}`;
+        }
+        await backend.sendPrompt(acpSessionId, prompt);
         await turnEnded;
         turnInFlight = false;
         // A stop that landed while the prompt was unwinding had no turn left to cancel. The
@@ -1430,6 +2175,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         sendEnvelopes(sessionManager.endTurn('completed'));
         await session.flush();
         session.sendSessionEvent({ type: 'ready' });
+        if (bridgeTurn) {
+          bridgeAdapter?.turnCompleted(bridgeTurn.msgId);
+        }
         if (verbose) {
           logAcp('muted', `Outgoing prompt completion from ${opts.agentName}`);
         }
@@ -1439,21 +2187,26 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           // agent stopped due to cancellation; dispose old backend and restart for next message
           backendStopped = false;
           // A cancelled turn is not a failed one: the App draws the stop state from this status.
+          antigravityBackgroundTasks?.clear();
           sendEnvelopes(sessionManager.endTurn('cancelled'));
           await session.flush().catch(() => {});
+          if (bridgeTurn) {
+            bridgeAdapter?.turnFailed(bridgeTurn.msgId, `${opts.agentName} turn cancelled`);
+          }
           try {
-            backend.offMessage?.(onBackendMessage);
-            await backend.dispose();
-          } catch { /* ignore dispose errors */ }
-          backend = backendFactory();
-          backend.onMessage(onBackendMessage);
-          const restarted = await backend.startSession();
-          acpSessionId = restarted.sessionId;
+            await replaceBackend('cancellation', { allowFallbackToNew: true });
+          } catch (restartError) {
+            logger.debug(`[${opts.agentName}] Failed to restart backend after cancellation:`, restartError);
+          }
           session.sendSessionEvent({ type: 'ready' });
-          logAcp('muted', `Backend restarted after cancellation (new session: ${acpSessionId})`);
+          logAcp('muted', `Backend restarted after cancellation (session: ${acpSessionId})`);
           continue;
         }
+        antigravityBackgroundTasks?.clear();
         sendEnvelopes(sessionManager.endTurn('failed'));
+        if (bridgeTurn) {
+          bridgeAdapter?.turnFailed(bridgeTurn.msgId, error instanceof Error ? error.message : String(error));
+        }
         await session.flush();
         session.sendSessionEvent({ type: 'ready' });
         logAcp('error', `Prompt error from ${opts.agentName}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1469,6 +2222,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
     clearInterval(textFlushInterval);
     reconnectionHandle?.cancel();
+    antigravityBackgroundTasks?.clear();
     clearPendingTurn(new Error('ACP runner shutting down'));
 
     try {
@@ -1479,6 +2233,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
     backend.offMessage?.(onBackendMessage);
     await backend.dispose();
+
+    if (bridgeAdapter) {
+      try {
+        await bridgeAdapter.stop();
+      } catch (error) {
+        logger.debug(`[${opts.agentName}] Failed to stop bridge adapter:`, error);
+      }
+      bridgeAdapter = null;
+    }
 
     try {
       happyServer.stop();

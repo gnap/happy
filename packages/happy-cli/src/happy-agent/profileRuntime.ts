@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 
 import type { AgentProviders } from '@slopus/happy-agent-base';
+import type { ProviderUsage } from '@slopus/happy-providers';
 
 import { isProfileManagedEnvKey } from '@/utils/profileEnv';
 
@@ -70,9 +71,15 @@ export interface HappyProfileSwitchContext {
     registeredHarnessIds: Set<string>;
     currentForeignHarnesses: readonly HappyForeignHarness[];
     askPermission?: ForeignPermissionAsker;
-    /** Filesystem context for profile credentials that need a managed home (Codex login). */
+    /** Filesystem context for profile credentials that need a managed home (Codex/Agy login). */
     happyHomeDir?: string;
     sessionKey?: string;
+    /** Machine credentials for shared Codex/Antigravity login references. */
+    machineKey?: Uint8Array;
+    accountSigningPublicKey?: Uint8Array;
+    relayUrl?: string | null;
+    /** Receives account rate-limit readings from the rebuilt providers. */
+    onAccountUsage?: (usage: ProviderUsage) => void;
 }
 
 export type HappyProfileSwitchResult =
@@ -113,6 +120,10 @@ export async function switchHappyHarnessProfile(
         const runtime = await resolveHappyHarnessRuntime(env, {
             ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
             ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
+            ...(context.accountSigningPublicKey !== undefined ? { accountSigningPublicKey: context.accountSigningPublicKey } : {}),
+            ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
+            ...(context.onAccountUsage !== undefined ? { onAccountUsage: context.onAccountUsage } : {}),
         });
         registerHappyProvider(context.providers, runtime, true);
         const refreshedHarnesses = createForeignHarnesses(
@@ -122,6 +133,10 @@ export async function switchHappyHarnessProfile(
             {
                 ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
                 ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+                ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
+                ...(context.accountSigningPublicKey !== undefined ? { accountSigningPublicKey: context.accountSigningPublicKey } : {}),
+                ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
+                ...(context.onAccountUsage !== undefined ? { onAccountUsage: context.onAccountUsage } : {}),
             },
         );
         registerForeignHarnessProviders(

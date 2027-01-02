@@ -10,6 +10,9 @@ const READ_TOOLS = new Set([
     'Read',
     'Glob',
     'Grep',
+    'view_image',
+    'TaskOutput',
+    'bash_output',
     // Happy platform tools: session title, A2A inbox, and local bridge messaging.
     'change_title',
     'get_a2a_message_uri',
@@ -20,8 +23,23 @@ const READ_TOOLS = new Set([
     'list_peers',
     'send_to_peer',
     'agent_status',
+    'memory_context',
+    'memory_search',
+    // Happy Harness runtime read/presentation tools.
+    'web_search',
+    'web_fetch',
+    'load_skill',
+    'read_skill',
+    'present_files',
+    'show_page',
+    'gen_ui',
+    'get_goal',
+    'set_goal',
+    'complete_goal',
+    'clear_goal',
+    'TodoWrite',
 ]);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'Write', 'Edit']);
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract', 'Write', 'Edit', 'apply_patch', 'create_artifact']);
 
 export function happyToolAccess(toolName: string): HappyToolAccess {
     if (READ_TOOLS.has(toolName)) return 'read';
@@ -40,8 +58,9 @@ export type RequestToolPermission = (
  * command, matching the App's `Bash(command)` form; other tools are granted by tool name.
  */
 export function happyToolPermissionKey(toolName: string, input: unknown): string {
-    if (toolName === 'bash' || toolName === 'Bash') {
-        const command = (input as { command?: unknown } | null | undefined)?.command;
+    if (toolName === 'bash' || toolName === 'Bash' || toolName === 'exec_command') {
+        const args = input as { command?: unknown; cmd?: unknown } | null | undefined;
+        const command = toolName === 'exec_command' ? args?.cmd : args?.command;
         if (typeof command === 'string' && command.length > 0) {
             return `${toolName}(${command})`;
         }

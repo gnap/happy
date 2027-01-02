@@ -34,6 +34,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { delay } from '@/utils/time';
 import { checkAntigravityVersion } from './antigravityVersion';
+import { parseAcpUsageUpdate } from './acpUsage';
 import packageJson from '../../../package.json';
 
 /**
@@ -179,6 +180,7 @@ type ExtendedRequestPermissionRequest = RequestPermissionRequest & {
     input?: Record<string, unknown>;
     arguments?: Record<string, unknown>;
     content?: Record<string, unknown>;
+    rawInput?: Record<string, unknown>;
   };
   kind?: string;
   input?: Record<string, unknown>;
@@ -383,6 +385,8 @@ export class AcpBackend implements AgentBackend {
   private process: ChildProcess | null = null;
   private connection: ClientSideConnection | null = null;
   private acpSessionId: string | null = null;
+  /** Drop replayed history notifications while `session/load` rebuilds an old session. */
+  private suppressSessionUpdates = false;
   private disposed = false;
   /** Track active tool calls to prevent duplicate events */
   private activeToolCalls = new Set<string>();
@@ -438,7 +442,10 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  async startSession(initialPrompt?: string): Promise<StartSessionResult> {
+  async startSession(
+    initialPrompt?: string,
+    options?: { resumeSessionId?: string },
+  ): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -651,7 +658,7 @@ export class AcpBackend implements AgentBackend {
           // Extract input/arguments from various possible locations FIRST (before checking toolName)
           let input: Record<string, unknown> = {};
           if (toolCall) {
-            input = toolCall.input || toolCall.arguments || toolCall.content || {};
+            input = toolCall.input || toolCall.arguments || toolCall.content || toolCall.rawInput || {};
           } else {
             // If no toolCall, try to extract from params directly
             input = extendedParams.input || extendedParams.arguments || extendedParams.content || {};
@@ -894,15 +901,22 @@ export class AcpBackend implements AgentBackend {
         mcpServers: mcpServers as unknown as NewSessionRequest['mcpServers'],
       };
 
+      const requestedResumeId = options?.resumeSessionId?.trim() || undefined;
+      const agentCapabilities = initializeResponse.agentCapabilities;
+      const supportsResume = Boolean(agentCapabilities?.sessionCapabilities?.resume);
+      const supportsLoad = Boolean(agentCapabilities?.loadSession);
       logger.debug(`[AcpBackend] Creating new session...`);
 
-      const sessionResponse = await withRetry(
+      const runSessionRequest = async <T>(
+        operationName: string,
+        request: () => Promise<T>,
+      ): Promise<T> => withRetry(
         async () => {
           let timeoutHandle: NodeJS.Timeout | null = null;
           try {
-            const result = await Promise.race([
+            return await Promise.race([
               startupFailurePromise,
-              this.connection!.newSession(newSessionRequest).then((res) => {
+              request().then((res) => {
                 if (timeoutHandle) {
                   clearTimeout(timeoutHandle);
                   timeoutHandle = null;
@@ -911,11 +925,10 @@ export class AcpBackend implements AgentBackend {
               }),
               new Promise<never>((_, reject) => {
                 timeoutHandle = setTimeout(() => {
-                  reject(new Error(`New session timeout after ${initTimeout}ms - ${this.transport.agentName} did not respond`));
+                  reject(new Error(`${operationName} timeout after ${initTimeout}ms - ${this.transport.agentName} did not respond`));
                 }, initTimeout);
               }),
             ]);
-            return result;
           } finally {
             if (timeoutHandle) {
               clearTimeout(timeoutHandle);
@@ -923,7 +936,7 @@ export class AcpBackend implements AgentBackend {
           }
         },
         {
-          operationName: 'NewSession',
+          operationName,
           maxAttempts: RETRY_CONFIG.maxAttempts,
           baseDelayMs: RETRY_CONFIG.baseDelayMs,
           maxDelayMs: RETRY_CONFIG.maxDelayMs,
@@ -931,8 +944,53 @@ export class AcpBackend implements AgentBackend {
           describeError: (error) => describeAcpError(this.options.agentName, error),
         }
       );
+
+      let sessionResponse: {
+        sessionId: string;
+        configOptions?: NewSessionResponse['configOptions'];
+        modes?: NewSessionResponse['modes'];
+        models?: NewSessionResponse['models'];
+      } | null = null;
+      if (requestedResumeId) {
+        if (supportsResume) {
+          const resumed = await runSessionRequest(
+            'ResumeSession',
+            () => this.connection!.unstable_resumeSession({
+              sessionId: requestedResumeId,
+              cwd: this.options.cwd,
+              mcpServers: mcpServers as unknown as Parameters<ClientSideConnection['unstable_resumeSession']>[0]['mcpServers'],
+            }),
+          );
+          sessionResponse = { ...resumed, sessionId: requestedResumeId };
+          logger.debug(`[AcpBackend] Session resumed: ${requestedResumeId}`);
+        } else if (supportsLoad) {
+          this.suppressSessionUpdates = true;
+          try {
+            const loaded = await runSessionRequest(
+              'LoadSession',
+              () => this.connection!.loadSession({
+                sessionId: requestedResumeId,
+                cwd: this.options.cwd,
+                mcpServers: mcpServers as unknown as NewSessionRequest['mcpServers'],
+              }),
+            );
+            sessionResponse = { ...loaded, sessionId: requestedResumeId };
+            logger.debug(`[AcpBackend] Session loaded without replay: ${requestedResumeId}`);
+          } finally {
+            this.suppressSessionUpdates = false;
+          }
+        } else {
+          throw new Error(`${this.transport.agentName} does not support session resume/load`);
+        }
+      }
+      if (!sessionResponse) {
+        sessionResponse = await runSessionRequest(
+          'NewSession',
+          () => this.connection!.newSession(newSessionRequest),
+        );
+      }
       this.acpSessionId = sessionResponse.sessionId;
-      logger.debug(`[AcpBackend] Session created: ${this.acpSessionId}`);
+      logger.debug(`[AcpBackend] Session ${requestedResumeId ? 'resumed' : 'created'}: ${this.acpSessionId}`);
       if (this.options.verbose) {
         logAcpBackendMuted(
           `Incoming newSession response from ${this.options.agentName}: ${summarizeSessionMetadataPayload(sessionResponse)}`,
@@ -944,7 +1002,7 @@ export class AcpBackend implements AgentBackend {
 
       // Send initial prompt if provided
       if (initialPrompt) {
-        this.sendPrompt(sessionId, initialPrompt).catch((error) => {
+        this.sendPrompt(this.acpSessionId ?? sessionId, initialPrompt).catch((error) => {
           // Log to file only, not console
           logger.debug('[AcpBackend] Error sending initial prompt:', error);
           this.emit({ type: 'status', status: 'error', detail: String(error) });
@@ -957,7 +1015,7 @@ export class AcpBackend implements AgentBackend {
       // doesn't treat it as an unhandled rejection and crash the CLI.
       startupFailurePromise.catch(() => {});
 
-      return { sessionId };
+      return { sessionId: this.acpSessionId ?? sessionId };
 
     } catch (error) {
       // Log to file only, not console
@@ -1052,6 +1110,9 @@ export class AcpBackend implements AgentBackend {
   }
 
   protected handleSessionUpdate(params: SessionNotification): void {
+    if (this.suppressSessionUpdates) {
+      return;
+    }
     const notification = params as ExtendedSessionNotification;
     const update = notification.update;
 
@@ -1108,6 +1169,18 @@ export class AcpBackend implements AgentBackend {
       return;
     }
 
+    if (sessionUpdateType === 'usage_update') {
+      const usage = parseAcpUsageUpdate(update);
+      if (usage) {
+        this.emit({
+          type: 'event',
+          name: 'usage_update',
+          payload: usage,
+        });
+      }
+      return;
+    }
+
     if (updateType === 'config_option_update' || updateType === 'config_options_update') {
       const configOptions = (update as { configOptions?: unknown }).configOptions;
       if (Array.isArray(configOptions)) {
@@ -1145,6 +1218,7 @@ export class AcpBackend implements AgentBackend {
       'agent_thought_chunk',
       'tool_call',
       'available_commands_update',
+      'usage_update',
       'config_option_update',
       'config_options_update',
       'current_mode_update',

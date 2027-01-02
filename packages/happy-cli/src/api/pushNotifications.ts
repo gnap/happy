@@ -100,6 +100,7 @@ export class PushNotificationClient {
                     // Success - break out of retry loop
                     break
                 } catch (error) {
+                    logger.debug(`[PUSH] Send failed: ${error instanceof Error ? error.message : String(error)}`)
                     const elapsed = Date.now() - startTime
                     if (elapsed >= timeout) {
                         logger.debug('[PUSH] Timeout reached after 5 minutes, giving up on chunk')

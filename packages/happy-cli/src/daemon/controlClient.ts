@@ -59,6 +59,42 @@ async function daemonPost(path: string, body?: any): Promise<{ error?: string } 
   }
 }
 
+async function daemonGet(path: string): Promise<{ error?: string } | any> {
+  const state = await readDaemonState();
+  if (!state?.httpPort) {
+    return { error: 'No daemon running, no state file found' };
+  }
+  try {
+    process.kill(state.pid!, 0);
+  } catch {
+    return { error: 'Daemon is not running, file is stale' };
+  }
+  try {
+    const timeout = process.env.HAPPY_DAEMON_HTTP_TIMEOUT ? parseInt(process.env.HAPPY_DAEMON_HTTP_TIMEOUT) : 30_000;
+    const response = await fetch(`http://127.0.0.1:${state.httpPort!}${path}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (!response.ok) {
+      return { error: `Request failed: ${path}, HTTP ${response.status}` };
+    }
+    return await response.json();
+  } catch (error) {
+    return { error: `Request failed: ${path}, ${error instanceof Error ? error.message : 'Unknown error'}` };
+  }
+}
+
+/** Local loopback control request used by operator CLI commands. */
+export async function daemonControlGet(path: string): Promise<{ error?: string } | any> {
+  return await daemonGet(path);
+}
+
+/** Local loopback control request used by operator CLI commands. */
+export async function daemonControlPost(path: string, body?: any): Promise<{ error?: string } | any> {
+  return await daemonPost(path, body);
+}
+
 export async function notifyDaemonSessionStarted(
   sessionId: string,
   metadata: Metadata,
@@ -127,9 +163,44 @@ export async function listDaemonSessionHistory(): Promise<any[]> {
   return result.recentlyExited || [];
 }
 
-export async function restartDaemonSession(sessionId: string): Promise<{ success: boolean; newSessionId?: string; error?: string }> {
-  const result = await daemonPost('/restart-session', { sessionId });
+export type RestartDaemonSessionResult = {
+  success: boolean;
+  newSessionId?: string;
+  error?: string;
+  accepted?: boolean;
+  stage?: string;
+  ref?: string;
+  generation?: number;
+  phase?: string;
+  reason?: string;
+  message?: string;
+};
+
+/**
+ * Restart a session through the local daemon HTTP control server.
+ *
+ * With `accepted: true` the daemon answers as soon as it has taken responsibility instead of
+ * waiting for the old process to die and the replacement to register; the session row then
+ * moves through Restarting to Running. Callers that need the finished outcome can omit it.
+ */
+export async function restartDaemonSession(
+  sessionId: string,
+  options?: { accepted?: boolean },
+): Promise<RestartDaemonSessionResult> {
+  const result = await daemonPost('/restart-session', {
+    sessionId,
+    ...(options?.accepted ? { expect: 'accepted' } : {}),
+  });
   return result;
+}
+
+/**
+ * Call one of the daemon's loopback memory debug endpoints (`/memory/status`, `/memory/graph`,
+ * `/memory/entity`, `/memory/journal`, `/memory/request`). Used by `happy memory ...`; failures
+ * come back as `{ error }` like other control calls.
+ */
+export async function postDaemonMemoryControl(path: string, body?: unknown): Promise<any> {
+  return await daemonPost(path, body);
 }
 
 export async function getDaemonA2aMessageUri(sessionId: string): Promise<string | null> {

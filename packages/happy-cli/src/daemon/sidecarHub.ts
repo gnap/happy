@@ -18,10 +18,19 @@ import {
     SidecarPresence,
     decodeSidecarFrame,
     encodeSidecarFrame,
+    sidecarCapabilityProvider,
     type SidecarFrame,
 } from './sidecar';
+import type { CapabilityProviderRegistration } from './machineCapabilities';
 
-export type SpawnRequest = { requestId: string; sessionId: string; cwd: string; argv: string[] };
+export type SpawnRequest = {
+    requestId: string;
+    sessionId: string;
+    cwd: string;
+    argv: string[];
+    /** Extra environment for the spawned session (for example the machine SSH agent socket). */
+    env?: Record<string, string>;
+};
 
 export type SidecarHubOptions = {
     socketPath: string;
@@ -31,6 +40,12 @@ export type SidecarHubOptions = {
     onSignal: (sessionId: string, signal: 'SIGTERM' | 'SIGKILL') => void;
     /** `spawned`, `error` and `exit` frames, for the daemon's session bookkeeping. */
     onEvent: (frame: SidecarFrame) => void;
+    /**
+     * Called whenever the sidecar's presence or advertised capabilities change. A `null` provider
+     * means no sidecar is connected; the daemon removes the GUI provider from its capability
+     * registry rather than leaving a stale available entry.
+     */
+    onCapabilityProvider?: (provider: CapabilityProviderRegistration | null) => void;
     log: (message: string) => void;
 };
 
@@ -63,6 +78,11 @@ export class SidecarHub {
 
     get keychainUsable(): boolean {
         return this.presence.keychainUsable;
+    }
+
+    /** The provider registration this sidecar currently represents, if connected. */
+    get providerRegistration(): CapabilityProviderRegistration | null {
+        return sidecarCapabilityProvider(this.presence.current, this.options.expectedUid);
     }
 
     start(): void {
@@ -99,6 +119,7 @@ export class SidecarHub {
         this.client = null;
         this.server?.close();
         this.server = null;
+        this.options.onCapabilityProvider?.(null);
         try {
             if (existsSync(this.options.socketPath)) unlinkSync(this.options.socketPath);
         } catch {
@@ -216,11 +237,13 @@ export class SidecarHub {
                     return;
                 }
                 this.presence.hello(frame.capabilities, now);
+                this.notifyCapabilityProvider();
                 this.options.log(`[SIDECAR] ready: gui=${frame.capabilities.gui} keychain=${frame.capabilities.keychain}`);
                 return;
             }
             case 'state':
                 this.presence.capabilitiesChanged(frame.capabilities, now);
+                this.notifyCapabilityProvider();
                 this.options.log(`[SIDECAR] state: keychain=${frame.capabilities.keychain}`);
                 return;
             case 'pong':
@@ -273,6 +296,11 @@ export class SidecarHub {
         this.presence.lose(reason, now);
         this.client?.destroy();
         this.client = null;
+        this.notifyCapabilityProvider();
         this.options.log(`[SIDECAR] lost: ${reason}`);
+    }
+
+    private notifyCapabilityProvider(): void {
+        this.options.onCapabilityProvider?.(this.providerRegistration);
     }
 }

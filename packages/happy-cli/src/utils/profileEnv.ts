@@ -30,6 +30,14 @@ export function initialProfileIdFromEnv(): string | undefined {
     return value ? value : undefined;
 }
 
+/** The Smart Profile group the daemon selected for this session at spawn. */
+export const INITIAL_SMART_PROFILE_ENV = 'HAPPY_INITIAL_SMART_PROFILE_ID';
+
+export function initialSmartProfileIdFromEnv(): string | undefined {
+    const value = process.env[INITIAL_SMART_PROFILE_ENV]?.trim();
+    return value ? value : undefined;
+}
+
 export function isProfileManagedEnvKey(key: string): boolean {
     return PROFILE_MANAGED_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
@@ -46,6 +54,31 @@ export function stripProfileManagedEnv(
         result[key] = value;
     }
     return result;
+}
+
+/**
+ * Build an isolated child environment for a profile.
+ *
+ * Spawn layers (ACP, Claude Agent SDK, Codex) merge `{ ...process.env, ...profileEnv }`.
+ * Merely omitting an inherited profile-managed key lets `process.env` supply it again, so the
+ * main session's ANTHROPIC_* endpoint/auth/model aliases would override a child profile that
+ * relies on OAuth or another credential. Mark inherited profile-owned keys explicitly unset
+ * (Node drops undefined env entries at spawn) unless the profile itself supplies them.
+ */
+export function isolatedProfileEnv(
+    inheritedEnv: NodeJS.ProcessEnv | Record<string, string | undefined>,
+    profileEnv: Record<string, string>,
+): NodeJS.ProcessEnv {
+    const result: NodeJS.ProcessEnv = stripProfileManagedEnv(inheritedEnv);
+    const profileOwned = new Set(Object.keys(inheritedEnv).filter(isProfileManagedEnvKey));
+    profileOwned.add('HAPPY_PROXY_ROUTE');
+    profileOwned.add('HAPPY_PROXY_VIA_RELAY');
+    for (const key of profileOwned) {
+        if (!Object.prototype.hasOwnProperty.call(profileEnv, key)) {
+            result[key] = undefined;
+        }
+    }
+    return { ...result, ...profileEnv };
 }
 
 /**

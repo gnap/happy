@@ -86,6 +86,18 @@ export function readCodexGoalTurnMeta(meta: unknown): CodexGoalCommand | null {
     }
 }
 
+/** The status a `/goal` action should send with `thread/goal/set`. */
+export function codexGoalSetStatus(command: CodexGoalCommand): 'active' | 'paused' | undefined {
+    if (command.action === 'pause') return 'paused';
+    if (command.action === 'resume' || command.action === 'set') return 'active';
+    return undefined;
+}
+
+/** Whether a new objective must replace a finished goal rather than edit it in place. */
+export function shouldClearGoalBeforeSet(command: CodexGoalCommand, current: CodexGoalView | null): boolean {
+    return command.action === 'set' && current?.status === 'complete';
+}
+
 /** Validate the goal shape the app-server sends, on either a response or a notification. */
 export function readCodexGoal(value: unknown): CodexGoalView | null {
     if (!value || typeof value !== 'object') return null;

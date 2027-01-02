@@ -51,6 +51,14 @@ describe('readProfileCodexConfig with a login', () => {
         expect(readProfileCodexConfig({ CODEX_AUTH_JSON: encode('{"nope":true}') })).toBeNull();
         expect(readProfileCodexConfig({ CODEX_AUTH_JSON: 'not base64!' })).toBeNull();
     });
+
+    it('recovers the account from an older App reference placeholder', () => {
+        expect(readProfileCodexConfig({
+            CODEX_AUTH_JSON: encode(JSON.stringify({ happyCodexAuthReference: { accountId: 'acct-1' } })),
+            CODEX_AUTH_SAVED_AT: '1234',
+            CODEX_MODEL: 'gpt-6.1-terra',
+        })).toEqual({ authAccountId: 'acct-1', model: 'gpt-6.1-terra' });
+    });
 });
 
 describe('renderProfileCodexToml with a login', () => {
@@ -181,5 +189,29 @@ describe('writeProfileCodexHome', () => {
 
     it('names a directory for a session key that sanitizes to nothing', () => {
         expect(profileCodexHomeDir('/home/me/.happy', '///')).toBe('/home/me/.happy/codex/___');
+    });
+});
+
+describe('shared Codex login references', () => {
+    it('prefers a login account reference over a legacy inline snapshot', () => {
+        expect(readProfileCodexConfig({
+            CODEX_AUTH_ACCOUNT_ID: 'acct-1',
+            CODEX_AUTH_JSON: Buffer.from(JSON.stringify({
+                tokens: { access_token: 'a', refresh_token: 'r', account_id: 'acct-1' },
+            }), 'utf8').toString('base64'),
+            CODEX_MODEL: 'gpt-6.1-terra',
+        })).toEqual({ authAccountId: 'acct-1', model: 'gpt-6.1-terra' });
+    });
+
+    it('links auth.json and auth.lock to the account directory and never seeds from a snapshot', () => {
+        const root = mkdtempSync(join(tmpdir(), 'happy-codex-shared-'));
+        const accountDir = join(root, 'codex', 'auth', 'acct-1');
+        mkdirSync(accountDir, { recursive: true });
+        writeFileSync(join(accountDir, 'auth.json'), '{"tokens":{"access_token":"live"}}', { mode: 0o600 });
+        const home = writeProfileCodexHome(root, 'tag', { authAccountId: 'acct-1' });
+        expect(readlinkSync(join(home, 'auth.json'))).toBe(join(accountDir, 'auth.json'));
+        expect(readlinkSync(join(home, 'auth.lock'))).toBe(join(accountDir, 'auth.lock'));
+        expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe('');
+        expect(readFileSync(join(home, 'auth.json'), 'utf8')).toContain('live');
     });
 });
