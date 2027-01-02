@@ -55,6 +55,7 @@ import {
   DAEMON_PROVIDER_ID,
   GUI_CAPABILITY_ID,
   activationsForSpawn,
+  daemonProviderRegistration,
   capabilityErrorFor,
   guiProviderId,
   requirementsFromLegacyRequiresDesktop,
@@ -547,6 +548,10 @@ export async function startDaemon(): Promise<void> {
     // The machine's live capability registry. Provider presence is wired in below (the GUI
     // sidecar registers when it connects); requirements/activations are recorded per session.
     const capabilityRegistry = new CapabilityRegistry();
+    // The daemon itself advertises the Agent API it always serves beside the legacy LAN protocol;
+    // readers use this durable fact to keep Happy Harness messages on that API even when the
+    // server or the live channel is degraded.
+    capabilityRegistry.setProvider(daemonProviderRegistration());
     const cliProxyService = new CliProxyClient({
       onProviderChange: (provider) => capabilityRegistry.setProvider(provider),
       log: (message) => logger.debug(`[CLI-PROXY] ${message}`),

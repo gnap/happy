@@ -111,12 +111,40 @@ export type CapabilityError = {
 
 export const GUI_CAPABILITY_ID = 'gui';
 export const GUI_CAPABILITY_VERSION = 1;
+/**
+ * The daemon's own Happy Harness Agent API (`/v0`, AgentWire and Agent API SSE).
+ *
+ * A durable answer to "does this machine run a daemon that serves the Agent API", which the App
+ * needs to decide whether a Happy Harness message may use the legacy server path when the daemon
+ * is not reachable. That decision must not be made from a transient snapshot or from whether a
+ * sub-agent target is currently available: a server or relay outage would flip a capable session
+ * onto the legacy copy, which is exactly the message path the session cannot read while the
+ * server is degraded. An old daemon does not advertise this capability, so it keeps the legacy
+ * path as its only one.
+ */
+export const AGENT_API_CAPABILITY_ID = 'agent-api';
+export const AGENT_API_CAPABILITY_VERSION = 1;
 /** The provider id used for a session the daemon spawned in its own domain. */
 export const DAEMON_PROVIDER_ID = 'daemon';
 
 const BUILT_IN_CAPABILITIES: readonly CapabilityDescriptor[] = [
     { id: GUI_CAPABILITY_ID, version: GUI_CAPABILITY_VERSION, kind: 'session-runtime' },
+    { id: AGENT_API_CAPABILITY_ID, version: AGENT_API_CAPABILITY_VERSION, kind: 'machine-service' },
 ];
+
+/** The daemon's own provider registration: the capabilities the daemon process itself offers. */
+export function daemonProviderRegistration(): CapabilityProviderRegistration {
+    return {
+        providerId: DAEMON_PROVIDER_ID,
+        providerKind: 'daemon',
+        capabilities: [{
+            id: AGENT_API_CAPABILITY_ID,
+            version: AGENT_API_CAPABILITY_VERSION,
+            kind: 'machine-service',
+            state: 'available',
+        }],
+    };
+}
 
 /** Stable provider id for the GUI sidecar in a user's Aqua session. */
 export function guiProviderId(uid: number | undefined): string {
