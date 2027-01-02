@@ -46,7 +46,27 @@ export type AgentApiClientOptions = {
     clientVersion?: string;
     /** Resolved daemon route (lan/relay), included in transport error diagnostics. */
     route?: string;
+    /**
+     * The daemon addresses a send may walk when the primary one goes silent, best first.
+     *
+     * Defaults to the single `baseUrl` when absent. Only the send path walks these: the stream
+     * and the snapshot keep the one address this client was built for.
+     */
+    sendEndpoints?: readonly AgentApiSendEndpoint[];
     timeoutMs?: number;
+};
+
+/**
+ * One daemon address a send may be attempted at.
+ *
+ * `onResult` reports the address's verdict to whoever owns the health record: `true` when the
+ * daemon took the message, `false` when nothing answered there. An HTTP answer never reports
+ * either — the address answered, so it is not a health fact, and no other address is asked.
+ */
+export type AgentApiSendEndpoint = {
+    baseUrl: string;
+    route?: string;
+    onResult?: (ok: boolean) => void;
 };
 
 export type AgentApiErrorCode = 'http' | 'invalid' | 'network' | 'unsupported';
@@ -137,16 +157,26 @@ async function requestJson<T>(
     init: RequestInit,
     schema: z.ZodType<T>,
 ): Promise<T> {
-    const url = agentApiUrl(options.baseUrl, path);
+    return await requestJsonAt(options, { baseUrl: options.baseUrl, ...(options.route ? { route: options.route } : {}) }, path, init, schema);
+}
+
+async function requestJsonAt<T>(
+    options: AgentApiClientOptions,
+    endpoint: { baseUrl: string; route?: string },
+    path: string,
+    init: RequestInit,
+    schema: z.ZodType<T>,
+): Promise<T> {
+    const url = agentApiUrl(endpoint.baseUrl, path);
     const timeoutMs = options.timeoutMs ?? 20_000;
     const context = [
         `${init.method ?? 'GET'} ${path.split('?')[0]}`,
-        ...(options.route ? [`route=${options.route}`] : []),
+        ...(endpoint.route ? [`route=${endpoint.route}`] : []),
     ].join(', ');
     for (let attempt = 0; attempt < 2; attempt += 1) {
         let credential: { token: string };
         try {
-            credential = await options.getToken(options.baseUrl, options.machineKey);
+            credential = await options.getToken(endpoint.baseUrl, options.machineKey);
         } catch (error) {
             throw new AgentApiError(
                 `auth: ${error instanceof Error ? error.message : String(error)} (${context})`,
@@ -190,7 +220,7 @@ async function requestJson<T>(
 
         if (response.status === 401 && attempt === 0) {
             await response.text().catch(() => '');
-            options.invalidateToken(options.baseUrl);
+            options.invalidateToken(endpoint.baseUrl);
             continue;
         }
         if (!response.ok) {
@@ -231,6 +261,32 @@ async function requestJson<T>(
         return parsed.data;
     }
     throw new AgentApiError('Agent API refused the credential', 'http', 401);
+}
+
+/**
+ * The ordered daemon addresses a send may walk: the caller's list when it supplies one, else the
+ * client's configured default, else the one `baseUrl` this client was built for. Duplicates are
+ * collapsed to their first appearance — one address is one place.
+ */
+function sendEndpointList(
+    override: readonly AgentApiSendEndpoint[] | undefined,
+    options: AgentApiClientOptions,
+): readonly AgentApiSendEndpoint[] {
+    const source = override && override.length > 0
+        ? override
+        : options.sendEndpoints && options.sendEndpoints.length > 0
+            ? options.sendEndpoints
+            : [{ baseUrl: options.baseUrl, ...(options.route ? { route: options.route } : {}) }];
+    const seen = new Set<string>();
+    const list: AgentApiSendEndpoint[] = [];
+    for (const endpoint of source) {
+        if (!endpoint.baseUrl || seen.has(endpoint.baseUrl)) continue;
+        seen.add(endpoint.baseUrl);
+        list.push(endpoint);
+    }
+    return list.length > 0
+        ? list
+        : [{ baseUrl: options.baseUrl, ...(options.route ? { route: options.route } : {}) }];
 }
 
 /**
@@ -275,13 +331,48 @@ export class HappyAgentApiClient {
         );
     }
 
-    async send(agentId: string, body: AgentApiSendBody): Promise<AgentWireSendResponse> {
-        return await requestJson(
-            this.options,
-            this.withSubagent(agentApiAgentPath(agentId, 'send')),
-            { method: 'POST', body: JSON.stringify(body) },
-            agentWireSendResponseSchema as unknown as z.ZodType<AgentWireSendResponse>,
-        );
+    /**
+     * Hand a user message to the daemon.
+     *
+     * When more than one daemon address is known, a silent one (network failure or timeout) is
+     * recorded against its health and the same body — same `id`, so the daemon dedupes by it — is
+     * tried at the next address. An HTTP answer ends the walk: 401 retries its own handshake
+     * inside `requestJsonAt`, and 400/403/404/501 are the daemon (or an old daemon) answering,
+     * which another address would only be asked to repeat. This is the same rule the legacy
+     * channel carry follows, applied to the Agent API's own addresses; the server is never one.
+     */
+    async send(
+        agentId: string,
+        body: AgentApiSendBody,
+        endpoints?: readonly AgentApiSendEndpoint[],
+    ): Promise<AgentWireSendResponse> {
+        const path = this.withSubagent(agentApiAgentPath(agentId, 'send'));
+        const list = sendEndpointList(endpoints, this.options);
+        let lastError: AgentApiError | null = null;
+        for (const endpoint of list) {
+            try {
+                const result = await requestJsonAt(
+                    this.options,
+                    endpoint,
+                    path,
+                    { method: 'POST', body: JSON.stringify(body) },
+                    agentWireSendResponseSchema as unknown as z.ZodType<AgentWireSendResponse>,
+                );
+                endpoint.onResult?.(true);
+                return result;
+            } catch (error) {
+                // Only silence is an availability fact worth walking for. Everything else — HTTP
+                // answers, an invalid body, a contract mismatch — is about this request or this
+                // daemon, and must be surfaced rather than retried somewhere else.
+                if (error instanceof AgentApiError && error.code === 'network') {
+                    endpoint.onResult?.(false);
+                    lastError = error;
+                    continue;
+                }
+                throw error;
+            }
+        }
+        throw lastError ?? new AgentApiError('No Agent API address is available', 'network');
     }
 
     /**

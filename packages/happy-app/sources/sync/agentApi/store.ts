@@ -12,7 +12,7 @@ import {
     type AgentWireRun,
 } from '@slopus/happy-wire';
 import { dedupeAgentWireRuns } from './runDedupe';
-import { AgentApiError, HappyAgentApiClient, type AgentApiSendBody } from './client';
+import { AgentApiError, HappyAgentApiClient, type AgentApiSendBody, type AgentApiSendEndpoint } from './client';
 import type { AgentHarnessConfig } from './config';
 
 /**
@@ -1073,7 +1073,10 @@ export class AgentApiSessionStore {
         }
     }
 
-    async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
+    async send(
+        body: AgentApiSendBody,
+        options?: { sendEndpoints?: readonly AgentApiSendEndpoint[] },
+    ): Promise<AgentWireMessage | null> {
         const optimisticId = typeof body.id === 'string' && body.id.length > 0
             ? body.id
             : `local-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1090,7 +1093,7 @@ export class AgentApiSessionStore {
             error: null,
         });
         try {
-            const response = await this.options.client.send(this.agentId, { ...body, id: optimisticId });
+            const response = await this.options.client.send(this.agentId, { ...body, id: optimisticId }, options?.sendEndpoints);
             const accepted = response.message && response.message.role === 'user'
                 ? withoutLocalSend(response.message)
                 : withoutLocalSend(optimistic);
@@ -1118,11 +1121,14 @@ export class AgentApiSessionStore {
     }
 
     /** Retry a failed optimistic send with the same local id and original content/mode. */
-    async retrySend(messageId: string): Promise<AgentWireMessage | null> {
+    async retrySend(
+        messageId: string,
+        options?: { sendEndpoints?: readonly AgentApiSendEndpoint[] },
+    ): Promise<AgentWireMessage | null> {
         const pending = this.state.pending.find((message) => message.id === messageId) as AgentApiPendingMessage | undefined;
         if (!pending || pending.localSend?.status !== 'failed') return null;
         const body = sendBodyFromPendingMessage(pending);
-        return await this.send(body);
+        return await this.send(body, options);
     }
 
     async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {

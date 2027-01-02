@@ -67,7 +67,7 @@ import { LocalSettings, applyLocalSettings } from "./localSettings";
 import { Purchases, customerInfoToPurchases } from "./purchases";
 import { Profile } from "./profile";
 import { UserProfile, RelationshipUpdatedEvent } from "./friendTypes";
-import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSmartProfileIds, saveSessionSmartProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadRelayRoutes, saveRelayRoutes, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
+import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSmartProfileIds, saveSessionSmartProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadMachineCapabilities, saveMachineCapabilities, loadRelayRoutes, saveRelayRoutes, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { CustomerInfo } from './revenueCat/types';
 import React from "react";
@@ -1164,7 +1164,7 @@ export const storage = create<StorageState>()((set, get) => {
         deletedSessions: loadDeletedSessions(),
         deletedSessionUids: loadDeletedSessionUids(),
         daemonVersions: {},
-        machineCapabilities: {},
+        machineCapabilities: loadMachineCapabilities(),
         channelOverride: {},
         artifacts: {},  // Initialize artifacts
         friends: {},  // Initialize relationships cache
@@ -2595,18 +2595,21 @@ export const storage = create<StorageState>()((set, get) => {
                 if (previous === undefined) return state;
                 const next = { ...state.machineCapabilities };
                 delete next[machineId];
+                saveMachineCapabilities(next);
                 return { ...state, machineCapabilities: next };
             }
             if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(snapshot)) {
                 return state;
             }
-            return {
-                ...state,
-                machineCapabilities: {
-                    ...state.machineCapabilities,
-                    [machineId]: { snapshot, at: Date.now() },
-                },
+            // Persisted with the state: a daemon's declared capabilities (the Happy Harness Agent
+            // API among them) are a durable fact about the machine, and the send path needs it at
+            // a cold start before any roster answer can be read.
+            const next = {
+                ...state.machineCapabilities,
+                [machineId]: { snapshot, at: Date.now() },
             };
+            saveMachineCapabilities(next);
+            return { ...state, machineCapabilities: next };
         }),
         applyDaemonSessionList: (sessions: DaemonSessionReport[] | null) => set((state) => {
             if (sessions === null) {
