@@ -152,7 +152,7 @@ type Pending = {
     /** Streaming responses keep their body open until the daemon ends it. */
     stream?: PendingStream;
     /** What was asked, so the answer can be reported without the caller having to log anything. */
-    request?: { tag: string; method: string; path: string };
+    request?: { tag: string; method: string; path: string; ip?: string; clientVersion?: string };
 };
 
 /**
@@ -165,6 +165,15 @@ type Pending = {
  * never the body itself: a listing's file count is enough to tell an empty directory from an
  * unanswered request.
  */
+function clientVersionFromHeaders(headers: unknown): string | undefined {
+    if (headers instanceof Headers) return headers.get('x-happy-client-version') ?? undefined;
+    if (headers && typeof headers === 'object') {
+        const value = (headers as Record<string, unknown>)['x-happy-client-version'];
+        return typeof value === 'string' && value.length > 0 ? value : undefined;
+    }
+    return undefined;
+}
+
 function logSessionRead(request: Pending['request'], status: number, bodyBase64: string | null): void {
     if (!request || !request.path.startsWith('/lan/')) return;
     const body = bodyBase64 ? Buffer.from(bodyBase64, 'base64') : null;
@@ -192,7 +201,10 @@ function logSessionRead(request: Pending['request'], status: number, bodyBase64:
             // Not the listing's JSON — the status and size still say what happened.
         }
     }
-    console.log(`[read] ${request.tag.slice(0, 8)} ${request.method} ${shownPath} -> ${status} ${bytes}B${detail}`);
+    const rosterClient = request.path.split('?')[0] === '/lan/sessions'
+        ? ` ip=${request.ip ?? '?'}${request.clientVersion ? ` v=${request.clientVersion}` : ''}`
+        : '';
+    console.log(`[read] ${request.tag.slice(0, 8)} ${request.method} ${shownPath} -> ${status} ${bytes}B${detail}${rosterClient}`);
 }
 
 /**
@@ -1311,7 +1323,17 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     daemon.pending.delete(id);
                     resolve(json(504, { error: 'timeout' }));
                 }, httpTimeout);
-                daemon.pending.set(id, { resolve, timer, request: { tag, method: req.method, path: rest } });
+                daemon.pending.set(id, {
+                    resolve,
+                    timer,
+                    request: {
+                        tag,
+                        method: req.method,
+                        path: rest,
+                        ip,
+                        clientVersion: clientVersionFromHeaders(req.headers),
+                    },
+                });
                 try {
                     daemon.ws.send(JSON.stringify({
                         t: 'http', id, method: req.method, path: rest, headers, ip,
@@ -1810,6 +1832,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
             : null;
         if (data.httpChunked && rawBody && rawBody.byteLength > HUB_HTTP_CHUNK_THRESHOLD_BYTES) {
             const chunks = data.httpChunks ?? (data.httpChunks = new Map());
+            console.log(`[chunk] ${data.ip} id=${clientId} status=${status} bytes=${rawBody.byteLength}`);
             chunks.set(clientId, { status, headers: headerRecord, body: rawBody, offset: 0, outstanding: 0 });
             try {
                 ws.send(JSON.stringify({
@@ -1950,7 +1973,13 @@ export function startRelay(options: RelayOptions): RelayHandle {
             daemon.pending.set(daemonId, {
                 timer,
                 hub: { client: ws, clientId: frame.id },
-                request: { tag: frame.tag, method: String(frame.method ?? 'GET'), path: frame.path },
+                request: {
+                    tag: frame.tag,
+                    method: String(frame.method ?? 'GET'),
+                    path: frame.path,
+                    ip: data.ip,
+                    clientVersion: clientVersionFromHeaders(frame.headers),
+                },
             });
             const headers: Record<string, string> = {};
             for (const [k, v] of Object.entries(frame.headers && typeof frame.headers === 'object' ? frame.headers as Record<string, unknown> : {})) {
