@@ -597,16 +597,12 @@ export function SessionsList() {
     // arriving at the top changed the key of every row below it, so React unmounted and remounted
     // all of them instead of moving one. Group rows keep the position: the same project can appear
     // once under the online sessions and again under a date, and only the position tells them apart.
-    const keyExtractor = React.useCallback((item: SessionListViewItem & { selected?: boolean } | { __sectionHeader: SessionListViewItem & { selected?: boolean } }, index: number) => {
+    const keyExtractor = React.useCallback((item: SessionListViewItem & { selected?: boolean } | { __sectionHeader: SessionListViewItem & { selected?: boolean }; __key: string }, index: number) => {
         if ('__sectionHeader' in item) {
-            const header = item.__sectionHeader;
-            if (header.type === 'worktree-group') {
-                return `section-header-${header.projectPath}-${index}`;
-            }
-            return `section-header-${header.type}-${index}`;
+            return item.__key;
         }
         switch (item.type) {
-            case 'header': return `header-${item.title}-${index}`;
+            case 'header': return `header-${item.title}`;
             case 'active-sessions': return 'active-sessions';
             case 'project-group': return `project-group-${item.machine.id}-${item.displayPath}-${index}`;
             case 'host-group': return `host-group-${item.projectPath}-${item.host}-${index}`;
@@ -616,7 +612,7 @@ export function SessionsList() {
         }
     }, []);
 
-    const renderItem = React.useCallback(({ item, index }: { item: SessionListViewItem & { selected?: boolean } | { __sectionHeader: SessionListViewItem & { selected?: boolean } }, index: number }) => {
+    const renderItem = React.useCallback(({ item, index }: { item: SessionListViewItem & { selected?: boolean } | { __sectionHeader: SessionListViewItem & { selected?: boolean }; __key: string }, index: number }) => {
         if ('__sectionHeader' in item) {
             return renderSectionHeader({ section: { header: item.__sectionHeader } });
         }
@@ -735,37 +731,52 @@ export function SessionsList() {
     }, [pathname, compactSessionView, grouped, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, theme.colors.textSecondary, renderSectionHeader]);
 
 
-    // Flatten the section groups into one row stream for FlatList. SectionList's list wrapper
-    // builds a fresh renderItem closure every render, which defeats CellRenderer's bail-out for
-    // unchanged rows; a FlatList with stable renderItem + stickyHeaderIndices lets unchanged
-    // cells skip reconciliation when one background session updates.
-    const sectionHeaderCacheRef = React.useRef(new WeakMap<object, { __sectionHeader: SessionListViewItem & { selected?: boolean } }>());
-    const flatItems = React.useMemo(() => {
-        const items: Array<(SessionListViewItem & { selected?: boolean }) | { __sectionHeader: SessionListViewItem & { selected?: boolean } }> = [];
-        const stickyHeaderIndices: number[] = [];
-        const headerCache = sectionHeaderCacheRef.current;
-        for (const section of sections) {
-            if (section.header !== null) {
-                let wrapper = headerCache.get(section.header);
-                if (!wrapper) {
-                    wrapper = { __sectionHeader: section.header };
-                    headerCache.set(section.header, wrapper);
-                }
-                stickyHeaderIndices.push(items.length);
-                items.push(wrapper);
-            }
-            for (const item of section.data) {
-                items.push(item);
-            }
-        }
-        return { items, stickyHeaderIndices };
-    }, [sections]);
-
     const HeaderComponent = React.useCallback(() => {
         return (
             <UpdateBanner />
         );
     }, []);
+
+    // Flatten the section groups into one row stream for FlatList. SectionList's list wrapper
+    // builds a fresh renderItem closure every render, which defeats CellRenderer's bail-out for
+    // unchanged rows; a FlatList with stable renderItem + stickyHeaderIndices lets unchanged
+    // cells skip reconciliation when one background session updates.
+    const sectionHeaderCacheRef = React.useRef(new WeakMap<object, { __sectionHeader: SessionListViewItem & { selected?: boolean }; __key: string }>());
+    const flatItems = React.useMemo(() => {
+        const items: Array<(SessionListViewItem & { selected?: boolean }) | { __sectionHeader: SessionListViewItem & { selected?: boolean }; __key: string }> = [];
+        const stickyHeaderIndices: number[] = [];
+        const headerCache = sectionHeaderCacheRef.current;
+        // FlatList renders ListHeaderComponent as ScrollView child 0, so VirtualizedList expects
+        // stickyHeaderIndices shifted by one. Raw data indices made the row *before* every section
+        // header sticky instead of the header itself.
+        const listHeaderOffset = 1;
+        const headerOccurrences = new Map<string, number>();
+        for (const section of sections) {
+            if (grouped && section.header !== null) {
+                const header = section.header;
+                const base = header.type === 'worktree-group'
+                    ? `section-header-${header.projectPath || header.branch || ''}`
+                    : `section-header-${header.type}`;
+                const occurrence = headerOccurrences.get(base) ?? 0;
+                headerOccurrences.set(base, occurrence + 1);
+                const key = `${base}-${occurrence}`;
+                let wrapper = headerCache.get(header);
+                if (!wrapper || wrapper.__key !== key) {
+                    wrapper = { __sectionHeader: header, __key: key };
+                    headerCache.set(header, wrapper);
+                }
+                stickyHeaderIndices.push(items.length + listHeaderOffset);
+                items.push(wrapper);
+            }
+            for (const item of section.data) {
+                // Flat grouping hides the project/host rows and headers; do not keep null cells
+                // in the list as zero-height gaps.
+                if (!grouped && (item.type === 'host-group' || item.type === 'project-group')) continue;
+                items.push(item);
+            }
+        }
+        return { items, stickyHeaderIndices };
+    }, [sections, grouped, HeaderComponent]);
 
     // Footer removed - all sessions now shown inline
 
@@ -773,15 +784,15 @@ export function SessionsList() {
      * The list element, reused across re-renders that do not change it.
      *
      * This component re-renders for its other subscriptions too (machine presence, settings,
-     * pathname), and each of those renders used to reconcile the whole `SectionList` subtree —
-     * measured at 100–140 ms per commit. Returning the same element lets React skip that subtree
-     * when the data and handlers are unchanged.
+     * pathname), and each of those renders used to reconcile the whole list subtree — measured
+     * at 100–140 ms per commit. Returning the same element lets React skip that subtree when the
+     * data and handlers are unchanged.
      *
-     * The window is deliberately small. The default (21 viewports) mounted every one of the ~170
-     * items — 15k of the app's 18k fibers — so each daily list update reconciled the entire list
-     * even though a screen shows a dozen rows. These are the numbers the chat list already runs
-     * with; rows here vary in height, so there is no `getItemLayout` and the window is the only
-     * bound on how much a data commit touches.
+     * The window matches the chat list's seven viewports. The default (21 viewports) mounted
+     * every one of the ~170 items — 15k of the app's 18k fibers — so each list update reconciled
+     * the entire list even though a screen shows a dozen rows. A three-viewport window was too
+     * small for variable-height rows: cells unmounted mid-scroll and left blank gaps, so seven is
+     * the smallest buffer that still keeps the mounted set bounded without visible flicker.
      */
     const list = React.useMemo(() => (
         <FlatList
@@ -796,7 +807,11 @@ export function SessionsList() {
             initialNumToRender={12}
             maxToRenderPerBatch={8}
             updateCellsBatchingPeriod={50}
-            windowSize={3}
+            // A three-viewport window left less than one screen of cells above/below the
+            // viewport. Variable-height rows and sticky headers then unmounted cells mid-scroll
+            // and mounted blank replacements, which read as flicker and white gaps.
+            windowSize={7}
+            removeClippedSubviews={false}
             refreshControl={
                 <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />
             }

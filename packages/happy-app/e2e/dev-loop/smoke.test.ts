@@ -338,6 +338,41 @@ test('the home list can group by project or stay flat', async ({ context, page }
     await screenshot(page, 'home-project-grouping');
 });
 
+test('the home list sticks project headers instead of the row above them', async ({ context, page }) => {
+    await page.setViewportSize({ width: 900, height: 600 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    const projectHeader = page.getByTestId('project-group-~/happy-dev-project').first();
+    await expect(projectHeader).toBeVisible({ timeout: 60_000 });
+
+    const hasStickyAncestor = async (locator: ReturnType<Page['getByTestId']>) =>
+        await locator.evaluate((element) => {
+            let node: HTMLElement | null = element as HTMLElement;
+            while (node && node !== document.body) {
+                if (getComputedStyle(node).position === 'sticky') return true;
+                node = node.parentElement;
+            }
+            return false;
+        });
+
+    // FlatList's ListHeaderComponent shifts every sticky index by one; without that offset the
+    // row before each project header becomes sticky and the header itself scrolls away.
+    expect(await hasStickyAncestor(projectHeader)).toBe(true);
+    const stickySessionRows = await list.locator('[data-testid^="session-row-"]').evaluateAll((rows) =>
+        rows.filter((row) => {
+            let node: HTMLElement | null = row as HTMLElement;
+            while (node && node !== document.body) {
+                if (getComputedStyle(node).position === 'sticky') return true;
+                node = node.parentElement;
+            }
+            return false;
+        }).length);
+    expect(stickySessionRows).toBe(0);
+});
+
 test('a checkout folds its chats and switches them from the tab strip', async ({ context, page }) => {
     const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
     const readId = (name: string) => fs.readFileSync(path.join(fixtureDir, name), 'utf8').trim();
