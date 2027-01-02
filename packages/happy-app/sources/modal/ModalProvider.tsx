@@ -4,6 +4,7 @@ import { Modal } from './ModalManager';
 import { WebAlertModal } from './components/WebAlertModal';
 import { WebPromptModal } from './components/WebPromptModal';
 import { CustomModal } from './components/CustomModal';
+import { OverlayHost } from '@/components/OverlayPortal';
 
 const ModalContext = createContext<ModalContextValue | undefined>(undefined);
 
@@ -98,6 +99,7 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
                     )}
                 </>
             )}
+            <OverlayHost />
         </ModalContext.Provider>
     );
 }

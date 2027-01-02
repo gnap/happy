@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, Pressable, TextInput, Modal, ScrollView, Platform } from 'react-native';
+import { View, Text, Pressable, TextInput, ScrollView, Platform } from 'react-native';
+import { Modal } from './PlatformModal';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';

@@ -81,6 +81,23 @@ export type NativeAgyLoginResult = {
     tier: string | null;
 };
 
+export type NativeGrokLoginPreflight = {
+    ok: boolean;
+    proxyUrl: string | null;
+    error: string | null;
+};
+
+export type NativeGrokLoginStarted = {
+    url: string;
+    code: string | null;
+    proxyUrl: string | null;
+};
+
+export type NativeGrokLoginResult = {
+    authJson: string;
+    savedAt: number;
+};
+
 export type HappyMacOSNativeModule = {
     // NSPasteboard
     clipboardGetString(): string | null;
@@ -131,6 +148,12 @@ export type HappyMacOSNativeModule = {
     agyLoginSubmitCode(code: string): Promise<void>;
     agyLoginOpenWindow(url: string, proxyUrl: string): Promise<void>;
     agyLoginCloseWindow(): Promise<void>;
+    grokLoginPreflight(route: string): Promise<NativeGrokLoginPreflight>;
+    grokLoginStart(route: string): Promise<NativeGrokLoginStarted>;
+    grokLoginFinish(): Promise<NativeGrokLoginResult>;
+    grokLoginCancel(): Promise<void>;
+    grokLoginOpenWindow(url: string, proxyUrl: string, code: string): Promise<void>;
+    grokLoginCloseWindow(): Promise<void>;
 
     // Network path monitor (also consumed by expo-network compatibility)
     getPathState(): {

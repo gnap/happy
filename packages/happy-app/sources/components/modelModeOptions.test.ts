@@ -9,6 +9,7 @@ import {
     getCodexModelModes,
     getClaudePermissionModes,
     getDefaultModelKey,
+    getGrokModelModes,
     getHappyAgentModelModes,
     getSessionModelName,
     happyAgentModelFamilyFromEnv,
@@ -73,6 +74,21 @@ describe('modelModeOptions', () => {
             { key: 'build', name: 'Build', description: 'Do build steps' },
             { key: 'plan', name: 'Plan', description: 'Plan first' },
         ]);
+    });
+
+    it('offers Grok its model catalog and default model', () => {
+        expect(getGrokModelModes().map((model) => model.key)).toEqual([
+            'grok-4.7',
+            'grok-4.6',
+            'grok-build',
+            'grok-4.5',
+            'grok-composer-2.5-fast',
+        ]);
+        expect(getAvailableModels('grok', null, translate).map((model) => model.key))
+            .toEqual(['grok-4.7', 'grok-4.6', 'grok-build', 'grok-4.5', 'grok-composer-2.5-fast']);
+        expect(getDefaultModelKey('grok')).toBe('grok-4.5');
+        expect(getAvailablePermissionModes('grok', null, translate).map((mode) => mode.key))
+            .toEqual(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
     });
 
     it('offers Antigravity its own model and permission catalogs', () => {

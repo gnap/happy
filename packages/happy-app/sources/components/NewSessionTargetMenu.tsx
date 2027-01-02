@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Modal, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Modal } from './PlatformModal';
 
 export type TargetMenuAnchor = { x: number; y: number; width: number; height: number };
 

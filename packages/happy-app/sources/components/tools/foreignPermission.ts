@@ -15,6 +15,7 @@ export type ForeignPermissionPresentation = {
 const HARNESS_LABELS: Record<string, string> = {
     'claude-code': 'Claude Code',
     'codex-cli': 'Codex CLI',
+    grok: 'Grok',
 };
 
 export function foreignPermissionPresentation(

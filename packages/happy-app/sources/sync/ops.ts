@@ -204,7 +204,7 @@ export interface SpawnSessionOptions {
     spawnRequestId?: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'happy-agent';
+    agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'grok' | 'happy-agent';
     /** Alternate spelling of `spawnRequestId`, kept for older callers. */
     clientRequestId?: string;
     /** The selected profile; the daemon resolves it from its vault. */
@@ -282,7 +282,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             directory: string
             approvedNewDirectoryCreation?: boolean,
             token?: string,
-            agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'happy-agent',
+            agent?: 'codex' | 'claude' | 'cursor' | 'gemini' | 'agy' | 'grok' | 'happy-agent',
             profileId?: string | null;
             smartProfileId?: string | null;
             smartProfileTier?: string | null;

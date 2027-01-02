@@ -30,6 +30,8 @@ export function agentPresentation(flavor: string | null | undefined): {
             return { name: 'Gemini', icon: require('@/assets/images/icon-gemini.png'), tint: null };
         case 'agy':
             return { name: 'Antigravity', icon: require('@/assets/images/icon-gemini.png'), tint: null };
+        case 'grok':
+            return { name: 'Grok', icon: null, tint: null };
         case 'happy-agent':
         case 'happy':
             return { name: 'Happy', icon: require('@/assets/images/logo-black.png'), tint: 'text' };

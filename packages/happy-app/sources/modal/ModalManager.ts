@@ -24,8 +24,8 @@ class ModalManagerClass implements IModal {
     }
 
     alert(title: string, message?: string, buttons?: AlertButton[]): void {
-        if (Platform.OS === 'web') {
-            // Show custom web modal
+        if (Platform.OS === 'web' || Platform.OS === 'macos') {
+            // Show custom modal (macOS' native Alert is not available in the bridgeless build).
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return;
@@ -52,8 +52,8 @@ class ModalManagerClass implements IModal {
             destructive?: boolean;
         }
     ): Promise<boolean> {
-        if (Platform.OS === 'web') {
-            // Show custom web modal
+        if (Platform.OS === 'web' || Platform.OS === 'macos') {
+            // Show custom modal (macOS' native Alert is not available in the bridgeless build).
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return false;

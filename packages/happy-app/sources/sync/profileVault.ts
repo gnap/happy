@@ -10,7 +10,7 @@
  * envelope with the account signing key.
  */
 import type { AIBackendProfile } from './settings';
-import { agyAuthReferenceAccountIdFromPlaceholder, codexAuthReferenceAccountIdFromPlaceholder, getProfileEnvironmentVariables } from './settings';
+import { agyAuthReferenceAccountIdFromPlaceholder, codexAuthReferenceAccountIdFromPlaceholder, grokAuthReferenceAccountIdFromPlaceholder, getProfileEnvironmentVariables } from './settings';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 
@@ -315,6 +315,20 @@ function normalizeVaultEnvironment(environmentVariables: Record<string, string>)
                 delete normalized.AGY_AUTH_JSON;
                 delete normalized.AGY_AUTH_SAVED_AT;
                 normalized.AGY_AUTH_ACCOUNT_ID = accountId;
+            }
+        } catch {
+            // Not a base64 placeholder; leave the legacy value untouched for comparison.
+        }
+    }
+    const encodedGrokPlaceholder = normalized.GROK_AUTH_JSON;
+    if (encodedGrokPlaceholder) {
+        try {
+            const placeholder = new TextDecoder().decode(decodeBase64(encodedGrokPlaceholder, 'base64'));
+            const accountId = grokAuthReferenceAccountIdFromPlaceholder(placeholder);
+            if (accountId) {
+                delete normalized.GROK_AUTH_JSON;
+                delete normalized.GROK_AUTH_SAVED_AT;
+                normalized.GROK_AUTH_ACCOUNT_ID = accountId;
             }
         } catch {
             // Not a base64 placeholder; leave the legacy value untouched for comparison.

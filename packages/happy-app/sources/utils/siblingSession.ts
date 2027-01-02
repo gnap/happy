@@ -38,6 +38,8 @@ function agentTypeOfSession(session: Session): NewSessionAgentType {
             return 'gemini';
         case 'agy':
             return 'agy';
+        case 'grok':
+            return 'grok';
         case 'happy-agent':
             return 'happy-agent';
         case 'claude':
