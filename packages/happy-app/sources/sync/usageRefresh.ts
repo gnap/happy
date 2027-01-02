@@ -95,40 +95,27 @@ export function parseProviderUsageDocument(value: unknown): ProviderUsageDocumen
     }
     const profiles: Record<string, ProviderUsageProfileRecord> = {};
     for (const [profileId, raw] of Object.entries(value.profiles)) {
-        if (!isRecord(raw) || typeof raw.signature !== 'string') return null;
+        if (!isRecord(raw) || typeof raw.signature !== 'string') continue;
         const record: ProviderUsageProfileRecord = { signature: raw.signature };
-        if (raw.entry !== undefined) {
-            if (!isProviderUsageEntry(raw.entry)) return null;
+        // One record this build cannot read (a harness a newer build added, a malformed field) is
+        // skipped rather than failing the whole document: a single foreign entry must not hide
+        // every other account's usage.
+        if (raw.entry !== undefined && isProviderUsageEntry(raw.entry)) {
             record.entry = raw.entry;
         }
-        if (raw.ownerMachineId !== undefined) {
-            if (typeof raw.ownerMachineId !== 'string' || raw.ownerMachineId.length === 0) return null;
+        if (typeof raw.ownerMachineId === 'string' && raw.ownerMachineId.length > 0) {
             record.ownerMachineId = raw.ownerMachineId;
         }
-        if (raw.ownerTag !== undefined) {
-            if (typeof raw.ownerTag !== 'string' || raw.ownerTag.length === 0) return null;
+        if (typeof raw.ownerTag === 'string' && raw.ownerTag.length > 0) {
             record.ownerTag = raw.ownerTag;
         }
-        if (raw.lastUsedTag !== undefined) {
-            if (typeof raw.lastUsedTag !== 'string' || raw.lastUsedTag.length === 0) return null;
+        if (typeof raw.lastUsedTag === 'string' && raw.lastUsedTag.length > 0) {
             record.lastUsedTag = raw.lastUsedTag;
         }
-        if (raw.lastUsedAt !== undefined) {
-            if (!isFiniteNumber(raw.lastUsedAt)) return null;
-            record.lastUsedAt = raw.lastUsedAt;
-        }
-        if (raw.refreshedAt !== undefined) {
-            if (!isFiniteNumber(raw.refreshedAt)) return null;
-            record.refreshedAt = raw.refreshedAt;
-        }
-        if (raw.checkedAt !== undefined) {
-            if (!isFiniteNumber(raw.checkedAt)) return null;
-            record.checkedAt = raw.checkedAt;
-        }
-        if (raw.attemptedAt !== undefined) {
-            if (!isFiniteNumber(raw.attemptedAt)) return null;
-            record.attemptedAt = raw.attemptedAt;
-        }
+        if (isFiniteNumber(raw.lastUsedAt)) record.lastUsedAt = raw.lastUsedAt;
+        if (isFiniteNumber(raw.refreshedAt)) record.refreshedAt = raw.refreshedAt;
+        if (isFiniteNumber(raw.checkedAt)) record.checkedAt = raw.checkedAt;
+        if (isFiniteNumber(raw.attemptedAt)) record.attemptedAt = raw.attemptedAt;
         profiles[profileId] = record;
     }
     return { schema: 1, profiles, updatedAt: value.updatedAt };
