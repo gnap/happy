@@ -245,6 +245,33 @@ describe('provider usage document', () => {
         expect(merged?.profiles.p2?.entry?.refreshedAt).toBe(100);
         expect(merged?.updatedAt).toBe(200);
     });
+
+    it('skips one unreadable entry instead of dropping the whole usage document', () => {
+        const claude = profile('p-claude', 'claude');
+        const doc = {
+            schema: 1,
+            updatedAt: 100,
+            profiles: {
+                'p-claude': {
+                    signature: providerProfileSignature([claude]),
+                    entry: entry('p-claude', 'claude', 100),
+                },
+                // A record from a build that knows a harness this one does not.
+                'p-other': {
+                    signature: 'sig-other',
+                    entry: { providerId: 'other:x', harness: 'mystery', windows: [], refreshedAt: 100 },
+                    checkedAt: 90,
+                },
+            },
+        };
+        const parsed = parseProviderUsageDocument(doc);
+        expect(parsed).not.toBeNull();
+        expect(parsed!.profiles['p-claude']?.entry?.harness).toBe('claude');
+        // The unreadable entry is dropped, but its record's refresh state survives and the rest of
+        // the document (every other account's usage) still parses.
+        expect(parsed!.profiles['p-other']?.entry).toBeUndefined();
+        expect(parsed!.profiles['p-other']?.checkedAt).toBe(90);
+    });
 });
 
 describe('provider owner failover', () => {
